@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Pane Release Network Security Config (F-05).
+  Strictly prohibits cleartext HTTP in release builds; all API, asset, and WebSocket traffic
+  must use HTTPS/WSS verified against system certificate authorities.
+  Local LAN HTTP testing is permitted ONLY in debug builds via `src/debug/res/xml/network_security_config.xml`.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

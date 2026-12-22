@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Pane</string>
+    <string name="main_activity_title">Pane</string>
+    <string name="widget_sticky_board_name">Pane Sticky Board</string>
+    <string name="widget_sticky_board_description">Live shared Post-it notes, photos, and doodles from trusted Pane friends.</string>
+    <string name="widget_sticky_board_empty">Tap to open Pane and link a shared board.</string>
+</resources>
