@@ -115,11 +115,15 @@
   align-items: center;
   gap: 2px;
   flex: 1 1 auto;
-  justify-content: flex-end;
+  justify-content: flex-start;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
+}
+
+.studio-topbar__utility > :first-child {
+  margin-left: auto;
 }
 
 .studio-topbar__utility::-webkit-scrollbar {
@@ -937,14 +941,18 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: 12px;
+  overflow-y: auto;
   z-index: 60;
 }
 
 .modal-card {
   width: 100%;
   max-width: 460px;
-  padding: 24px;
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 20px;
   box-shadow: var(--shadow-elevated);
 }
 

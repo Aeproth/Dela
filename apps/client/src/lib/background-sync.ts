@@ -17,6 +17,7 @@ import { readStorage, writeStorage } from './storage.js';
 import {
   applyDesktopWallpaper,
   clearActiveTempWallpaper,
+  clearLatestOverlayNote,
   DEFAULT_NATIVE_CONFIG,
   ensureWindowsSyncAgent,
   getMonitors,
@@ -149,6 +150,7 @@ export class BackgroundSyncManager {
   private lastAppliedSyncMarkerByPane = new Map<string, string>();
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private active = false;
+  private startGeneration = 0;
   private applying = false;
   private pendingApplyTask: {
     paneId: string;
@@ -164,6 +166,29 @@ export class BackgroundSyncManager {
   private unsubOnline: (() => void) | null = null;
   private unsubTrayEvent: (() => void) | null = null;
   private unsubTempRevertEvent: (() => void) | null = null;
+  private inFlightRevertIds = new Set<string>();
+  private recentlyRevertedIds = new Map<string, number>();
+
+  public markTempRevertStarted(tempId: string): void {
+    this.inFlightRevertIds.add(tempId);
+  }
+
+  public markTempRevertFinished(tempId: string, succeeded: boolean): void {
+    this.inFlightRevertIds.delete(tempId);
+    if (succeeded) {
+      this.recentlyRevertedIds.set(tempId, Date.now());
+    }
+  }
+
+  private isTempRevertHandled(tempId: string): boolean {
+    if (this.inFlightRevertIds.has(tempId)) return true;
+    const doneAt = this.recentlyRevertedIds.get(tempId);
+    if (doneAt !== undefined) {
+      if (Date.now() - doneAt < 30_000) return true;
+      this.recentlyRevertedIds.delete(tempId);
+    }
+    return false;
+  }
 
   private getMarkerStorageKey(deviceId: string): string {
     return `pane.appliedMarkers.v1:${deviceId}`;
@@ -201,6 +226,7 @@ export class BackgroundSyncManager {
   public async start(initialOs?: TargetOS): Promise<void> {
     if (this.active) return;
     this.active = true;
+    const myGen = ++this.startGeneration;
     if (initialOs) {
       this.platformOs = initialOs;
     }
@@ -229,6 +255,19 @@ export class BackgroundSyncManager {
     this.unsubMsg = realtimeClient.onMessage((msg) => {
       if (msg.type === 'sticky_note_received') {
         void this.handleIncomingStickyNote(msg.note);
+      } else if (
+        msg.type === 'sticky_note_updated' ||
+        msg.type === 'sticky_note_deleted' ||
+        msg.type === 'sticky_note_read'
+      ) {
+        if (this.platformOs !== 'android' && isTauriRuntime()) {
+          if (msg.type === 'sticky_note_deleted' || msg.type === 'sticky_note_read') {
+            void clearLatestOverlayNote().catch(() => {});
+          }
+          void import('@tauri-apps/api/event')
+            .then(({ emit }) => emit('pane:sticky-notes-changed', { type: msg.type }))
+            .catch(() => {});
+        }
       } else if (msg.type === 'device_bound') {
         if (msg.hasPendingSync) {
           void this.syncPendingAuthorizedSurfaces();
@@ -253,6 +292,11 @@ export class BackgroundSyncManager {
             void getWindowsSyncAgentStatus()
               .then((st) => {
                 if (st.supported && st.running) {
+                  // When `--sync-agent` already holds its own live WS, it receives this exact
+                  // `device_surface_update` directly — avoid triggering a redundant GUI sync pass.
+                  if (st.wsConnected) {
+                    return undefined;
+                  }
                   return triggerWindowsSyncNow().then(() => undefined);
                 }
                 if (msg.reason === 'manual_sync' || msg.debounceMs <= 0) {
@@ -299,7 +343,18 @@ export class BackgroundSyncManager {
           ) {
             void clearActiveTempWallpaper(rec.id, false, false).catch(() => {});
           } else if (rec.status === 'expired_pending_revert') {
-            void this.reconcileExpiredDesktopTempWallpapers(localDeviceId);
+            if (this.platformOs === 'windows' && isTauriRuntime()) {
+              void getWindowsSyncAgentStatus()
+                .then((st) => {
+                  if (st.supported && st.running && st.wsConnected) return;
+                  return this.reconcileExpiredDesktopTempWallpapers(localDeviceId);
+                })
+                .catch(() => {
+                  void this.reconcileExpiredDesktopTempWallpapers(localDeviceId);
+                });
+            } else {
+              void this.reconcileExpiredDesktopTempWallpapers(localDeviceId);
+            }
           }
         }
       } else if (msg.type === 'trust_grant_revoked') {
@@ -325,7 +380,7 @@ export class BackgroundSyncManager {
       getNativeConfig().catch(() => ({ ...DEFAULT_NATIVE_CONFIG })),
       getPlatformCapabilities().catch(() => null),
     ]);
-    if (!this.active) return;
+    if (!this.active || this.startGeneration !== myGen) return;
     this.config = cfg;
     if (caps?.os) {
       this.platformOs = caps.os;
@@ -334,11 +389,18 @@ export class BackgroundSyncManager {
     if (isTauriRuntime()) {
       try {
         const { listen } = await import('@tauri-apps/api/event');
-        this.unsubTrayEvent = await listen('pane:tray-sync-now', () => {
+        if (!this.active || this.startGeneration !== myGen) return;
+        const unsubTray = await listen('pane:tray-sync-now', () => {
           realtimeClient.connect();
           void this.syncPendingAuthorizedSurfaces();
         });
-        this.unsubTempRevertEvent = await listen<{
+        if (!this.active || this.startGeneration !== myGen) {
+          unsubTray();
+          return;
+        }
+        this.unsubTrayEvent = unsubTray;
+
+        const unsubRevert = await listen<{
           tempWallpaperId?: string;
           reverted?: boolean;
           homeRestored?: boolean;
@@ -347,6 +409,10 @@ export class BackgroundSyncManager {
         }>('pane:temp-wallpaper-reverted', (event) => {
           const payload = event.payload;
           if (!payload?.tempWallpaperId) return;
+          if (this.isTempRevertHandled(payload.tempWallpaperId)) return;
+          if (payload.reverted) {
+            this.recentlyRevertedIds.set(payload.tempWallpaperId, Date.now());
+          }
           void api
             .confirmTemporaryWallpaperReverted(payload.tempWallpaperId, {
               reverted: Boolean(payload.reverted),
@@ -356,6 +422,13 @@ export class BackgroundSyncManager {
             })
             .catch(() => {});
         });
+        if (!this.active || this.startGeneration !== myGen) {
+          unsubRevert();
+          this.unsubTrayEvent?.();
+          this.unsubTrayEvent = null;
+          return;
+        }
+        this.unsubTempRevertEvent = unsubRevert;
       } catch {
         // Ignore if event listener unavailable
       }
@@ -372,6 +445,11 @@ export class BackgroundSyncManager {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
     }
+    this.pendingApplyTask = null;
+    this.lastAppliedSeqByPane.clear();
+    this.lastAppliedSyncMarkerByPane.clear();
+    this.inFlightRevertIds.clear();
+    this.recentlyRevertedIds.clear();
     this.unsubMsg?.();
     this.unsubMsg = null;
     this.unsubStatus?.();
@@ -434,7 +512,15 @@ export class BackgroundSyncManager {
       }
 
       const pending = await api.getDevicePendingSync(localDeviceId);
-      const wallpaperPending = pending.filter((p) => p.allowWallpaper);
+      const nowMs = Date.now();
+      const wallpaperPending = pending.filter((p) => {
+        if (!p.allowWallpaper) return false;
+        if (p.expiresAt) {
+          const expMs = Date.parse(p.expiresAt);
+          if (Number.isFinite(expMs) && expMs <= nowMs) return false;
+        }
+        return true;
+      });
       const newestWallpaper = wallpaperPending[0];
       if (newestWallpaper) {
         const appliedNewest = await this.applyPaneNow(newestWallpaper.paneId, true, {
@@ -446,8 +532,9 @@ export class BackgroundSyncManager {
           originalWallpaperVersion: newestWallpaper.originalWallpaperVersion ?? 0,
           senderDisplayName: newestWallpaper.granteeDisplayName,
         });
-        // If multiple friends sent wallpapers while offline and the newest applied cleanly,
-        // drain older superseded pending wallpaper entries so they cannot overwrite the newest on next reconnect.
+        // D-06: If multiple friends sent wallpapers while offline and the newest applied cleanly,
+        // drain older shadowed pending wallpaper entries with `status: 'superseded'` + `tempWallpaperId`
+        // so the server never starts a 24h timer for an unapplied older photo.
         if (appliedNewest && wallpaperPending.length > 1) {
           for (const older of wallpaperPending.slice(1)) {
             if (older.pendingUpdatedAt) {
@@ -457,8 +544,10 @@ export class BackgroundSyncManager {
               .ackDeviceSync(localDeviceId, {
                 paneId: older.paneId,
                 appliedSeq: older.currentSeq,
-                status: 'synced',
+                status: 'superseded',
                 ...(older.pendingUpdatedAt ? { syncMarker: older.pendingUpdatedAt } : {}),
+                ...(older.tempWallpaperId ? { tempWallpaperId: older.tempWallpaperId } : {}),
+                errorMessage: 'Superseded by newer wallpaper in sync batch',
               })
               .catch(() => {});
           }
@@ -481,16 +570,29 @@ export class BackgroundSyncManager {
       const records = await api.listActiveTemporaryWallpapers(localDeviceId);
       for (const rec of records) {
         if (rec.status === 'expired_pending_revert') {
+          if (this.isTempRevertHandled(rec.id)) {
+            continue;
+          }
+          this.inFlightRevertIds.add(rec.id);
+          let succeeded = false;
           try {
-            await restoreOriginalWallpaper();
+            const restoreRes = await restoreOriginalWallpaper(true);
+            const homeRestored = Boolean(restoreRes?.applied);
             await clearActiveTempWallpaper(rec.id, false).catch(() => {});
             await api
               .confirmTemporaryWallpaperReverted(rec.id, {
                 reverted: true,
-                homeRestored: true,
+                homeRestored,
                 lockRestored: false,
+                ...(homeRestored
+                  ? {}
+                  : {
+                      errorMessage:
+                        'Kept your manually changed desktop wallpaper instead of overwriting it.',
+                    }),
               })
               .catch(() => {});
+            succeeded = true;
           } catch (err) {
             const msg =
               err instanceof Error
@@ -504,6 +606,8 @@ export class BackgroundSyncManager {
                 errorMessage: msg,
               })
               .catch(() => {});
+          } finally {
+            this.markTempRevertFinished(rec.id, succeeded);
           }
         } else if (rec.status === 'applied' && rec.revertAt) {
           const revertMs = Date.parse(rec.revertAt);
@@ -620,6 +724,9 @@ export class BackgroundSyncManager {
         paneId,
         this.config.monitorId,
       );
+      if (!this.active) {
+        return false;
+      }
       const last = this.lastAppliedSeqByPane.get(paneId) ?? -1;
       if (
         opts?.syncMarker &&
@@ -713,12 +820,13 @@ export class BackgroundSyncManager {
     } catch (err) {
       const errMsg =
         err instanceof Error ? err.message.slice(0, 280) : 'Apply failed';
+      const isMissingOriginal = /original|backup/i.test(errMsg);
       if (localDeviceId) {
         await api
           .ackDeviceSync(localDeviceId, {
             paneId,
             appliedSeq: this.lastAppliedSeqByPane.get(paneId) ?? 0,
-            status: 'error',
+            status: isMissingOriginal ? 'missing_original' : 'error',
             errorMessage: errMsg,
             ...(opts?.tempWallpaperId
               ? {
@@ -767,12 +875,20 @@ export class BackgroundSyncManager {
       note.textContent ||
       (note.drawingOps.length > 0 ? 'Sent you a handwritten doodle' : 'New sticky note');
 
-    await sendNativeNotification({
-      title: `Sticky Note from ${note.sender.displayName}`,
-      body: previewText,
-      category: 'sticky',
-      dedupKey: `sticky:${note.id}`,
-    });
+    let agentHandlingToasts = false;
+    if (this.platformOs === 'windows' && isTauriRuntime()) {
+      const st = await getWindowsSyncAgentStatus().catch(() => null);
+      agentHandlingToasts = Boolean(st?.supported && st.running && st.wsConnected);
+    }
+
+    if (!agentHandlingToasts) {
+      await sendNativeNotification({
+        title: `Sticky Note from ${note.sender.displayName}`,
+        body: previewText,
+        category: 'sticky',
+        dedupKey: `sticky:${note.id}`,
+      });
+    }
 
     if (isTauriRuntime() && this.config.stickyOverlayEnabled) {
       await showStickyOverlay(note).catch(() => {});

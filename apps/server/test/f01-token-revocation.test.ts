@@ -499,7 +499,7 @@ describe('F-01 — Immediate Access-Token & WebSocket Revocation', () => {
     const rot1 = await server.app.inject({
       method: 'POST',
       url: '/api/auth/refresh',
-      payload: { refreshToken: android1.tokens.refreshToken },
+      payload: { refreshToken: android1.tokens.refreshToken, deviceId },
     });
     expect(rot1.statusCode).toBe(200);
     const android2 = rot1.json() as AuthResult;
@@ -530,7 +530,7 @@ describe('F-01 — Immediate Access-Token & WebSocket Revocation', () => {
     const rot2 = await server.app.inject({
       method: 'POST',
       url: '/api/auth/refresh',
-      payload: { refreshToken: android2.tokens.refreshToken },
+      payload: { refreshToken: android2.tokens.refreshToken, deviceId },
     });
     expect(rot2.statusCode).toBe(200);
   });
@@ -654,7 +654,7 @@ describe('F-01 — Immediate Access-Token & WebSocket Revocation', () => {
     const rotRes = await server.app.inject({
       method: 'POST',
       url: '/api/auth/refresh',
-      payload: { refreshToken: devA1.tokens.refreshToken },
+      payload: { refreshToken: devA1.tokens.refreshToken, deviceId: deviceIdA },
     });
     expect(rotRes.statusCode).toBe(200);
     const devA2 = rotRes.json() as AuthResult;
@@ -713,7 +713,7 @@ describe('F-01 — Immediate Access-Token & WebSocket Revocation', () => {
     const rotB = await server.app.inject({
       method: 'POST',
       url: '/api/auth/refresh',
-      payload: { refreshToken: devB.tokens.refreshToken },
+      payload: { refreshToken: devB.tokens.refreshToken, deviceId: deviceIdB },
     });
     expect(rotB.statusCode).toBe(200);
 

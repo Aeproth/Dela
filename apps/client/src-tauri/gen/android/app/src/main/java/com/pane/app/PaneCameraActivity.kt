@@ -87,6 +87,7 @@ class PaneCameraActivity : AppCompatActivity() {
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
     private var imageReader: ImageReader? = null
+    private var previewSurface: Surface? = null
 
     private var useFrontCamera: Boolean = false
     private var hasFrontCamera: Boolean = false
@@ -468,7 +469,19 @@ class PaneCameraActivity : AppCompatActivity() {
             when (orientation) {
                 JpegExifParser.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
                 JpegExifParser.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+                JpegExifParser.ORIENTATION_FLIP_VERTICAL -> {
+                    matrix.setRotate(180f)
+                    matrix.postScale(-1f, 1f)
+                }
+                JpegExifParser.ORIENTATION_TRANSPOSE -> {
+                    matrix.setRotate(90f)
+                    matrix.postScale(-1f, 1f)
+                }
                 JpegExifParser.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+                JpegExifParser.ORIENTATION_TRANSVERSE -> {
+                    matrix.setRotate(-90f)
+                    matrix.postScale(-1f, 1f)
+                }
                 JpegExifParser.ORIENTATION_ROTATE_270 -> matrix.setRotate(270f)
             }
             if (matrix.isIdentity) {
@@ -573,6 +586,8 @@ class PaneCameraActivity : AppCompatActivity() {
         cameraDevice = null
         runCatching { imageReader?.close() }
         imageReader = null
+        runCatching { previewSurface?.release() }
+        previewSurface = null
     }
 
     private fun applyTuningToRequest(builder: CaptureRequest.Builder, forStillCapture: Boolean) {
@@ -688,9 +703,11 @@ class PaneCameraActivity : AppCompatActivity() {
 
         try {
             surfaceTexture.setDefaultBufferSize(previewSize.width, previewSize.height)
-            val previewSurface = Surface(surfaceTexture)
+            runCatching { previewSurface?.release() }
+            val surface = Surface(surfaceTexture)
+            previewSurface = surface
             val previewBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                addTarget(previewSurface)
+                addTarget(surface)
                 applyTuningToRequest(this, forStillCapture = false)
                 set(
                     CaptureRequest.CONTROL_AE_MODE,
@@ -703,7 +720,7 @@ class PaneCameraActivity : AppCompatActivity() {
             }
 
             device.createCaptureSession(
-                listOf(previewSurface, reader.surface),
+                listOf(surface, reader.surface),
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(session: CameraCaptureSession) {
                         if (isClosing || cameraDevice == null) {
@@ -732,11 +749,11 @@ class PaneCameraActivity : AppCompatActivity() {
     private fun updatePreviewFlashMode() {
         val device = cameraDevice ?: return
         val session = captureSession ?: return
-        val surfaceTexture = textureView.surfaceTexture ?: return
+        // A-05: Reuse the configured session preview Surface (never allocate an unregistered Surface!)
+        val surface = previewSurface?.takeIf { it.isValid } ?: return
         runCatching {
-            val previewSurface = Surface(surfaceTexture)
             val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                addTarget(previewSurface)
+                addTarget(surface)
                 applyTuningToRequest(this, forStillCapture = false)
                 set(
                     CaptureRequest.CONTROL_AE_MODE,

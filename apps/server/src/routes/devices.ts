@@ -9,6 +9,7 @@ import type { RealtimeWsHub } from '../realtime/ws-hub.js';
 import type { DeviceRepository } from '../repositories/device-repository.js';
 import type { FriendRepository } from '../repositories/friend-repository.js';
 import type { PaneRepository } from '../repositories/pane-repository.js';
+import type { SessionRepository } from '../repositories/session-repository.js';
 import type { TrustGrantRepository } from '../repositories/trust-grant-repository.js';
 import type { WallpaperLifecycleRepository } from '../repositories/wallpaper-lifecycle-repository.js';
 import { SlidingWindowRateLimiter } from '../security/rate-limit.js';
@@ -16,6 +17,7 @@ import { SlidingWindowRateLimiter } from '../security/rate-limit.js';
 interface DeviceRouteDeps {
   devices: DeviceRepository;
   friends: FriendRepository;
+  sessions?: SessionRepository;
   trustGrants?: TrustGrantRepository;
   panes?: PaneRepository;
   wallpapers?: WallpaperLifecycleRepository;
@@ -57,6 +59,16 @@ export function registerDeviceRoutes(
         return reply.code(res.code).send({ error: res.error });
       }
 
+      // Synchronize the active session's refresh token device binding if this session was
+      // unbound (e.g., login detected foreign/revoked deviceId conflict before 403 rotation).
+      if (deps.sessions && request.authUser!.sid) {
+        deps.sessions.bindSessionDeviceIfUnboundOrForeign(
+          userId,
+          request.authUser!.sid,
+          res.device.id,
+        );
+      }
+
       // Immediately provision active mutual wallpaper grants for all accepted non-paused/non-revoked friends
       if (deps.trustGrants) {
         const provisioned = deps.trustGrants.provisionFriendGrantsForDevice(
@@ -68,8 +80,12 @@ export function registerDeviceRoutes(
         }
       }
 
-      // Immediately bind any already-open WebSocket for this user that raced ahead of device registration
-      deps.wsHub.bindUnboundConnectionsForDevice(userId, res.device.id);
+      // Immediately bind any already-open WebSocket for THIS session that raced ahead of device registration
+      deps.wsHub.bindUnboundConnectionsForDevice(
+        userId,
+        res.device.id,
+        request.authUser!.sid ?? null,
+      );
 
       return reply.code(200).send({
         device: {
@@ -202,6 +218,8 @@ export function registerDeviceRoutes(
           reason: 'Device was removed by owner',
         });
       }
+      // Revoke any refresh tokens bound to the removed device so a lost/stolen device cannot refresh or resurrect
+      deps.sessions?.revokeByDeviceId(userId, id, 'logout');
       deps.wsHub.disconnectSession(userId, { deviceId: id }, 'Device removed');
 
       return reply.code(200).send({ ok: true });
@@ -214,7 +232,11 @@ export function registerDeviceRoutes(
     async (request, reply) => {
       const userId = request.authUser!.id;
       const { id } = request.params as { id: string };
-      const res = deps.devices.listPendingSyncForDevice(id, userId);
+      const res = deps.devices.listPendingSyncForDevice(
+        id,
+        userId,
+        deps.wallpapers?.nowMs(),
+      );
       if (!res.ok) {
         return reply.code(res.code).send({ error: res.error });
       }
@@ -266,73 +288,122 @@ export function registerDeviceRoutes(
         });
       }
 
+      // H-02: Verify caller is a member of `paneId` before mutating sync state or broadcasting
+      if (deps.panes && !deps.panes.findByIdForUser(parsed.data.paneId, userId)) {
+        return reply.code(404).send({ error: 'Pane not found' });
+      }
+
+      const deviceCheck = deps.devices.findActiveRawById(id);
+      if (!deviceCheck || deviceCheck.user_id !== userId) {
+        return reply.code(404).send({ error: 'Device not found' });
+      }
+
+      // H-03: Validate & apply temporary wallpaper state transition BEFORE marking device_sync_state='synced'
+      // so rejected/expired/superseded deliveries (409/410) are never silently swallowed or broadcast as 'applied'.
+      let temporaryWallpaper = null;
+      let alreadyApplied = false;
+      if (deps.wallpapers) {
+        const latestPending = deps.wallpapers.findLatestPendingForDevicePane(
+          id,
+          parsed.data.paneId,
+        );
+        const fallbackTempId =
+          latestPending && latestPending.paneSeq <= parsed.data.appliedSeq
+            ? latestPending.id
+            : null;
+        const targetTempId = parsed.data.tempWallpaperId ?? fallbackTempId;
+        if (targetTempId) {
+          const scope = { expectedDeviceId: id, expectedPaneId: parsed.data.paneId };
+          if (parsed.data.status === 'superseded') {
+            const supRes = deps.wallpapers.markSuperseded(
+              targetTempId,
+              userId,
+              parsed.data.errorMessage ?? 'Superseded by newer wallpaper in sync batch',
+              scope,
+            );
+            if (!supRes.ok) {
+              return reply.code(supRes.code).send({ error: supRes.error });
+            }
+            temporaryWallpaper = supRes.record;
+            deps.wsHub.notifyTempWallpaperUpdated(
+              supRes.record,
+              deps.wallpapers.nowIso(),
+            );
+          } else {
+            const appliedOk = parsed.data.status === 'synced';
+            const confirmRes = deps.wallpapers.confirmApply(
+              targetTempId,
+              userId,
+              {
+                applied: appliedOk,
+                homeApplied: parsed.data.homeApplied ?? appliedOk,
+                lockApplied: parsed.data.lockApplied ?? false,
+                errorMessage: parsed.data.errorMessage ?? null,
+                appliedAt: parsed.data.appliedAt ?? null,
+              },
+              scope,
+            );
+            if (!confirmRes.ok) {
+              return reply.code(confirmRes.code).send({ error: confirmRes.error });
+            }
+            temporaryWallpaper = confirmRes.record;
+            alreadyApplied = confirmRes.alreadyApplied;
+            if (!alreadyApplied) {
+              deps.wsHub.notifyTempWallpaperUpdated(
+                confirmRes.record,
+                deps.wallpapers.nowIso(),
+              );
+            }
+          }
+        }
+      }
+
       const res = deps.devices.upsertSyncAck(id, userId, parsed.data);
       if (!res.ok) {
         return reply.code(res.code).send({ error: res.error });
       }
 
-      // Authoritatively start (or fail without starting) the 24h temporary wallpaper clock on device ack
-      let temporaryWallpaper = null;
-      if (deps.wallpapers) {
-        const targetTempId =
-          parsed.data.tempWallpaperId ??
-          deps.wallpapers.findLatestPendingForDevicePane(id, parsed.data.paneId)?.id ??
-          null;
-        if (targetTempId) {
-          const appliedOk = parsed.data.status === 'synced';
-          const confirmRes = deps.wallpapers.confirmApply(targetTempId, userId, {
-            applied: appliedOk,
-            homeApplied: parsed.data.homeApplied ?? appliedOk,
-            lockApplied: parsed.data.lockApplied ?? false,
-            errorMessage: parsed.data.errorMessage ?? null,
-          });
-          if (confirmRes.ok) {
-            temporaryWallpaper = confirmRes.record;
-            deps.wsHub.notifyTempWallpaperUpdated(
-              confirmRes.record,
-              deps.wallpapers.nowIso(),
-            );
+      // Notify sender(s) of real OS-confirmed delivery outcome ('applied' vs 'failed');
+      // skip for 'superseded' shadowed batch entries and 'missing_original' held deliveries
+      // (which stay pending until the recipient picks their original wallpaper).
+      if (parsed.data.status !== 'superseded' && parsed.data.status !== 'missing_original') {
+        const notifyUserIds = new Set<string>([userId]);
+        if (temporaryWallpaper) {
+          notifyUserIds.add(temporaryWallpaper.senderUserId);
+        }
+        if (deps.panes) {
+          for (const m of deps.panes.listMembers(parsed.data.paneId)) {
+            notifyUserIds.add(m.userId);
           }
         }
+        const deviceRow = deps.devices.findActiveRawById(id);
+        deps.wsHub.notifyDeliveryStatus(Array.from(notifyUserIds), {
+          paneId: parsed.data.paneId,
+          seq: parsed.data.appliedSeq,
+          recipientUserId: userId,
+          deviceId: id,
+          ...(deviceRow ? { deviceName: deviceRow.device_name } : {}),
+          status: parsed.data.status === 'synced' ? 'applied' : 'failed',
+          tempWallpaperId: temporaryWallpaper?.id ?? parsed.data.tempWallpaperId ?? null,
+          errorMessage: parsed.data.errorMessage ?? null,
+          updatedAt: deps.wallpapers?.nowIso() ?? new Date().toISOString(),
+        });
       }
-
-      // Notify sender(s) of real OS-confirmed delivery outcome ('applied' vs 'failed')
-      const notifyUserIds = new Set<string>([userId]);
-      if (temporaryWallpaper) {
-        notifyUserIds.add(temporaryWallpaper.senderUserId);
-      }
-      if (deps.panes) {
-        for (const m of deps.panes.listMembers(parsed.data.paneId)) {
-          notifyUserIds.add(m.userId);
-        }
-      }
-      const deviceRow = deps.devices.findActiveRawById(id);
-      deps.wsHub.notifyDeliveryStatus(Array.from(notifyUserIds), {
-        paneId: parsed.data.paneId,
-        seq: parsed.data.appliedSeq,
-        recipientUserId: userId,
-        deviceId: id,
-        ...(deviceRow ? { deviceName: deviceRow.device_name } : {}),
-        status: parsed.data.status === 'synced' ? 'applied' : 'failed',
-        tempWallpaperId: temporaryWallpaper?.id ?? parsed.data.tempWallpaperId ?? null,
-        errorMessage: parsed.data.errorMessage ?? null,
-        updatedAt: deps.wallpapers?.nowIso() ?? new Date().toISOString(),
-      });
 
       // When a user's active wallpaper updates on their device, notify accepted friends
       // so friend wallpaper avatars refresh automatically across Android and Windows.
-      if (parsed.data.status === 'synced') {
+      if (parsed.data.status === 'synced' && !alreadyApplied) {
         const friendIds = deps.friends
           .getOverview(userId)
           .friends.map((f) => f.user.id);
         if (friendIds.length > 0) {
           const shared = deps.wallpapers?.getSharedWallpaper(userId) ?? null;
-          const paneSummary = deps.panes?.findByIdForUser(parsed.data.paneId, userId);
+          const sharingEnabled = shared ? shared.sharingEnabled : true;
           deps.wsHub.notifySharedWallpaperUpdated([userId, ...friendIds], {
             ownerUserId: userId,
-            sharingEnabled: shared ? shared.sharingEnabled : true,
+            sharingEnabled,
             version: (shared?.version ?? 0) + (temporaryWallpaper?.version ?? 1),
-            assetId: paneSummary?.background_asset_id ?? shared?.assetId ?? null,
+            assetId: sharingEnabled ? (shared?.assetId ?? null) : null,
           });
         }
       }

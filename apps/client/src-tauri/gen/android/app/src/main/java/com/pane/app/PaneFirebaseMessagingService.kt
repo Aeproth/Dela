@@ -1,6 +1,7 @@
 package com.pane.app
 
 import android.content.Context
+import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -34,56 +35,161 @@ import java.util.concurrent.TimeUnit
  */
 class PaneFirebaseMessagingService : FirebaseMessagingService() {
 
+    companion object {
+        private const val TAG = "PaneDelivery"
+
+        /**
+         * Shared FCM data-message entry point used by both real `FirebaseMessagingService.onMessageReceived`
+         * and debug-only `PaneDebugFcmReceiver` (simulated FCM testing). Never logs tokens or secrets.
+         */
+        internal fun handleIncomingFcmData(
+            context: Context,
+            data: Map<String, String>,
+            priority: Int,
+            originalPriority: Int,
+            source: String,
+        ) {
+            val appCtx = context.applicationContext
+            if (!PaneTrustStore.isDeviceUnlocked(appCtx)) {
+                Log.w(TAG, "event=fcm_deferred_direct_boot source=$source")
+                return
+            }
+            val store = PaneTrustStore(appCtx)
+            // Self-heal any overdue 24h revert on incoming FCM wakeup
+            runCatching { PaneWallpaperRevertWorker.rescheduleOrRunIfDue(appCtx) }
+            val msgType = data["type"]?.trim().orEmpty().ifBlank { "unknown" }
+            val deliveryId = data["deliveryId"]?.trim()?.takeIf { it.isNotBlank() }
+                ?: data["tempWallpaperId"]?.trim()?.takeIf { it.isNotBlank() }
+                ?: "none"
+            Log.i(
+                TAG,
+                "event=fcm_received source=$source type=$msgType deliveryId=$deliveryId priority=$priority originalPriority=$originalPriority",
+            )
+
+            // Track FCM high-priority deprioritization diagnostics without logging payload secrets
+            if (originalPriority == RemoteMessage.PRIORITY_HIGH &&
+                priority != RemoteMessage.PRIORITY_HIGH
+            ) {
+                store.recordFcmDeprioritized()
+                Log.w(
+                    TAG,
+                    "event=fcm_deprioritized source=$source deliveryId=$deliveryId priority=$priority originalPriority=$originalPriority",
+                )
+            }
+
+            // Check Keystore availability explicitly so transient Android Keystore lockouts
+            // schedule a WorkManager retry instead of silently dropping the wakeup!
+            val tokenLoad = store.loadSecureTokensDetailed()
+            val serverUrl = store.getServerUrl()
+            val localDeviceId = store.getDeviceId()
+            if (tokenLoad.temporarilyUnavailable) {
+                if (!serverUrl.isNullOrBlank() && PanePolicy.isAllowedServerUrl(serverUrl) && !localDeviceId.isNullOrBlank()) {
+                    Log.w(TAG, "event=fcm_keystore_unavailable_retry source=$source deliveryId=$deliveryId")
+                    PaneSyncWorker.scheduleDebouncedSync(
+                        context = appCtx,
+                        delayMs = 0L,
+                        paneId = data["paneId"]?.trim()?.takeIf { it.isNotBlank() },
+                        immediate = true,
+                        source = "${source}_keystore_retry",
+                    )
+                }
+                return
+            }
+
+            val hasSession = !serverUrl.isNullOrBlank() &&
+                PanePolicy.isAllowedServerUrl(serverUrl) &&
+                !localDeviceId.isNullOrBlank() &&
+                !tokenLoad.tokens?.accessToken.isNullOrBlank()
+
+            val action = PanePolicy.evaluateFcmPayload(
+                data = data,
+                localDeviceId = localDeviceId,
+                hasValidSession = hasSession,
+                lastAppliedMarkerLookup = { paneId -> store.getLastAppliedSyncMarker(paneId) },
+                isDeliveryAlreadyApplied = { id ->
+                    store.hasAppliedDeliveryId(id) || store.hasSupersededDeliveryId(id)
+                },
+            )
+
+            when (action) {
+                is FcmMessageAction.WakeSurfaceSync -> {
+                    // Immediately enqueue WorkManager (expedited for manual Send Pane, debounced otherwise).
+                    // Never block onMessageReceived() with network I/O or WallpaperManager IPC.
+                    Log.i(
+                        TAG,
+                        "event=fcm_enqueue_sync source=$source deliveryId=$deliveryId paneId=${action.paneId ?: "all"} immediate=${action.immediate}",
+                    )
+                    PanePushBridge.onRemoteSurfaceWakeup(
+                        context = appCtx,
+                        paneId = action.paneId,
+                        debounceMs = if (action.immediate) 0L else action.debounceMs,
+                        immediate = action.immediate,
+                        source = source,
+                    )
+                }
+                is FcmMessageAction.RevokeGrant -> {
+                    Log.i(TAG, "event=fcm_revoke_grant source=$source grantId=${action.grantId}")
+                    PanePushBridge.onTrustGrantRevoked(appCtx, action.grantId)
+                }
+                is FcmMessageAction.FetchStickyNote -> {
+                    Log.i(TAG, "event=fcm_fetch_sticky source=$source noteId=${action.noteId}")
+                    PaneStickyNoteFetchWorker.schedule(appCtx, action.noteId)
+                }
+                FcmMessageAction.Ignore -> {
+                    Log.i(TAG, "event=fcm_ignored source=$source type=$msgType deliveryId=$deliveryId")
+                }
+            }
+        }
+
+        internal fun handleDeletedMessages(context: Context, source: String) {
+            val appCtx = context.applicationContext
+            if (!PaneTrustStore.isDeviceUnlocked(appCtx)) {
+                Log.w(TAG, "event=fcm_deleted_deferred_direct_boot source=$source")
+                return
+            }
+            val store = PaneTrustStore(appCtx)
+            // Self-heal any overdue 24h revert on incoming FCM wakeup
+            runCatching { PaneWallpaperRevertWorker.rescheduleOrRunIfDue(appCtx) }
+            Log.i(TAG, "event=fcm_deleted_messages source=$source")
+            val tokenLoad = store.loadSecureTokensDetailed()
+            val hasSessionOrPendingKeystore = tokenLoad.temporarilyUnavailable || store.hasValidSession()
+            if (hasSessionOrPendingKeystore) {
+                PanePushBridge.onRemoteSurfaceWakeup(
+                    context = appCtx,
+                    paneId = null,
+                    debounceMs = 0L,
+                    immediate = true,
+                    source = "${source}_deleted_messages",
+                )
+            }
+        }
+    }
+
     override fun onNewToken(token: String) {
         super.onNewToken(token)
         val appCtx = applicationContext
         val store = PaneTrustStore(appCtx)
         store.saveFcmToken(token)
-        if (store.hasValidSession()) {
+        Log.i(TAG, "event=fcm_new_token source=FCM")
+        if (store.hasValidSession() || store.loadSecureTokensDetailed().temporarilyUnavailable) {
             PaneFcmTokenSyncWorker.schedule(appCtx)
         }
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
-        val appCtx = applicationContext
-        val store = PaneTrustStore(appCtx)
-
-        // Track FCM high-priority deprioritization diagnostics without logging payload secrets
-        if (message.originalPriority == RemoteMessage.PRIORITY_HIGH &&
-            message.priority != RemoteMessage.PRIORITY_HIGH
-        ) {
-            store.recordFcmDeprioritized()
-        }
-
-        val action = PanePolicy.evaluateFcmPayload(
+        handleIncomingFcmData(
+            context = applicationContext,
             data = message.data,
-            localDeviceId = store.getDeviceId(),
-            hasValidSession = store.hasValidSession(),
-            lastAppliedMarkerLookup = { paneId -> store.getLastAppliedSyncMarker(paneId) },
+            priority = message.priority,
+            originalPriority = message.originalPriority,
+            source = "FCM",
         )
+    }
 
-        when (action) {
-            is FcmMessageAction.WakeSurfaceSync -> {
-                // Immediately enqueue WorkManager (expedited for manual Send Pane, debounced otherwise).
-                // Never block onMessageReceived() with network I/O or WallpaperManager IPC.
-                PanePushBridge.onRemoteSurfaceWakeup(
-                    context = appCtx,
-                    paneId = action.paneId,
-                    debounceMs = if (action.immediate) 0L else action.debounceMs,
-                    immediate = action.immediate,
-                )
-            }
-            is FcmMessageAction.RevokeGrant -> {
-                PanePushBridge.onTrustGrantRevoked(appCtx, action.grantId)
-            }
-            is FcmMessageAction.FetchStickyNote -> {
-                PaneStickyNoteFetchWorker.schedule(appCtx, action.noteId)
-            }
-            FcmMessageAction.Ignore -> {
-                // Unauthorized, wrong device, expired, or already-applied push — drop cleanly
-            }
-        }
+    override fun onDeletedMessages() {
+        super.onDeletedMessages()
+        handleDeletedMessages(applicationContext, source = "FCM")
     }
 }
 
@@ -124,11 +230,19 @@ class PaneFcmTokenSyncWorker(
     }
 
     override suspend fun doWork(): Result {
+        if (!PaneTrustStore.isDeviceUnlocked(applicationContext)) {
+            return Result.retry()
+        }
         val store = PaneTrustStore(applicationContext)
+        val startAuthGen = store.getAuthGeneration()
         val serverUrl = store.getServerUrl() ?: return Result.success()
         val deviceId = store.getDeviceId() ?: return Result.success()
         val token = store.getFcmToken() ?: return Result.success()
-        if (!store.hasValidSession() || !PanePolicy.isAllowedServerUrl(serverUrl)) {
+        val tokenLoad = store.loadSecureTokensDetailed()
+        if (tokenLoad.temporarilyUnavailable) {
+            return Result.retry()
+        }
+        if (tokenLoad.tokens?.accessToken.isNullOrBlank() || !PanePolicy.isAllowedServerUrl(serverUrl)) {
             return Result.success()
         }
 
@@ -145,6 +259,11 @@ class PaneFcmTokenSyncWorker(
                 path = "/api/devices/$encodedDeviceId/push-token",
                 jsonBody = body,
             )
+
+            // Guard against logout or account switch while PUT /push-token was in flight!
+            if (store.getAuthGeneration() != startAuthGen) {
+                return Result.success()
+            }
 
             if (code in 200..299) {
                 store.markFcmTokenSynced(token)
@@ -167,12 +286,21 @@ class PaneFcmTokenSyncWorker(
                     paneId = null,
                     debounceMs = 0L,
                     immediate = true,
+                    source = "fcm_token_sync",
                 )
                 Result.success()
-            } else if (code == 401 || code == 404) {
-                // Session expired or device not registered yet — next sign-in will re-sync cleanly
+            } else if (code == 401) {
+                // H-5 FIX: Distinguish transient refresh/Keystore failure (retry!) from real logout
+                val afterLoad = store.loadSecureTokensDetailed()
+                if (afterLoad.temporarilyUnavailable || afterLoad.tokens != null) {
+                    Result.retry()
+                } else {
+                    Result.success()
+                }
+            } else if (code == 404) {
+                // Device not registered yet — next sign-in will re-sync cleanly
                 Result.success()
-            } else if (code >= 500 || code == 429) {
+            } else if (PanePolicy.isTransientHttpError(code)) {
                 Result.retry()
             } else {
                 Result.success()

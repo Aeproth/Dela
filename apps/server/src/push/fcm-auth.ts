@@ -76,6 +76,7 @@ export function parseServiceAccountJson(raw: string): FirebaseServiceAccount | n
 export function loadFcmAuthConfigFromEnv(
   env: NodeJS.ProcessEnv = process.env,
   dataDir?: string,
+  opts: { isTestMode?: boolean } = {},
 ): FcmAuthConfig {
   const disableFlag = env.PANE_DISABLE_FCM?.trim().toLowerCase();
   if (disableFlag === 'true' || disableFlag === '1') {
@@ -95,9 +96,11 @@ export function loadFcmAuthConfigFromEnv(
   }
 
   const candidatePaths: string[] = [];
-  const envPath =
-    env.PANE_FCM_SERVICE_ACCOUNT_PATH?.trim() ||
-    env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
+  // In test mode, NEVER auto-discover host-global GOOGLE_APPLICATION_CREDENTIALS (could point to prod!)
+  const envPath = opts.isTestMode
+    ? env.PANE_FCM_SERVICE_ACCOUNT_PATH?.trim()
+    : env.PANE_FCM_SERVICE_ACCOUNT_PATH?.trim() ||
+      env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
   if (envPath) {
     candidatePaths.push(envPath);
   }
@@ -241,6 +244,7 @@ export class FcmAuthProvider {
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: body.toString(),
+      signal: AbortSignal.timeout(10_000),
     });
 
     if (!res.ok) {

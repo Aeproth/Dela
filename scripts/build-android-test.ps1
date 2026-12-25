@@ -14,7 +14,8 @@
 param(
   [string]$RepoRoot = 'C:\Users\levi\Desktop\Pane',
   [string]$AndroidSdk = 'C:\Users\levi\AppData\Local\Android\Sdk',
-  [switch]$Offline
+  [switch]$Offline,
+  [switch]$Minified
 )
 
 $ErrorActionPreference = 'Stop'
@@ -51,7 +52,9 @@ $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = Join-Path $ndkBin 'aarch64-linu
 $env:CC_aarch64_linux_android = Join-Path $ndkBin 'aarch64-linux-android24-clang.cmd'
 $env:AR_aarch64_linux_android = Join-Path $ndkBin 'llvm-ar.exe'
 $env:TAURI_ENV_PLATFORM = 'android'
-& cargo build --target aarch64-linux-android --features tauri/custom-protocol
+$cargoArgs = @('build', '--target', 'aarch64-linux-android', '--features', 'tauri/custom-protocol')
+if ($Offline) { $cargoArgs += '--offline' }
+& cargo @cargoArgs
 if ($LASTEXITCODE -ne 0) { throw 'Android debug Rust build failed' }
 
 $srcDebugSo = Join-Path $RepoRoot 'apps\client\src-tauri\target\aarch64-linux-android\debug\libpane_lib.so'
@@ -71,15 +74,22 @@ foreach ($line in $loads) {
   }
 }
 
-Write-Output '[4/5] Assembling debug-signed Pane Test APK (com.pane.app.test, zero prod Firebase config)...'
-# Purge any stale generated Debug google-services resources and prior debug APK (avoids zipflinger slack growth)
-Get-ChildItem -Path (Join-Path $RepoRoot 'apps\client\src-tauri\gen\android\app\build\generated\res') -Directory -Filter '*DebugGoogleServices*' -ErrorAction SilentlyContinue |
+$variantName = if ($Minified) { 'minifiedTest' } else { 'debug' }
+$gradleTask = if ($Minified) { ':app:assembleUniversalMinifiedTest' } else { ':app:assembleUniversalDebug' }
+$apkFileName = if ($Minified) { 'app-universal-minifiedTest.apk' } else { 'app-universal-debug.apk' }
+$dedicatedTestGsPath = Join-Path $RepoRoot "apps\client\src-tauri\gen\android\app\src\$variantName\google-services.json"
+$hasDedicatedTestGs = Test-Path -LiteralPath $dedicatedTestGsPath
+
+Write-Output "[4/5] Assembling debug-signed Pane Test APK ($variantName, com.pane.app.test, zero prod Firebase config)..."
+# Purge any stale generated test google-services resources and prior test APK (avoids zipflinger slack growth)
+Get-ChildItem -Path (Join-Path $RepoRoot 'apps\client\src-tauri\gen\android\app\build\generated\res') -Directory -Filter '*GoogleServices*' -ErrorAction SilentlyContinue |
+  Where-Object { $_.Name -match 'Debug|MinifiedTest' } |
   Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-$apkOutPath = Join-Path $RepoRoot 'apps\client\src-tauri\gen\android\app\build\outputs\apk\universal\debug\app-universal-debug.apk'
+$apkOutPath = Join-Path $RepoRoot "apps\client\src-tauri\gen\android\app\build\outputs\apk\universal\$variantName\$apkFileName"
 if (Test-Path -LiteralPath $apkOutPath) { Remove-Item -LiteralPath $apkOutPath -Force -ErrorAction SilentlyContinue }
 Set-Location -LiteralPath (Join-Path $RepoRoot 'apps\client\src-tauri\gen\android')
 $gradleArgs = @(
-  ':app:assembleUniversalDebug',
+  $gradleTask,
   '-x', 'rustBuildArm64Debug',
   '-x', 'rustBuildUniversalDebug',
   '-PabiList=arm64-v8a',
@@ -90,7 +100,7 @@ $gradleArgs = @(
 if ($Offline) { $gradleArgs += '--offline' }
 try {
   & '.\gradlew.bat' @gradleArgs
-  if ($LASTEXITCODE -ne 0) { throw 'Gradle assembleUniversalDebug failed' }
+  if ($LASTEXITCODE -ne 0) { throw "Gradle $gradleTask failed" }
 } finally {
   # Restore release .so in jniLibs if it exists so main/jniLibs never stays accidentally on debug
   if (Test-Path -LiteralPath $backupReleaseSo) {
@@ -98,9 +108,9 @@ try {
   }
 }
 
-Write-Output '[5/5] Verifying APK zipalign -P 16 and debug signature...'
-$apkPath = Join-Path $RepoRoot 'apps\client\src-tauri\gen\android\app\build\outputs\apk\universal\debug\app-universal-debug.apk'
-if (-not (Test-Path -LiteralPath $apkPath)) { throw "Debug APK missing: $apkPath" }
+Write-Output "[5/5] Verifying APK zipalign -P 16 and debug signature ($variantName)..."
+$apkPath = $apkOutPath
+if (-not (Test-Path -LiteralPath $apkPath)) { throw "Test APK missing: $apkPath" }
 
 $buildTools = Get-ChildItem (Join-Path $AndroidSdk 'build-tools') -Directory | Sort-Object Name -Descending | Select-Object -First 1
 $zipalign = Join-Path $buildTools.FullName 'zipalign.exe'
@@ -108,18 +118,27 @@ $apksigner = Join-Path $buildTools.FullName 'apksigner.bat'
 $aapt2 = Join-Path $buildTools.FullName 'aapt2.exe'
 
 & $zipalign -c -P 16 4 $apkPath
-if ($LASTEXITCODE -ne 0) { throw 'zipalign -P 16 failed for debug test APK' }
+if ($LASTEXITCODE -ne 0) { throw "zipalign -P 16 failed for $variantName test APK" }
 & $apksigner verify --print-certs $apkPath
-if ($LASTEXITCODE -ne 0) { throw 'apksigner verify failed for debug test APK' }
-$fbLeaks = (& $aapt2 dump strings $apkPath) | Select-String 'google_app_id|gcm_defaultSenderId|firebasestorage\.app'
-if ($fbLeaks) { throw "Debug test APK leaked production Firebase strings: $fbLeaks" }
+if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed for $variantName test APK" }
+$apkStrings = & $aapt2 dump strings $apkPath
+$prodFbLeaks = $apkStrings | Select-String 'pane-3e545'
+if ($prodFbLeaks) { throw "Test APK leaked production Firebase project pane-3e545: $prodFbLeaks" }
+if (-not $hasDedicatedTestGs) {
+  $fbLeaks = $apkStrings | Select-String 'google_app_id|gcm_defaultSenderId|firebasestorage\.app'
+  if ($fbLeaks) { throw "Test APK leaked Firebase strings without a dedicated test google-services.json: $fbLeaks" }
+}
 $manifestTree = (& $aapt2 dump xmltree $apkPath --file AndroidManifest.xml) -join "`n"
-if ($manifestTree -notmatch 'package="com\.pane\.app\.test"') { throw 'Debug test APK missing package="com.pane.app.test"' }
-if ($manifestTree -notmatch 'debuggable\(0x0101000f\)=true') { throw 'Debug test APK is not debuggable=true' }
-if ($manifestTree -notmatch 'usesCleartextTraffic\(0x010104ec\)=true') { throw 'Debug test APK missing usesCleartextTraffic=true' }
-$netSecTree = (& $aapt2 dump xmltree $apkPath --file res/xml/network_security_config.xml) -join "`n"
-if ($netSecTree -notmatch 'cleartextTrafficPermitted=true') { throw 'Debug test APK missing cleartextTrafficPermitted=true in network_security_config.xml' }
+if ($manifestTree -notmatch 'package="com\.pane\.app\.test"') { throw 'Test APK missing package="com.pane.app.test"' }
+if (-not $Minified -and $manifestTree -notmatch 'debuggable\(0x0101000f\)=true') { throw 'Debug test APK is not debuggable=true' }
+if ($Minified -and $manifestTree -match 'debuggable\(0x0101000f\)=true') { throw 'R8 minifiedTest APK must have debuggable=false so R8 full optimization runs' }
+if ($manifestTree -notmatch 'usesCleartextTraffic\(0x010104ec\)=true') { throw 'Test APK missing usesCleartextTraffic=true' }
+$resDump = (& $aapt2 dump resources $apkPath) -join "`n"
+$netSecMatch = [regex]::Match($resDump, 'xml/network_security_config[\r\n]+\s+\([^\)]*\)\s+\(file\)\s+([^\s]+)')
+$netSecFile = if ($netSecMatch.Success) { $netSecMatch.Groups[1].Value } else { 'res/xml/network_security_config.xml' }
+$netSecTree = (& $aapt2 dump xmltree $apkPath --file $netSecFile) -join "`n"
+if ($netSecTree -notmatch 'cleartextTrafficPermitted=true') { throw "Test APK missing cleartextTrafficPermitted=true in $netSecFile" }
 
 $item = Get-Item -LiteralPath $apkPath
 $sha = (Get-FileHash -LiteralPath $apkPath -Algorithm SHA256).Hash.ToLowerInvariant()
-Write-Output "ANDROID_TEST_APK_OK|$($item.FullName)|bytes=$($item.Length)|sha256=$sha"
+Write-Output "ANDROID_TEST_APK_OK|variant=$variantName|$($item.FullName)|bytes=$($item.Length)|sha256=$sha"

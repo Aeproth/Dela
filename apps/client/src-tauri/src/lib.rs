@@ -33,8 +33,8 @@ use crate::config::{
     decide_temp_original_backup_plan, has_active_temp_wallpaper, OriginalBackupPlan,
 };
 use crate::config::{
-    app_data_dir, load_config, originals_dir, save_config, wallpapers_dir,
-    NativeActiveTempWallpaper, NativeIntegrationConfig, WallpaperFit,
+    app_data_dir, did_user_manually_change_desktop_wallpaper_for_paths, load_config, originals_dir,
+    save_config, wallpapers_dir, NativeActiveTempWallpaper, NativeIntegrationConfig, WallpaperFit,
 };
 #[cfg(desktop)]
 use crate::config::OverlayCorner;
@@ -45,8 +45,8 @@ use crate::platform::{
     PlatformCapabilities,
 };
 use crate::secure_store::{
-    NativeAuthRefreshResult, SecureTokenClearResult, SecureTokenLoadResult, SecureTokenSaveResult,
-    StoredAuthTokens,
+    NativeAuthRefreshResult, NativeLogoutResult, SecureTokenClearResult, SecureTokenLoadResult,
+    SecureTokenSaveResult, StoredAuthTokens,
 };
 
 #[cfg(target_os = "android")]
@@ -93,12 +93,16 @@ impl NativeAppState {
 pub struct AndroidSyncSessionPayload {
     pub server_url: String,
     pub device_id: String,
+    #[serde(default)]
     pub access_token: Option<String>,
+    #[serde(default)]
     pub refresh_token: Option<String>,
     pub user_id: Option<String>,
     pub debounce_ms: Option<u64>,
     #[serde(default)]
     pub server_fcm_configured: Option<bool>,
+    #[serde(default)]
+    pub explicit_logout: Option<bool>,
 }
 
 fn sanitize_id(raw: &str) -> String {
@@ -216,7 +220,7 @@ fn ensure_sticky_overlay_window(
     }
 
     let csp_handle = app.clone();
-    let win = WebviewWindowBuilder::new(
+    let mut overlay_builder = WebviewWindowBuilder::new(
         app,
         "sticky-overlay",
         WebviewUrl::App("index.html?window=sticky-overlay".into()),
@@ -228,7 +232,17 @@ fn ensure_sticky_overlay_window(
     .transparent(true)
     .skip_taskbar(true)
     .always_on_top(cfg.sticky_overlay_always_on_top)
-    .visible(false)
+    .visible(false);
+
+    #[cfg(all(target_os = "windows", debug_assertions))]
+    if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER")
+        .map(|v| v.is_empty())
+        .unwrap_or(true)
+    {
+        overlay_builder = overlay_builder.data_directory(crate::config::app_data_dir().join("webview2"));
+    }
+
+    let win = overlay_builder
     .on_web_resource_request(move |_req, resp| {
         inject_dynamic_csp_for_response(&csp_handle, resp);
     })
@@ -248,6 +262,46 @@ fn ensure_sticky_overlay_window(
     Ok(win)
 }
 
+/// Pins Windows native auth refresh & logout requests to the stored session server origin
+/// (matching Android `PanePolicy.resolvePinnedSessionServerUrl`) so a compromised WebView
+/// can NEVER redirect DPAPI-protected refresh/access tokens to an arbitrary HTTPS host.
+#[cfg(target_os = "windows")]
+fn resolve_pinned_windows_session_server_url(
+    stored_url: Option<&str>,
+    candidate_url: Option<&str>,
+) -> Result<String, String> {
+    let allow_http = cfg!(debug_assertions);
+    let fallback = crate::csp::build_default_server_url().or_else(|| {
+        if allow_http {
+            crate::csp::default_debug_server_url()
+        } else {
+            None
+        }
+    });
+    let pinned = crate::csp::resolve_effective_server_origin(stored_url, fallback, allow_http);
+    let candidate_trimmed = candidate_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(pinned_origin) = pinned {
+        if let Some(cand) = candidate_trimmed {
+            let cand_norm = crate::csp::normalize_configured_server_origin(cand, allow_http)?;
+            if !cand_norm.eq_ignore_ascii_case(&pinned_origin) {
+                return Err(
+                    "Refused auth request to server origin that does not match pinned session origin"
+                        .into(),
+                );
+            }
+        }
+        return Ok(pinned_origin);
+    }
+
+    match candidate_trimmed {
+        Some(cand) => crate::csp::normalize_configured_server_origin(cand, allow_http),
+        None => Err("No Pane server URL is configured".into()),
+    }
+}
+
 #[tauri::command]
 async fn refresh_native_auth_tokens(
     #[allow(unused_variables)] app: AppHandle,
@@ -257,19 +311,32 @@ async fn refresh_native_auth_tokens(
 ) -> Result<NativeAuthRefreshResult, String> {
     #[cfg(target_os = "windows")]
     {
-        let resolved_url = server_url
-            .and_then(|s| {
-                let t = s.trim().to_string();
-                if t.is_empty() { None } else { Some(t) }
-            })
-            .or_else(|| {
-                app.state::<NativeAppState>()
-                    .config
-                    .lock()
-                    .ok()
-                    .and_then(|c| c.server_url.clone())
-            })
-            .unwrap_or_default();
+        let stored_url = app
+            .state::<NativeAppState>()
+            .config
+            .lock()
+            .ok()
+            .and_then(|c| c.server_url.clone())
+            .or_else(|| load_config().server_url);
+        let resolved_url = match resolve_pinned_windows_session_server_url(
+            stored_url.as_deref(),
+            server_url.as_deref(),
+        ) {
+            Ok(u) => u,
+            Err(err) => {
+                return Ok(NativeAuthRefreshResult {
+                    supported: true,
+                    refreshed: false,
+                    auth_rejected: false,
+                    access_token: None,
+                    refresh_token: None,
+                    expires_in_seconds: 900,
+                    native_refresh_managed: false,
+                    auth_generation: 0,
+                    error: Some(err),
+                });
+            }
+        };
         let vault_path = crate::secure_store::default_token_vault_path();
         let res = tauri::async_runtime::spawn_blocking(move || {
             crate::secure_store::windows_dpapi::refresh_tokens_locked(
@@ -286,6 +353,7 @@ async fn refresh_native_auth_tokens(
 
     #[cfg(target_os = "android")]
     {
+        let _ = failed_refresh_token;
         let bridge = app
             .try_state::<AndroidBridge>()
             .ok_or_else(|| "Android native plugin bridge is not initialized".to_string())?;
@@ -296,11 +364,12 @@ async fn refresh_native_auth_tokens(
                 serde_json::json!({
                     "serverUrl": server_url,
                     "failedAccessToken": failed_access_token,
-                    "failedRefreshToken": failed_refresh_token,
                 }),
             )
             .await
             .map_err(|e| format!("refreshAuthTokensLocked failed: {e}"))?;
+        // Android native Kotlin vault is the SOLE owner of refresh tokens: NEVER forward
+        // refreshToken back to the WebView over Tauri IPC.
         return Ok(NativeAuthRefreshResult {
             supported: resp.get("supported").and_then(|v| v.as_bool()).unwrap_or(true),
             refreshed: resp.get("refreshed").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -312,14 +381,16 @@ async fn refresh_native_auth_tokens(
                 .get("accessToken")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string()),
-            refresh_token: resp
-                .get("refreshToken")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string()),
+            refresh_token: None,
             expires_in_seconds: resp
                 .get("expiresInSeconds")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(900),
+            native_refresh_managed: true,
+            auth_generation: resp
+                .get("authGeneration")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
             error: resp.get("error").and_then(|v| v.as_str()).map(|s| s.to_string()),
         });
     }
@@ -333,6 +404,8 @@ async fn refresh_native_auth_tokens(
             access_token: None,
             refresh_token: None,
             expires_in_seconds: 900,
+            native_refresh_managed: false,
+            auth_generation: 0,
             error: None,
         })
     }
@@ -355,12 +428,6 @@ async fn save_secure_auth_tokens(
         if res.verified {
             // Ensure independent headless Windows background sync agent is active as soon as authenticated
             let _ = crate::windows_agent::ensure_sync_agent_running();
-            // In isolated debug test builds, register HKCU Run `"PaneTestSyncAgent"` (NEVER prod `"Pane"`)
-            // so Windows restart (Scenario D) automatically resumes background wallpaper delivery.
-            #[cfg(debug_assertions)]
-            {
-                let _ = set_autostart(true);
-            }
         }
         return Ok(res);
     }
@@ -382,9 +449,14 @@ async fn save_secure_auth_tokens(
             .await
             .map_err(|e| format!("saveSecureAuthTokens failed: {e}"))?;
         let verified = resp.get("verified").and_then(|v| v.as_bool()).unwrap_or(false);
+        let auth_generation = resp
+            .get("authGeneration")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
         return Ok(SecureTokenSaveResult {
             supported: true,
             verified,
+            auth_generation,
             backend: "android-keystore-aes-gcm".into(),
         });
     }
@@ -395,6 +467,7 @@ async fn save_secure_auth_tokens(
         Ok(SecureTokenSaveResult {
             supported: false,
             verified: false,
+            auth_generation: 0,
             backend: "unsupported".into(),
         })
     }
@@ -428,15 +501,31 @@ async fn load_secure_auth_tokens(
             .get("temporarilyUnavailable")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let has_refresh_token = resp
+            .get("hasRefreshToken")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let auth_generation = resp
+            .get("authGeneration")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
         let error = resp.get("error").and_then(|v| v.as_str()).map(|s| s.to_string());
+        // Android native vault is sole owner of refreshToken: strip refresh_token before returning to WebView
         let tokens = resp
             .get("tokens")
-            .and_then(|v| serde_json::from_value::<StoredAuthTokens>(v.clone()).ok());
+            .and_then(|v| serde_json::from_value::<StoredAuthTokens>(v.clone()).ok())
+            .map(|mut t| {
+                t.refresh_token.clear();
+                t
+            });
         return Ok(SecureTokenLoadResult {
             supported: true,
             tokens,
             corrupted,
             temporarily_unavailable,
+            has_refresh_token,
+            native_refresh_managed: true,
+            auth_generation,
             error,
             backend: "android-keystore-aes-gcm".into(),
         });
@@ -449,6 +538,9 @@ async fn load_secure_auth_tokens(
             tokens: None,
             corrupted: false,
             temporarily_unavailable: false,
+            has_refresh_token: false,
+            native_refresh_managed: false,
+            auth_generation: 0,
             error: None,
             backend: "unsupported".into(),
         })
@@ -515,18 +607,36 @@ fn get_configured_server_url(state: State<'_, NativeAppState>) -> Option<String>
 /// One-time migration helper for upgrading existing installations that stored `pane.server.url.v1`
 /// only in WebView `localStorage`. Refuses to overwrite an already-configured native `server_url`.
 #[tauri::command]
-fn bootstrap_initial_server_url(
+async fn bootstrap_initial_server_url(
+    #[allow(unused_variables)] app: AppHandle,
     state: State<'_, NativeAppState>,
     url: String,
 ) -> Result<Option<String>, String> {
     let allow_http = cfg!(debug_assertions);
     let normalized = crate::csp::normalize_configured_server_origin(&url, allow_http)?;
-    let mut cfg = state.config.lock().expect("config lock");
-    if cfg.server_url.is_some() {
-        return Ok(cfg.server_url.clone());
+    let existing = {
+        let mut cfg = state.config.lock().expect("config lock");
+        if cfg.server_url.is_some() {
+            cfg.server_url.clone()
+        } else {
+            cfg.server_url = Some(normalized.clone());
+            save_config(&cfg)?;
+            None
+        }
+    };
+    if let Some(prev) = existing {
+        return Ok(Some(prev));
     }
-    cfg.server_url = Some(normalized.clone());
-    save_config(&cfg)?;
+    #[cfg(target_os = "android")]
+    if let Some(bridge) = app.try_state::<AndroidBridge>() {
+        let _ = bridge
+            .0
+            .run_mobile_plugin_async::<serde_json::Value>(
+                "setNativeServerUrl",
+                serde_json::json!({ "serverUrl": normalized }),
+            )
+            .await;
+    }
     Ok(Some(normalized))
 }
 
@@ -543,27 +653,55 @@ async fn set_configured_server_url(
     let validated = validate_server_switch(
         url.as_deref(),
         allow_http,
-        vault_status.tokens.is_some(),
+        vault_status.tokens.is_some() || vault_status.has_refresh_token,
         vault_status.temporarily_unavailable,
     )?;
 
     // Always clear any residual/stale token artifacts BEFORE activating the new server URL
-    let _ = clear_secure_auth_tokens(app).await?;
+    let _ = clear_secure_auth_tokens(app.clone(), state.clone()).await?;
 
-    let mut cfg = state.config.lock().expect("config lock");
-    cfg.server_url = validated.clone();
-    save_config(&cfg)?;
+    {
+        let mut cfg = state.config.lock().expect("config lock");
+        cfg.server_url = validated.clone();
+        save_config(&cfg)?;
+    }
+    #[cfg(target_os = "android")]
+    if let Some(bridge) = app.try_state::<AndroidBridge>() {
+        let _ = bridge
+            .0
+            .run_mobile_plugin_async::<serde_json::Value>(
+                "setNativeServerUrl",
+                serde_json::json!({ "serverUrl": validated }),
+            )
+            .await;
+    }
     Ok(validated)
 }
 
 #[tauri::command]
 async fn clear_secure_auth_tokens(
     #[allow(unused_variables)] app: AppHandle,
+    #[allow(unused_variables)] state: State<'_, NativeAppState>,
 ) -> Result<SecureTokenClearResult, String> {
     #[cfg(target_os = "windows")]
     {
         let path = crate::secure_store::default_token_vault_path();
-        return Ok(crate::secure_store::windows_dpapi::clear_tokens_at_path(&path));
+        let res = crate::secure_store::windows_dpapi::clear_tokens_at_path(&path);
+        // W-03: Clear per-account sync-agent markers, pending ACKs, active temp wallpaper,
+        // cached sticky overlay note, and hide any visible floating sticky overlay on logout.
+        crate::windows_agent::reset_agent_state_for_logout();
+        let fresh = load_config();
+        if let Ok(mut cfg) = state.config.lock() {
+            *cfg = fresh;
+        }
+        if let Ok(mut latest) = state.latest_sticky_json.lock() {
+            *latest = None;
+        }
+        #[cfg(desktop)]
+        if let Some(win) = app.get_webview_window("sticky-overlay") {
+            let _ = win.hide();
+        }
+        return Ok(res);
     }
 
     #[cfg(target_os = "android")]
@@ -571,7 +709,7 @@ async fn clear_secure_auth_tokens(
         let bridge = app
             .try_state::<AndroidBridge>()
             .ok_or_else(|| "Android native plugin bridge is not initialized".to_string())?;
-        let _ = bridge
+        let resp = bridge
             .0
             .run_mobile_plugin_async::<serde_json::Value>(
                 "clearSecureAuthTokens",
@@ -579,9 +717,14 @@ async fn clear_secure_auth_tokens(
             )
             .await
             .map_err(|e| format!("clearSecureAuthTokens failed: {e}"))?;
+        let auth_generation = resp
+            .get("authGeneration")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
         return Ok(SecureTokenClearResult {
             supported: true,
             cleared: true,
+            auth_generation,
             backend: "android-keystore-aes-gcm".into(),
         });
     }
@@ -591,7 +734,115 @@ async fn clear_secure_auth_tokens(
         Ok(SecureTokenClearResult {
             supported: false,
             cleared: false,
+            auth_generation: 0,
             backend: "unsupported".into(),
+        })
+    }
+}
+
+#[tauri::command]
+async fn logout_native_session(
+    #[allow(unused_variables)] app: AppHandle,
+    #[allow(unused_variables)] state: State<'_, NativeAppState>,
+    server_url: Option<String>,
+    device_id: Option<String>,
+    all_devices: Option<bool>,
+) -> Result<NativeLogoutResult, String> {
+    let revoke_all = all_devices.unwrap_or(false);
+
+    #[cfg(target_os = "windows")]
+    {
+        let stored_url = state
+            .config
+            .lock()
+            .ok()
+            .and_then(|c| c.server_url.clone())
+            .or_else(|| load_config().server_url);
+        let resolved_url = resolve_pinned_windows_session_server_url(
+            stored_url.as_deref(),
+            server_url.as_deref(),
+        )
+        .ok()
+        .or_else(|| stored_url.filter(|s| !s.trim().is_empty()));
+        let resolved_dev = device_id
+            .and_then(|s| {
+                let t = s.trim().to_string();
+                if t.len() >= 8 { Some(t) } else { None }
+            })
+            .or_else(|| load_config().device_id);
+        let vault_path = crate::secure_store::default_token_vault_path();
+        let res = tauri::async_runtime::spawn_blocking(move || {
+            // Reset per-account agent config/state immediately after vault wipe and BEFORE
+            // blocking HTTP revocation so a rapid Account B login is NEVER wiped by a late timeout!
+            crate::secure_store::windows_dpapi::logout_and_revoke_at_path_with_local_hook(
+                &vault_path,
+                resolved_url.as_deref(),
+                resolved_dev.as_deref(),
+                revoke_all,
+                || crate::windows_agent::reset_agent_state_for_logout(),
+            )
+        })
+        .await
+        .map_err(|e| format!("logout_native_session join error: {e}"))?;
+
+        let fresh = load_config();
+        if let Ok(mut cfg) = state.config.lock() {
+            *cfg = fresh;
+        }
+        if let Ok(mut latest) = state.latest_sticky_json.lock() {
+            *latest = None;
+        }
+        #[cfg(desktop)]
+        if let Some(win) = app.get_webview_window("sticky-overlay") {
+            let _ = win.hide();
+        }
+        return Ok(res);
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        let bridge = app
+            .try_state::<AndroidBridge>()
+            .ok_or_else(|| "Android native plugin bridge is not initialized".to_string())?;
+        let resp = bridge
+            .0
+            .run_mobile_plugin_async::<serde_json::Value>(
+                "logoutNativeSession",
+                serde_json::json!({
+                    "serverUrl": server_url,
+                    "deviceId": device_id,
+                    "allDevices": revoke_all,
+                }),
+            )
+            .await
+            .map_err(|e| format!("logoutNativeSession failed: {e}"))?;
+        return Ok(NativeLogoutResult {
+            supported: resp.get("supported").and_then(|v| v.as_bool()).unwrap_or(true),
+            revoked_on_server: resp
+                .get("revokedOnServer")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            queued_offline: resp
+                .get("queuedOffline")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            auth_generation: resp
+                .get("authGeneration")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
+            error: resp.get("error").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        });
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "android")))]
+    {
+        let _ = (server_url, device_id, revoke_all);
+        Ok(NativeLogoutResult {
+            supported: false,
+            revoked_on_server: false,
+            queued_offline: false,
+            auth_generation: 0,
+            error: None,
         })
     }
 }
@@ -601,7 +852,9 @@ async fn get_or_create_native_device_id(
     #[allow(unused_variables)] app: AppHandle,
     #[allow(unused_variables)] state: State<'_, NativeAppState>,
     preferred_id: Option<String>,
+    force_replace: Option<bool>,
 ) -> Result<String, String> {
+    let replace = force_replace.unwrap_or(false);
     #[cfg(target_os = "android")]
     {
         let bridge = app
@@ -611,7 +864,7 @@ async fn get_or_create_native_device_id(
             .0
             .run_mobile_plugin_async::<serde_json::Value>(
                 "getOrCreateStableDeviceId",
-                serde_json::json!({ "preferredId": preferred_id }),
+                serde_json::json!({ "preferredId": preferred_id, "forceReplace": replace }),
             )
             .await
             .map_err(|e| format!("getOrCreateStableDeviceId failed: {e}"))?;
@@ -626,9 +879,19 @@ async fn get_or_create_native_device_id(
 
     #[cfg(not(target_os = "android"))]
     {
+        #[cfg(target_os = "windows")]
+        let _win_lock = crate::windows_http::WindowsNamedMutexGuard::acquire(
+            crate::windows_agent::sync_apply_mutex_name(),
+            5_000,
+        )
+        .ok();
+        let disk_cfg = load_config();
         let mut cfg = state.config.lock().expect("config lock");
-        if let Some(existing) = cfg.device_id.clone().filter(|s| s.trim().len() >= 8) {
-            return Ok(existing);
+        *cfg = disk_cfg;
+        if !replace {
+            if let Some(existing) = cfg.device_id.clone().filter(|s| s.trim().len() >= 8) {
+                return Ok(existing);
+            }
         }
         let chosen = preferred_id
             .map(|s| s.trim().to_string())
@@ -665,10 +928,6 @@ fn ensure_windows_sync_agent() -> Result<serde_json::Value, String> {
     #[cfg(target_os = "windows")]
     {
         let _ = crate::windows_agent::ensure_sync_agent_running()?;
-        #[cfg(debug_assertions)]
-        {
-            let _ = set_autostart(true);
-        }
         let st = crate::windows_agent::get_sync_agent_status();
         return Ok(
             serde_json::to_value(st)
@@ -702,7 +961,7 @@ async fn trigger_windows_sync_now(
         let device_id = cfg.device_id.clone();
         if let (Some(srv), Some(dev)) = (server_url, device_id) {
             let applied = tauri::async_runtime::spawn_blocking(move || {
-                crate::windows_agent::sync_pending_surfaces_once(&srv, &dev)
+                crate::windows_agent::sync_pending_surfaces_from_gui(&srv, &dev)
             })
             .await
             .map_err(|e| format!("trigger_windows_sync_now join error: {e}"))??;
@@ -740,6 +999,18 @@ fn update_native_config(
     state: State<'_, NativeAppState>,
     next: NativeIntegrationConfig,
 ) -> Result<NativeIntegrationConfig, String> {
+    #[cfg(target_os = "windows")]
+    let _win_lock = crate::windows_http::WindowsNamedMutexGuard::acquire(
+        crate::windows_agent::sync_apply_mutex_name(),
+        5_000,
+    )
+    .ok();
+
+    // W-04: Reload disk config under mutex so GUI preference edits NEVER overwrite
+    // `--sync-agent`'s `active_temp_wallpaper`, `original_wallpaper_path`, or `device_id`!
+    #[cfg(target_os = "windows")]
+    let disk_cfg = load_config();
+
     let mut updated = next;
 
     // Only write OS startup registry key when changed via explicit user consent.
@@ -749,6 +1020,19 @@ fn update_native_config(
         (cfg.launch_on_startup, cfg.server_url.clone())
     };
     updated.server_url = prev_server_url;
+    #[cfg(target_os = "windows")]
+    {
+        updated.active_temp_wallpaper = disk_cfg.active_temp_wallpaper;
+        if disk_cfg.original_wallpaper_path.is_some() {
+            updated.original_wallpaper_path = disk_cfg.original_wallpaper_path;
+        }
+        if disk_cfg.last_applied_wallpaper_path.is_some() {
+            updated.last_applied_wallpaper_path = disk_cfg.last_applied_wallpaper_path;
+        }
+        if disk_cfg.device_id.is_some() {
+            updated.device_id = disk_cfg.device_id;
+        }
+    }
     if updated.launch_on_startup != prev_autostart {
         let actual = set_autostart(updated.launch_on_startup)?;
         updated.launch_on_startup = actual;
@@ -892,6 +1176,19 @@ async fn apply_desktop_wallpaper(
     #[cfg(not(target_os = "android"))]
     {
         let temporary = is_temporary.unwrap_or(false);
+        #[cfg(target_os = "windows")]
+        let _win_lock = crate::windows_http::WindowsNamedMutexGuard::acquire(
+            crate::windows_agent::sync_apply_mutex_name(),
+            10_000,
+        )
+        .ok();
+        #[cfg(target_os = "windows")]
+        {
+            let fresh = load_config();
+            if let Ok(mut guard) = state.config.lock() {
+                *guard = fresh;
+            }
+        }
         let locked_or_fresh_original: Option<String> = if temporary {
             // Rules 1, 2, 3, 4, 5, 8:
             // - If a temporary wallpaper is ALREADY active: NEVER overwrite the locked original
@@ -965,9 +1262,41 @@ async fn apply_desktop_wallpaper(
                 }
             }
         } else {
-            // Rule 5: Recipient explicitly set their OWN permanent wallpaper ("Set My Wallpaper")
-            // -> make this image the new verified permanent original and cancel any stale temp revert.
-            copy_verified_to_originals(&target_file, "permanent-user").ok()
+            // Self-Audit H6 FIX: Incoming permanent friend Pane MUST NEVER overwrite the user's
+            // saved original desktop wallpaper backup (`apply_desktop_original_wallpaper` is the
+            // dedicated path for setting the user's own permanent original!). Capture the real OS
+            // wallpaper ONCE if no valid original backup exists yet.
+            let (active_temp, existing_orig) = {
+                let cfg = state.config.lock().expect("config lock");
+                (
+                    has_active_temp_wallpaper(&cfg),
+                    cfg.original_wallpaper_path.clone(),
+                )
+            };
+            let existing_valid = existing_orig
+                .as_deref()
+                .map(is_valid_image_file)
+                .unwrap_or(false);
+            if !active_temp && !existing_valid {
+                let current = get_current_wallpaper().ok().flatten();
+                #[cfg(target_os = "windows")]
+                {
+                    crate::platform::windows::backup_original_wallpaper_verified(
+                        current.as_deref(),
+                        monitor_id.as_deref(),
+                    )
+                    .ok()
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    current
+                        .as_deref()
+                        .filter(|p| is_valid_image_file(p))
+                        .and_then(|p| copy_verified_to_originals(&PathBuf::from(p), "desktop-original").ok())
+                }
+            } else {
+                None
+            }
         };
 
         let result = apply_wallpaper_file(&target_file, monitor_id.as_deref(), active_fit)?;
@@ -996,7 +1325,16 @@ async fn apply_desktop_wallpaper(
 fn restore_original_wallpaper(
     app: AppHandle,
     state: State<'_, NativeAppState>,
+    preserve_manual_change: Option<bool>,
 ) -> Result<ApplyWallpaperResult, String> {
+    // W-10: Acquire cross-process apply mutex so `--sync-agent` cannot race mid-restore
+    #[cfg(target_os = "windows")]
+    let _win_lock = crate::windows_http::WindowsNamedMutexGuard::acquire(
+        crate::windows_agent::sync_apply_mutex_name(),
+        5_000,
+    )
+    .ok();
+
     #[cfg(target_os = "windows")]
     {
         let fresh = load_config();
@@ -1004,20 +1342,79 @@ fn restore_original_wallpaper(
             *guard = fresh;
         }
     }
-    let (original, fit, prev_temp_id) = {
+    let (original, applied_path, fit, restore_monitor_id, prev_temp_id) = {
         let cfg = state.config.lock().expect("config lock");
         let orig = cfg
             .active_temp_wallpaper
             .as_ref()
             .and_then(|t| t.original_local_path.clone())
             .or_else(|| cfg.original_wallpaper_path.clone());
+        let app_p = cfg
+            .active_temp_wallpaper
+            .as_ref()
+            .and_then(|t| t.applied_local_path.clone())
+            .or_else(|| cfg.last_applied_wallpaper_path.clone());
         let tid = cfg.active_temp_wallpaper.as_ref().map(|t| t.id.clone());
-        (orig, cfg.wallpaper_fit, tid)
+        (orig, app_p, cfg.wallpaper_fit, cfg.monitor_id.clone(), tid)
     };
+    if preserve_manual_change.unwrap_or(false) {
+        #[cfg(target_os = "windows")]
+        let observed = crate::platform::windows::get_active_desktop_wallpapers(
+            restore_monitor_id.as_deref(),
+        )
+        .unwrap_or_default();
+        #[cfg(not(target_os = "windows"))]
+        let observed: Vec<Option<String>> = get_current_wallpaper()
+            .ok()
+            .map(|p| vec![p])
+            .unwrap_or_default();
+        if did_user_manually_change_desktop_wallpaper_for_paths(applied_path.as_deref(), &observed) {
+            if let Some(tid) = prev_temp_id {
+                {
+                    let mut cfg = state.config.lock().expect("config lock");
+                    if cfg.active_temp_wallpaper.as_ref().map(|t| t.id.as_str()) == Some(tid.as_str()) {
+                        cfg.active_temp_wallpaper = None;
+                        let _ = save_config(&cfg);
+                    }
+                }
+                #[cfg(target_os = "windows")]
+                crate::windows_agent::persist_pending_revert_ack(
+                    crate::windows_agent::PendingRevertAck {
+                        temp_wallpaper_id: tid.clone(),
+                        reverted: true,
+                        home_restored: false,
+                        lock_restored: false,
+                        error_message: Some(
+                            "Kept your manually changed desktop wallpaper instead of overwriting it."
+                                .into(),
+                        ),
+                    },
+                );
+                let _ = app.emit(
+                    "pane:temp-wallpaper-reverted",
+                    serde_json::json!({
+                        "tempWallpaperId": tid,
+                        "reverted": true,
+                        "homeRestored": false,
+                        "lockRestored": false,
+                        "errorMessage": "Kept your manually changed desktop wallpaper instead of overwriting it.",
+                    }),
+                );
+            }
+            return Ok(ApplyWallpaperResult {
+                applied: false,
+                path: original.unwrap_or_default(),
+                monitor_id: restore_monitor_id,
+                fit,
+                method: "Preserved user manual desktop wallpaper".into(),
+                previous_wallpaper_path: None,
+            });
+        }
+    }
     let Some(orig_path) = original else {
         return Err("No saved previous wallpaper to restore".into());
     };
-    let res = apply_wallpaper_file(&PathBuf::from(orig_path), None, fit)?;
+    let res = apply_wallpaper_file(&PathBuf::from(orig_path), restore_monitor_id.as_deref(), fit)?;
     if let Some(tid) = prev_temp_id {
         {
             let mut cfg = state.config.lock().expect("config lock");
@@ -1026,6 +1423,16 @@ fn restore_original_wallpaper(
                 let _ = save_config(&cfg);
             }
         }
+        #[cfg(target_os = "windows")]
+        crate::windows_agent::persist_pending_revert_ack(
+            crate::windows_agent::PendingRevertAck {
+                temp_wallpaper_id: tid.clone(),
+                reverted: true,
+                home_restored: true,
+                lock_restored: false,
+                error_message: None,
+            },
+        );
         let _ = app.emit(
             "pane:temp-wallpaper-reverted",
             serde_json::json!({
@@ -1045,6 +1452,19 @@ fn set_active_temp_wallpaper(
     state: State<'_, NativeAppState>,
     mut temp: NativeActiveTempWallpaper,
 ) -> Result<NativeActiveTempWallpaper, String> {
+    #[cfg(target_os = "windows")]
+    let _win_lock = crate::windows_http::WindowsNamedMutexGuard::acquire(
+        crate::windows_agent::sync_apply_mutex_name(),
+        5_000,
+    )
+    .ok();
+    #[cfg(target_os = "windows")]
+    {
+        let fresh = load_config();
+        if let Ok(mut guard) = state.config.lock() {
+            *guard = fresh;
+        }
+    }
     let mut cfg = state.config.lock().expect("config lock");
     // Rules 2, 3, 4: If an active temporary wallpaper is ALREADY locked on this device,
     // ALWAYS carry forward its pre-temporary `original_local_path` so sequential sends
@@ -1066,6 +1486,9 @@ fn set_active_temp_wallpaper(
     } else if temp.original_local_path.is_none() {
         temp.original_local_path = cfg.original_wallpaper_path.clone();
     }
+    if temp.applied_local_path.is_none() {
+        temp.applied_local_path = cfg.last_applied_wallpaper_path.clone();
+    }
     cfg.active_temp_wallpaper = Some(temp.clone());
     save_config(&cfg)?;
     Ok(temp)
@@ -1078,6 +1501,12 @@ fn clear_active_temp_wallpaper(
     mark_kept_permanent: Option<bool>,
     promote_to_original: Option<bool>,
 ) -> Result<bool, String> {
+    #[cfg(target_os = "windows")]
+    let _win_lock = crate::windows_http::WindowsNamedMutexGuard::acquire(
+        crate::windows_agent::sync_apply_mutex_name(),
+        5_000,
+    )
+    .ok();
     #[cfg(target_os = "windows")]
     {
         let fresh = load_config();
@@ -1262,7 +1691,17 @@ fn cache_desktop_original_wallpaper(
     let path_str = target.to_string_lossy().to_string();
 
     {
+        #[cfg(target_os = "windows")]
+        let _win_lock = crate::windows_http::WindowsNamedMutexGuard::acquire(
+            crate::windows_agent::sync_apply_mutex_name(),
+            5_000,
+        )
+        .ok();
         let mut cfg = state.config.lock().expect("config lock");
+        #[cfg(target_os = "windows")]
+        {
+            *cfg = load_config();
+        }
         cfg.original_wallpaper_path = Some(path_str.clone());
         if cancel_stale_revert.unwrap_or(false) {
             cfg.active_temp_wallpaper = None;
@@ -1303,8 +1742,18 @@ fn apply_desktop_original_wallpaper(
     fs::write(&dst, &bytes).map_err(|e| format!("Failed saving local original wallpaper: {e}"))?;
     let path_str = dst.to_string_lossy().to_string();
 
+    #[cfg(target_os = "windows")]
+    let _win_lock = crate::windows_http::WindowsNamedMutexGuard::acquire(
+        crate::windows_agent::sync_apply_mutex_name(),
+        10_000,
+    )
+    .ok();
     let (active_fit, effective_monitor) = {
-        let cfg = state.config.lock().expect("config lock");
+        let mut cfg = state.config.lock().expect("config lock");
+        #[cfg(target_os = "windows")]
+        {
+            *cfg = load_config();
+        }
         (
             fit.unwrap_or(cfg.wallpaper_fit),
             monitor_id.or_else(|| cfg.monitor_id.clone()),
@@ -1432,11 +1881,11 @@ fn show_sticky_overlay(
     state: State<'_, NativeAppState>,
     note_json: Option<String>,
 ) -> Result<(), String> {
-    if let Some(json) = note_json {
+    if let Some(ref json) = note_json {
         *state.latest_sticky_json.lock().expect("sticky lock") = Some(json.clone());
-        let _ = app.emit("pane:sticky-overlay-note", json);
     }
 
+    // W-06: Ensure/create overlay window BEFORE emitting event so the first note event is never missed!
     #[cfg(desktop)]
     {
         let cfg = state.config.lock().expect("config lock").clone();
@@ -1445,12 +1894,21 @@ fn show_sticky_overlay(
         win.show().map_err(|e| format!("Failed showing overlay: {e}"))?;
     }
 
+    if let Some(json) = note_json {
+        let _ = app.emit("pane:sticky-overlay-note", json);
+    }
+
     Ok(())
 }
 
 #[tauri::command]
 fn get_latest_overlay_note(state: State<'_, NativeAppState>) -> Option<String> {
     state.latest_sticky_json.lock().expect("sticky lock").clone()
+}
+
+#[tauri::command]
+fn clear_latest_overlay_note(state: State<'_, NativeAppState>) {
+    *state.latest_sticky_json.lock().expect("sticky lock") = None;
 }
 
 #[tauri::command]
@@ -1509,14 +1967,18 @@ async fn get_android_synced_tokens(
         let bridge = app
             .try_state::<AndroidBridge>()
             .ok_or_else(|| "Android native plugin bridge is not initialized".to_string())?;
-        return bridge
+        let mut resp = bridge
             .0
             .run_mobile_plugin_async::<serde_json::Value>(
                 "getSyncedTokens",
                 serde_json::json!({}),
             )
             .await
-            .map_err(|e| format!("getSyncedTokens failed: {e}"));
+            .map_err(|e| format!("getSyncedTokens failed: {e}"))?;
+        if let Some(obj) = resp.as_object_mut() {
+            obj.remove("refreshToken");
+        }
+        return Ok(resp);
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -1555,6 +2017,7 @@ async fn apply_android_wallpaper_surface(
     #[allow(unused_variables)] pane_id: String,
     #[allow(unused_variables)] target: String,
     #[allow(unused_variables)] surface_json: String,
+    #[allow(unused_variables)] is_permanent_original: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     #[cfg(target_os = "android")]
     {
@@ -1569,6 +2032,7 @@ async fn apply_android_wallpaper_surface(
                     "paneId": pane_id,
                     "target": target,
                     "surfaceJson": surface_json,
+                    "isPermanentOriginal": is_permanent_original.unwrap_or(false),
                 }),
             )
             .await
@@ -1920,11 +2384,41 @@ async fn revert_android_temp_now(
 }
 
 #[tauri::command]
+async fn get_android_local_original_status(
+    #[allow(unused_variables)] app: AppHandle,
+) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    {
+        let bridge = app
+            .try_state::<AndroidBridge>()
+            .ok_or_else(|| "Android native plugin bridge is not initialized".to_string())?;
+        return bridge
+            .0
+            .run_mobile_plugin_async::<serde_json::Value>(
+                "getLocalOriginalStatus",
+                serde_json::json!({}),
+            )
+            .await
+            .map_err(|e| format!("getLocalOriginalStatus failed: {e}"));
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(serde_json::json!({
+            "supported": false,
+            "hasHomeOriginal": false,
+            "hasLockOriginal": false,
+            "waitingForOriginal": false,
+        }))
+    }
+}
+
+#[tauri::command]
 async fn cache_android_original_wallpaper(
     #[allow(unused_variables)] app: AppHandle,
     #[allow(unused_variables)] asset_id: String,
     #[allow(unused_variables)] base64: String,
     #[allow(unused_variables)] cancel_stale_revert: Option<bool>,
+    #[allow(unused_variables)] target: Option<String>,
 ) -> Result<serde_json::Value, String> {
     #[cfg(target_os = "android")]
     {
@@ -1939,6 +2433,7 @@ async fn cache_android_original_wallpaper(
                     "assetId": asset_id,
                     "base64": base64,
                     "cancelStaleRevert": cancel_stale_revert.unwrap_or(false),
+                    "target": target.unwrap_or_else(|| "both".to_string()),
                 }),
             )
             .await
@@ -2041,11 +2536,19 @@ pub fn run() {
             // Build the primary window programmatically after native config is loaded so its
             // VERY FIRST HTML load carries the exact dynamic production CSP for the configured server.
             let csp_handle = app.handle().clone();
-            let main_builder = if let Some(win_cfg) = app.config().app.windows.first() {
+            let mut main_builder = if let Some(win_cfg) = app.config().app.windows.first() {
                 WebviewWindowBuilder::from_config(app.handle(), win_cfg)?
             } else {
                 WebviewWindowBuilder::new(app.handle(), "main", WebviewUrl::App("index.html".into()))
             };
+            // WIN-C3 FIX: Isolate debug WebView2 EBWebView localStorage away from installed production app!
+            #[cfg(all(target_os = "windows", debug_assertions))]
+            if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER")
+                .map(|v| v.is_empty())
+                .unwrap_or(true)
+            {
+                main_builder = main_builder.data_directory(crate::config::app_data_dir().join("webview2"));
+            }
             let _main_window = main_builder
                 .on_web_resource_request(move |_req, resp| {
                     inject_dynamic_csp_for_response(&csp_handle, resp);
@@ -2159,15 +2662,30 @@ pub fn run() {
                                         ),
                                         cfg.device_id,
                                     ) {
-                                        let _ = crate::windows_agent::sync_pending_surfaces_once(&srv, &dev);
+                                        let _ = crate::windows_agent::sync_pending_surfaces_from_gui(&srv, &dev);
                                     }
                                 });
                             }
+                            #[cfg(not(target_os = "windows"))]
                             let _ = app.emit("pane:tray-sync-now", ());
                         }
                         "restore_wall" => {
+                            // W-04: Reload disk config under mutex so Tray Restore sees wallpapers applied by `--sync-agent`
+                            #[cfg(target_os = "windows")]
+                            let _win_lock = crate::windows_http::WindowsNamedMutexGuard::acquire(
+                                crate::windows_agent::sync_apply_mutex_name(),
+                                5_000,
+                            )
+                            .ok();
                             let state = app.state::<NativeAppState>();
-                            let (orig, fit, prev_temp_id) = {
+                            #[cfg(target_os = "windows")]
+                            {
+                                let fresh = load_config();
+                                if let Ok(mut guard) = state.config.lock() {
+                                    *guard = fresh;
+                                }
+                            }
+                            let (orig, fit, mon_id, prev_temp_id) = {
                                 let c = state.config.lock().expect("cfg");
                                 let orig_p = c
                                     .active_temp_wallpaper
@@ -2175,10 +2693,10 @@ pub fn run() {
                                     .and_then(|t| t.original_local_path.clone())
                                     .or_else(|| c.original_wallpaper_path.clone());
                                 let tid = c.active_temp_wallpaper.as_ref().map(|t| t.id.clone());
-                                (orig_p, c.wallpaper_fit, tid)
+                                (orig_p, c.wallpaper_fit, c.monitor_id.clone(), tid)
                             };
                             if let Some(path) = orig {
-                                if apply_wallpaper_file(&PathBuf::from(path), None, fit).is_ok() {
+                                if apply_wallpaper_file(&PathBuf::from(path), mon_id.as_deref(), fit).is_ok() {
                                     if let Some(tid) = prev_temp_id {
                                         {
                                             let mut c = state.config.lock().expect("cfg");
@@ -2191,6 +2709,16 @@ pub fn run() {
                                                 let _ = save_config(&c);
                                             }
                                         }
+                                        #[cfg(target_os = "windows")]
+                                        crate::windows_agent::persist_pending_revert_ack(
+                                            crate::windows_agent::PendingRevertAck {
+                                                temp_wallpaper_id: tid.clone(),
+                                                reverted: true,
+                                                home_restored: true,
+                                                lock_restored: false,
+                                                error_message: None,
+                                            },
+                                        );
                                         let _ = app.emit(
                                             "pane:temp-wallpaper-reverted",
                                             serde_json::json!({
@@ -2264,48 +2792,140 @@ pub fn run() {
                 }
 
                 // Persistent desktop 24-hour temporary wallpaper revert watchdog.
-                // Runs on startup and every 30s without busy polling; survives app restart/sleep.
+                // D-08: Yields cleanly when the independent Windows `--sync-agent` process is active
+                // (preventing duplicate/competing reverts), and otherwise coordinates via disk reload
+                // + cross-process mutex without dropping active state on transient Win32 errors.
                 let watchdog_handle = handle.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_secs(2));
                     loop {
+                        #[cfg(target_os = "windows")]
+                        if crate::windows_agent::is_sync_agent_running() {
+                            std::thread::sleep(Duration::from_secs(30));
+                            continue;
+                        }
+
+                        #[cfg(target_os = "windows")]
+                        let _win_lock = crate::windows_http::WindowsNamedMutexGuard::acquire(
+                            crate::windows_agent::sync_apply_mutex_name(),
+                            5_000,
+                        )
+                        .ok();
+
                         let now_ms = SystemTime::now()
                             .duration_since(UNIX_EPOCH)
                             .map(|d| d.as_millis() as u64)
                             .unwrap_or(0);
                         let due_task = {
+                            let disk_cfg = load_config();
                             let state = watchdog_handle.state::<NativeAppState>();
-                            let cfg = state.config.lock().expect("cfg");
+                            let mut cfg = state.config.lock().expect("cfg");
+                            *cfg = disk_cfg;
                             if should_trigger_local_revert(&cfg.active_temp_wallpaper, now_ms) {
                                 cfg.active_temp_wallpaper.clone().map(|t| {
                                     let orig = t
                                         .original_local_path
                                         .clone()
                                         .or_else(|| cfg.original_wallpaper_path.clone());
-                                    (t, orig, cfg.wallpaper_fit, cfg.notifications_enabled && cfg.notify_on_wallpaper_update)
+                                    let applied = t
+                                        .applied_local_path
+                                        .clone()
+                                        .or_else(|| cfg.last_applied_wallpaper_path.clone());
+                                    (
+                                        t,
+                                        orig,
+                                        applied,
+                                        cfg.wallpaper_fit,
+                                        cfg.monitor_id.clone(),
+                                        cfg.notifications_enabled && cfg.notify_on_wallpaper_update,
+                                    )
                                 })
                             } else {
                                 None
                             }
                         };
 
-                        if let Some((active, orig_path, fit, allow_notif)) = due_task {
+                        if let Some((active, orig_path, applied_path, fit, mon_id, allow_notif)) = due_task {
+                            #[cfg(target_os = "windows")]
+                            let observed_walls = crate::platform::windows::get_active_desktop_wallpapers(
+                                mon_id.as_deref(),
+                            )
+                            .unwrap_or_default();
+                            #[cfg(not(target_os = "windows"))]
+                            let observed_walls: Vec<Option<String>> = get_current_wallpaper()
+                                .ok()
+                                .map(|p| vec![p])
+                                .unwrap_or_default();
+
+                            if did_user_manually_change_desktop_wallpaper_for_paths(
+                                applied_path.as_deref(),
+                                &observed_walls,
+                            ) {
+                                let skip_msg =
+                                    "Kept your manually changed desktop wallpaper instead of overwriting it."
+                                        .to_string();
+                                {
+                                    let state = watchdog_handle.state::<NativeAppState>();
+                                    let mut cfg = state.config.lock().expect("cfg");
+                                    if cfg.active_temp_wallpaper.as_ref().map(|t| t.id.as_str())
+                                        == Some(active.id.as_str())
+                                    {
+                                        cfg.active_temp_wallpaper = None;
+                                        let _ = save_config(&cfg);
+                                    }
+                                }
+                                #[cfg(target_os = "windows")]
+                                crate::windows_agent::persist_pending_revert_ack(
+                                    crate::windows_agent::PendingRevertAck {
+                                        temp_wallpaper_id: active.id.clone(),
+                                        reverted: true,
+                                        home_restored: false,
+                                        lock_restored: false,
+                                        error_message: Some(skip_msg.clone()),
+                                    },
+                                );
+                                let _ = watchdog_handle.emit(
+                                    "pane:temp-wallpaper-reverted",
+                                    serde_json::json!({
+                                        "tempWallpaperId": active.id,
+                                        "reverted": true,
+                                        "homeRestored": false,
+                                        "lockRestored": false,
+                                        "errorMessage": skip_msg,
+                                    }),
+                                );
+                                #[cfg(target_os = "windows")]
+                                drop(_win_lock);
+                                std::thread::sleep(Duration::from_secs(30));
+                                continue;
+                            }
+
+                            let orig_exists = orig_path
+                                .as_deref()
+                                .map(|p| PathBuf::from(p).exists())
+                                .unwrap_or(false);
                             let (reverted, err_msg) = match orig_path {
-                                Some(p) => match apply_wallpaper_file(&PathBuf::from(p), None, fit) {
-                                    Ok(_) => (true, None),
-                                    Err(e) => (false, Some(e)),
-                                },
-                                None => (
+                                Some(p) if PathBuf::from(&p).exists() => {
+                                    match apply_wallpaper_file(&PathBuf::from(p), mon_id.as_deref(), fit) {
+                                        Ok(_) => (true, None),
+                                        Err(e) => (false, Some(e)),
+                                    }
+                                }
+                                _ => (
                                     false,
                                     Some("No original desktop wallpaper backup found to restore".to_string()),
                                 ),
                             };
 
+                            // Keep active_temp_wallpaper on transient Win32 failure when backup exists
+                            // so the watchdog retries automatically instead of losing the restore.
+                            let should_clear_active = reverted || !orig_exists;
                             {
                                 let state = watchdog_handle.state::<NativeAppState>();
                                 let mut cfg = state.config.lock().expect("cfg");
-                                if cfg.active_temp_wallpaper.as_ref().map(|t| t.id.as_str())
-                                    == Some(active.id.as_str())
+                                if should_clear_active
+                                    && cfg.active_temp_wallpaper.as_ref().map(|t| t.id.as_str())
+                                        == Some(active.id.as_str())
                                 {
                                     cfg.active_temp_wallpaper = None;
                                     let _ = save_config(&cfg);
@@ -2336,6 +2956,17 @@ pub fn run() {
                                 }
                             }
 
+                            #[cfg(target_os = "windows")]
+                            crate::windows_agent::persist_pending_revert_ack(
+                                crate::windows_agent::PendingRevertAck {
+                                    temp_wallpaper_id: active.id.clone(),
+                                    reverted,
+                                    home_restored: reverted,
+                                    lock_restored: false,
+                                    error_message: err_msg.clone(),
+                                },
+                            );
+
                             let _ = watchdog_handle.emit(
                                 "pane:temp-wallpaper-reverted",
                                 serde_json::json!({
@@ -2347,6 +2978,9 @@ pub fn run() {
                                 }),
                             );
                         }
+
+                        #[cfg(target_os = "windows")]
+                        drop(_win_lock);
 
                         std::thread::sleep(Duration::from_secs(30));
                     }
@@ -2364,6 +2998,7 @@ pub fn run() {
             save_secure_auth_tokens,
             load_secure_auth_tokens,
             clear_secure_auth_tokens,
+            logout_native_session,
             refresh_native_auth_tokens,
             get_or_create_native_device_id,
             get_windows_sync_agent_status,
@@ -2385,6 +3020,7 @@ pub fn run() {
             update_tray_status,
             show_sticky_overlay,
             get_latest_overlay_note,
+            clear_latest_overlay_note,
             hide_sticky_overlay,
             open_main_to_pane,
             configure_android_sync,
@@ -2404,6 +3040,7 @@ pub fn run() {
             get_android_temp_wallpaper_state,
             keep_android_temp_permanent,
             revert_android_temp_now,
+            get_android_local_original_status,
             cache_android_original_wallpaper,
             apply_android_original_wallpaper,
             set_android_system_bar_theme,
@@ -2577,5 +3214,31 @@ mod tests {
             decide_temp_original_backup_plan(true, false),
             OriginalBackupPlan::AbortMissingLockedOriginal
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn self_audit_cycle2_pins_windows_auth_requests_to_stored_session_origin() {
+        // Matching origin -> accepted
+        assert_eq!(
+            resolve_pinned_windows_session_server_url(
+                Some("https://pane.example.com"),
+                Some("https://pane.example.com/extra"),
+            )
+            .unwrap(),
+            "https://pane.example.com"
+        );
+        // Omitted candidate -> uses pinned stored origin
+        assert_eq!(
+            resolve_pinned_windows_session_server_url(Some("https://pane.example.com"), None)
+                .unwrap(),
+            "https://pane.example.com"
+        );
+        // Foreign attacker HTTPS origin -> MUST be rejected so DPAPI tokens cannot be exfiltrated!
+        assert!(resolve_pinned_windows_session_server_url(
+            Some("https://pane.example.com"),
+            Some("https://attacker.evil.example"),
+        )
+        .is_err());
     }
 }

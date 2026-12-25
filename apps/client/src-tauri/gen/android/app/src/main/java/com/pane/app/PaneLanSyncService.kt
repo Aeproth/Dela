@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -42,12 +43,14 @@ object PanePushBridge {
         paneId: String?,
         debounceMs: Long,
         immediate: Boolean = false,
+        source: String = "push",
     ) {
         PaneSyncWorker.scheduleDebouncedSync(
             context = context,
             delayMs = debounceMs,
             paneId = paneId,
             immediate = immediate,
+            source = source,
         )
     }
 
@@ -87,7 +90,7 @@ class PaneLanSyncService : Service() {
         fun start(context: Context) {
             val appCtx = context.applicationContext
             val store = PaneTrustStore(appCtx)
-            if (!store.hasValidSession()) return
+            if (!store.hasValidSession() || store.isDebugLanLockoutEnabled()) return
             store.setLanServiceEnabled(true)
             val intent = Intent(appCtx, PaneLanSyncService::class.java).setAction(ACTION_START)
             ContextCompat.startForegroundService(appCtx, intent)
@@ -130,8 +133,13 @@ class PaneLanSyncService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val authRefreshExecutor = Executors.newSingleThreadExecutor()
     private val backoffScheduleMs = longArrayOf(2_000L, 5_000L, 10_000L, 30_000L, 60_000L)
+    @Volatile
     private var reconnectAttempt = 0
+    @Volatile
+    private var consecutive401RefreshRetries = 0
+    @Volatile
     private var activeSocket: WebSocket? = null
+    @Volatile
     private var destroyed = false
     @Volatile
     private var networkAvailable = true
@@ -165,7 +173,9 @@ class PaneLanSyncService : Service() {
         }
 
         val store = PaneTrustStore(this)
-        if (!store.isLanServiceEnabled() || !store.hasValidSession()) {
+        val tokenLoad = store.loadSecureTokensDetailed()
+        val hasSessionOrLocked = tokenLoad.tokens != null || tokenLoad.temporarilyUnavailable
+        if (!store.isLanServiceEnabled() || !hasSessionOrLocked || store.isDebugLanLockoutEnabled()) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -246,14 +256,21 @@ class PaneLanSyncService : Service() {
 
     private fun promoteToForeground(statusText: String) {
         val notification = PaneNotificationHelper.buildForegroundSyncNotification(this, statusText)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                PaneNotificationHelper.FOREGROUND_SERVICE_NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-            )
-        } else {
-            startForeground(PaneNotificationHelper.FOREGROUND_SERVICE_NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    PaneNotificationHelper.FOREGROUND_SERVICE_NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                )
+            } else {
+                startForeground(PaneNotificationHelper.FOREGROUND_SERVICE_NOTIFICATION_ID, notification)
+            }
+        } catch (_: Exception) {
+            // Android 14/15+ may block dataSync FGS starts from restricted background states
+            // (ForegroundServiceStartNotAllowedException). Stop cleanly without crashing;
+            // WorkManager + FCM/app-open sync remains active.
+            stopSelf()
         }
     }
 
@@ -263,28 +280,46 @@ class PaneLanSyncService : Service() {
         nm.notify(PaneNotificationHelper.FOREGROUND_SERVICE_NOTIFICATION_ID, notification)
     }
 
+    private val socketLock = Any()
+    @Volatile
+    private var activeSocketSeq: Long = 0L
+
     private fun connectWebSocket() {
         val store = PaneTrustStore(this)
         val serverUrl = store.getServerUrl()
-        val token = store.getAccessToken()
+        val tokenLoad = store.loadSecureTokensDetailed()
+        if (tokenLoad.temporarilyUnavailable) {
+            updateForegroundText("Waiting for Android Keystore unlock…")
+            scheduleReconnect()
+            return
+        }
+        val token = tokenLoad.tokens?.accessToken
         val deviceId = store.getDeviceId()
         if (serverUrl.isNullOrBlank() || token.isNullOrBlank() || deviceId.isNullOrBlank() || !PanePolicy.isAllowedServerUrl(serverUrl)) {
             stopSelf()
             return
         }
 
-        activeSocket?.cancel()
+        val mySeq: Long
+        synchronized(socketLock) {
+            activeSocketSeq += 1L
+            mySeq = activeSocketSeq
+            activeSocket?.cancel()
+            activeSocket = null
+        }
         val request = Request.Builder()
             .url(buildLanWsUrl(serverUrl, deviceId))
             .header("Authorization", "Bearer $token")
             .build()
 
-        activeSocket = wsClient.newWebSocket(
+        val createdSocket = wsClient.newWebSocket(
             request,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (mySeq != activeSocketSeq) return
                     wsConnected = true
                     reconnectAttempt = 0
+                    consecutive401RefreshRetries = 0
                     updateForegroundText("Connected to Pane LAN · Auto-sync active")
                     // Catch up any missed updates immediately after reconnect
                     PanePushBridge.onRemoteSurfaceWakeup(
@@ -296,33 +331,57 @@ class PaneLanSyncService : Service() {
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (mySeq != activeSocketSeq) return
                     handleServerMessage(text)
                 }
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (mySeq != activeSocketSeq) return
                     wsConnected = false
-                    activeSocket = null
+                    synchronized(socketLock) {
+                        if (activeSocket === webSocket) activeSocket = null
+                    }
                     scheduleReconnect()
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (mySeq != activeSocketSeq) return
                     wsConnected = false
-                    activeSocket = null
+                    synchronized(socketLock) {
+                        if (activeSocket === webSocket) activeSocket = null
+                    }
                     if (response?.code == 401 && !destroyed) {
-                        // Rotate expired 15-min JWT access token cleanly before reconnecting
+                        // Cap consecutive 401 refresh attempts to 1 BEFORE calling refreshAuthTokensDetailed
+                        // so a persistent 401 (e.g. device mismatch) never rotates refresh tokens endlessly.
+                        if (consecutive401RefreshRetries >= 1) {
+                            updateForegroundText("Waiting for Pane sign-in / reconnect…")
+                            scheduleReconnect()
+                            return
+                        }
+                        consecutive401RefreshRetries += 1
                         authRefreshExecutor.execute {
                             val refreshStore = PaneTrustStore(this@PaneLanSyncService)
                             val srv = refreshStore.getServerUrl()
-                            val refreshed = if (!srv.isNullOrBlank()) {
-                                PaneSyncWorker.refreshAuthTokens(refreshStore, srv)
+                            val outcome = if (!srv.isNullOrBlank()) {
+                                PaneSyncWorker.refreshAuthTokensDetailed(
+                                    store = refreshStore,
+                                    serverUrl = srv,
+                                    failedAccessToken = token,
+                                )
                             } else {
-                                false
+                                PaneSyncWorker.Companion.AuthRefreshOutcome(
+                                    refreshed = false,
+                                    authRejected = false,
+                                )
                             }
                             handler.post {
                                 if (destroyed) return@post
-                                if (refreshed) {
+                                if (outcome.refreshed) {
                                     reconnectAttempt = 0
                                     connectWebSocket()
+                                } else if (outcome.authRejected) {
+                                    updateForegroundText("Signed out — open Pane to sign in")
+                                    stopSelf()
                                 } else {
                                     updateForegroundText("Waiting for Pane sign-in / reconnect…")
                                     scheduleReconnect()
@@ -336,12 +395,21 @@ class PaneLanSyncService : Service() {
                 }
             },
         )
+        synchronized(socketLock) {
+            if (mySeq == activeSocketSeq && !destroyed) {
+                activeSocket = createdSocket
+            } else {
+                createdSocket.cancel()
+            }
+        }
     }
 
     private fun scheduleReconnect() {
         if (destroyed || !networkAvailable) return
         val store = PaneTrustStore(this)
-        if (!store.isLanServiceEnabled() || !store.hasValidSession()) {
+        val tokenLoad = store.loadSecureTokensDetailed()
+        val hasSessionOrLocked = tokenLoad.tokens != null || tokenLoad.temporarilyUnavailable
+        if (!store.isLanServiceEnabled() || !hasSessionOrLocked) {
             stopSelf()
             return
         }
@@ -399,13 +467,14 @@ class PaneLanSyncService : Service() {
                 if (isImmediate) {
                     val appCtx = applicationContext
                     serviceScope.launch {
-                        val outcome = PaneSyncWorker.runSyncPipeline(appCtx)
+                        val outcome = PaneSyncWorker.runSyncPipeline(appCtx, source = "lan_ws")
                         if (outcome == SyncOutcome.RETRY) {
                             PanePushBridge.onRemoteSurfaceWakeup(
                                 context = appCtx,
                                 paneId = targetPaneId,
                                 debounceMs = 0L,
                                 immediate = true,
+                                source = "lan_ws_retry",
                             )
                         }
                     }
@@ -415,6 +484,7 @@ class PaneLanSyncService : Service() {
                         paneId = targetPaneId,
                         debounceMs = debounceMs,
                         immediate = false,
+                        source = "lan_ws",
                     )
                 }
             }
@@ -457,26 +527,52 @@ class PaneLanSyncService : Service() {
                 if (targetDeviceId != localDeviceId) return
                 val tempId = temp.optString("id", "")
                 val status = temp.optString("status", "")
+                val appCtx = applicationContext
                 when (status) {
                     "kept_permanent" -> {
-                        if (tempId.isNotBlank()) {
-                            store.markActiveTempKeptPermanent(tempId)
+                        val newOrigAssetId = temp.optString("originalAssetId", "").takeIf { it.isNotBlank() }
+                        serviceScope.launch {
+                            PaneWallpaperStateLock.mutex.withLock {
+                                val lockedStore = PaneTrustStore(appCtx)
+                                val active = lockedStore.getActiveTempWallpaper()
+                                // Guard strictly on matching active tempId so a delayed kept_permanent
+                                // for Temp #1 can NEVER promote Temp #2 or cancel Temp #2's 24h revert!
+                                if (active != null && (tempId.isBlank() || active.id == tempId)) {
+                                    lockedStore.promoteLastAppliedTempToOriginal(
+                                        newOriginalAssetId = newOrigAssetId,
+                                        homeApplied = active.homeApplied,
+                                        lockApplied = active.lockApplied,
+                                    )
+                                    if (tempId.isNotBlank()) {
+                                        lockedStore.markActiveTempKeptPermanent(tempId)
+                                    }
+                                    lockedStore.clearActiveTempWallpaper(expectedId = active.id)
+                                    PaneWallpaperRevertWorker.cancelScheduledRevert(appCtx)
+                                }
+                            }
                         }
-                        PaneWallpaperRevertWorker.cancelScheduledRevert(this)
                     }
                     "reverted", "declined", "superseded" -> {
-                        if (tempId.isNotBlank()) {
-                            store.clearActiveTempWallpaper(expectedId = tempId)
+                        serviceScope.launch {
+                            PaneWallpaperStateLock.mutex.withLock {
+                                val lockedStore = PaneTrustStore(appCtx)
+                                val active = lockedStore.getActiveTempWallpaper()
+                                // Only cancel scheduled revert when the event targets the CURRENT active
+                                // temp wallpaper — NEVER let Temp #1's superseded event cancel Temp #2's timer!
+                                if (active != null && (tempId.isBlank() || active.id == tempId)) {
+                                    lockedStore.clearActiveTempWallpaper(expectedId = active.id)
+                                    PaneWallpaperRevertWorker.cancelScheduledRevert(appCtx)
+                                }
+                            }
                         }
-                        PaneWallpaperRevertWorker.cancelScheduledRevert(this)
                     }
                     "expired_pending_revert" -> {
-                        val appCtx = applicationContext
                         serviceScope.launch {
                             PaneWallpaperRevertWorker.runRevertPipeline(
                                 context = appCtx,
                                 expectedTempId = tempId.ifBlank { null },
                                 forceImmediate = true,
+                                respectManualWallpaperChange = true,
                             )
                         }
                     }
@@ -487,20 +583,68 @@ class PaneLanSyncService : Service() {
 }
 
 /**
+ * Internal-only (`android:exported="false"`) BroadcastReceiver invoked strictly by Pane's own
+ * explicit `AlarmManager` PendingIntent to trigger overdue 24h temporary wallpaper revert checks.
+ * Separated from `PaneBootReceiver` so no external app can spoof `ACTION_REVERT_ALARM_CHECK`.
+ */
+class PaneRevertAlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (!PaneTrustStore.isDeviceUnlocked(context)) {
+            return
+        }
+        if (intent.action != PaneWallpaperRevertWorker.ACTION_REVERT_ALARM_CHECK) {
+            return
+        }
+        PaneWallpaperRevertWorker.rescheduleOrRunIfDue(context)
+    }
+}
+
+/**
  * Restores cached Sticky Board widgets on boot, reschedules any active 24h temporary wallpaper
- * revert job, and restarts opt-in LAN background sync ONLY if the user explicitly enabled it.
+ * revert job, flushes any queued offline logout revocations, and restarts opt-in LAN background
+ * sync ONLY if the user explicitly enabled it.
+ *
+ * Strictly restricted to OS-protected system broadcasts (`BOOT_COMPLETED`, `MY_PACKAGE_REPLACED`,
+ * `TIME_CHANGED`, `TIMEZONE_CHANGED`); custom internal actions are NEVER accepted here.
  */
 class PaneBootReceiver : BroadcastReceiver() {
+    companion object {
+        private val ALLOWED_SYSTEM_ACTIONS = setOf(
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED,
+        )
+
+        internal fun shouldHandleAction(action: String?): Boolean =
+            action != null && ALLOWED_SYSTEM_ACTIONS.contains(action)
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
+        if (!PaneTrustStore.isDeviceUnlocked(context)) {
+            return
+        }
         val action = intent.action ?: return
-        if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) {
+        if (!shouldHandleAction(action)) {
+            return
+        }
+        if (action == Intent.ACTION_TIME_CHANGED || action == Intent.ACTION_TIMEZONE_CHANGED) {
+            PaneWallpaperRevertWorker.rescheduleOrRunIfDue(context)
             return
         }
         PaneStickyBoardWidgetProvider.refreshAllWidgets(context)
         // Always ensure any active 24h temporary wallpaper revert survives reboot even offline
         PaneWallpaperRevertWorker.rescheduleOrRunIfDue(context)
+        // Flush any queued offline logout revocations without reviving any logged-out session
+        PaneLogoutRevocationWorker.scheduleIfPending(context)
         val store = PaneTrustStore(context)
-        if (store.hasValidSession()) {
+        val tokenLoad = store.loadSecureTokensDetailed()
+        val hasServerAndDevice = !store.getServerUrl().isNullOrBlank() &&
+            PanePolicy.isAllowedServerUrl(store.getServerUrl()!!) &&
+            !store.getDeviceId().isNullOrBlank()
+        val sessionOrKeystoreBusy = hasServerAndDevice &&
+            (tokenLoad.temporarilyUnavailable || !tokenLoad.tokens?.accessToken.isNullOrBlank())
+        if (sessionOrKeystoreBusy) {
             // Keep FCM token synced after reboot / app update (one-shot when network connects)
             PaneFcmManager.fetchTokenAndSync(context)
             // Single one-shot catch-up once network connects after boot (exits immediately, zero polling)
@@ -509,20 +653,29 @@ class PaneBootReceiver : BroadcastReceiver() {
                 paneId = null,
                 debounceMs = 0L,
                 immediate = true,
+                source = "boot",
             )
-            val localDeviceId = store.getDeviceId()
-            val activeGrants = store.getTrustGrants().count { g ->
-                g.status == "active" && (localDeviceId == null || g.deviceId == localDeviceId)
-            }
-            val shouldStartLan = store.isLanServiceEnabled() && PanePolicy.shouldRunLanForegroundService(
-                serverUrl = store.getServerUrl(),
-                activeGrantCount = activeGrants,
-                hasFcmToken = !store.getFcmToken().isNullOrBlank(),
-                serverFcmConfigured = store.isServerFcmConfigured(),
-                userOptedOut = store.isLanUserOptedOut(),
-            )
-            if (shouldStartLan) {
-                runCatching { PaneLanSyncService.start(context) }
+            if (!tokenLoad.temporarilyUnavailable) {
+                val localDeviceId = store.getDeviceId()
+                val activeGrants = store.getTrustGrants().count { g ->
+                    g.status == "active" && (localDeviceId == null || g.deviceId == localDeviceId)
+                }
+                val shouldStartLan = !store.isDebugLanLockoutEnabled() &&
+                    store.isLanServiceEnabled() &&
+                    PanePolicy.shouldRunLanForegroundService(
+                        serverUrl = store.getServerUrl(),
+                        activeGrantCount = activeGrants,
+                        hasFcmToken = !store.getFcmToken().isNullOrBlank(),
+                        serverFcmConfigured = store.isServerFcmConfigured(),
+                        userOptedOut = store.isLanUserOptedOut(),
+                    )
+                // D-07: Android 15+ (API 35+) prohibits starting `dataSync` foreground services from
+                // `BOOT_COMPLETED` (throws ForegroundServiceStartNotAllowedException). On API 35+,
+                // rely on `PaneWallpaperRevertWorker` + one-shot `PaneSyncWorker` + FCM/app-open.
+                val canStartDataSyncFromBoot = Build.VERSION.SDK_INT < 35
+                if (shouldStartLan && canStartDataSyncFromBoot) {
+                    runCatching { PaneLanSyncService.start(context) }
+                }
             }
         }
     }

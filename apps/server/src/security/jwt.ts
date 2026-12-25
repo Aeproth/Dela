@@ -19,7 +19,7 @@ function base64UrlDecode(input: string): Buffer {
   return Buffer.from(input, 'base64url');
 }
 
-export function signAccessToken(
+export function signAccessTokenWithJti(
   user: {
     id: string;
     username: string;
@@ -28,13 +28,15 @@ export function signAccessToken(
   },
   secret: string,
   ttlSeconds: number,
-): string {
-  const now = Math.floor(Date.now() / 1000);
+  nowMs?: number,
+): { token: string; jti: string } {
+  const now = Math.floor((nowMs ?? Date.now()) / 1000);
+  const jti = crypto.randomUUID();
   const header = { alg: 'HS256', typ: 'JWT' };
   const payload: AccessTokenPayload = {
     sub: user.id,
     username: user.username,
-    jti: crypto.randomUUID(),
+    jti,
     ...(user.sessionId ? { sid: user.sessionId } : {}),
     ver: user.tokenVersion ?? 1,
     iat: now,
@@ -50,12 +52,26 @@ export function signAccessToken(
     .update(signingInput)
     .digest('base64url');
 
-  return `${signingInput}.${signature}`;
+  return { token: `${signingInput}.${signature}`, jti };
+}
+
+export function signAccessToken(
+  user: {
+    id: string;
+    username: string;
+    tokenVersion?: number;
+    sessionId?: string;
+  },
+  secret: string,
+  ttlSeconds: number,
+): string {
+  return signAccessTokenWithJti(user, secret, ttlSeconds).token;
 }
 
 export function verifyAccessToken(
   token: string,
   secret: string,
+  options?: { ignoreExpiration?: boolean },
 ): AccessTokenPayload | null {
   const segments = token.split('.');
   if (segments.length !== 3) {
@@ -107,7 +123,7 @@ export function verifyAccessToken(
     typeof payload.jti !== 'string' ||
     payload.jti.length === 0 ||
     typeof payload.exp !== 'number' ||
-    payload.exp <= now ||
+    (!options?.ignoreExpiration && payload.exp <= now) ||
     (payload.sid !== undefined &&
       (typeof payload.sid !== 'string' || payload.sid.length === 0)) ||
     (payload.ver !== undefined &&
@@ -127,4 +143,118 @@ export function generateRefreshToken(): string {
 
 export function hashRefreshToken(rawToken: string): string {
   return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+export interface RefreshRecoveryAadContext {
+  userId: string;
+  sessionId: string;
+  deviceId: string;
+  oldTokenId: string;
+  newTokenId: string;
+  recoveryExpiresAt: string;
+}
+
+function deriveRefreshRecoveryKey(
+  rawParentToken: string,
+  serverSecret: string,
+  ctx: RefreshRecoveryAadContext,
+): Buffer {
+  // HKDF-SHA256 using rawParentToken (never persisted on disk) as IKM, serverSecret as salt,
+  // and strict domain + row-binding info so a DB dump + secret leak still cannot decrypt the successor.
+  const info = Buffer.from(
+    `pane-refresh-recovery-key-v1:${ctx.oldTokenId}:${ctx.sessionId}:${ctx.deviceId}`,
+    'utf8',
+  );
+  const derived = crypto.hkdfSync(
+    'sha256',
+    Buffer.from(rawParentToken, 'utf8'),
+    Buffer.from(serverSecret, 'utf8'),
+    info,
+    32,
+  );
+  return Buffer.from(derived);
+}
+
+function buildRefreshRecoveryAad(ctx: RefreshRecoveryAadContext): Buffer {
+  return Buffer.from(
+    `v1|${ctx.userId}|${ctx.sessionId}|${ctx.deviceId}|${ctx.oldTokenId}|${ctx.newTokenId}|${ctx.recoveryExpiresAt}`,
+    'utf8',
+  );
+}
+
+/**
+ * Encrypts the newly rotated successor refresh token using HKDF-SHA256 + AES-256-GCM
+ * with a fresh 96-bit CSPRNG nonce and context-bound AAD.
+ * Plaintext successor tokens are NEVER stored on disk.
+ */
+export function sealRefreshRecoveryEnvelope(
+  rawParentToken: string,
+  serverSecret: string,
+  rawSuccessorToken: string,
+  ctx: RefreshRecoveryAadContext,
+): string {
+  const key = deriveRefreshRecoveryKey(rawParentToken, serverSecret, ctx);
+  try {
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    cipher.setAAD(buildRefreshRecoveryAad(ctx));
+    const encrypted = Buffer.concat([
+      cipher.update(Buffer.from(rawSuccessorToken, 'utf8')),
+      cipher.final(),
+    ]);
+    const tag = cipher.getAuthTag();
+    return `v1:${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
+  } finally {
+    key.fill(0);
+  }
+}
+
+/**
+ * Decrypts and authenticates a lost-response recovery envelope using the caller's presented
+ * parent refresh token, verifying GCM auth tag and context-bound AAD.
+ * Returns null on any tampering, wrong key/parent token, or mismatched session/device context.
+ */
+export function openRefreshRecoveryEnvelope(
+  rawParentToken: string,
+  serverSecret: string,
+  envelope: string,
+  ctx: RefreshRecoveryAadContext,
+): string | null {
+  if (!envelope.startsWith('v1:')) return null;
+  const parts = envelope.slice(3).split('.');
+  if (parts.length !== 3) return null;
+  let key: Buffer | null = null;
+  try {
+    const iv = Buffer.from(parts[0]!, 'base64url');
+    const tag = Buffer.from(parts[1]!, 'base64url');
+    const ciphertext = Buffer.from(parts[2]!, 'base64url');
+    if (
+      iv.length !== 12 ||
+      tag.length !== 16 ||
+      ciphertext.length === 0 ||
+      iv.toString('base64url') !== parts[0] ||
+      tag.toString('base64url') !== parts[1] ||
+      ciphertext.toString('base64url') !== parts[2]
+    ) {
+      return null;
+    }
+    key = deriveRefreshRecoveryKey(rawParentToken, serverSecret, ctx);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAAD(buildRefreshRecoveryAad(ctx));
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    return plain.toString('utf8');
+  } catch {
+    return null;
+  } finally {
+    key?.fill(0);
+  }
+}
+
+export function constantTimeHexEqual(aHex: string, bHex: string): boolean {
+  if (aHex.length !== bHex.length || aHex.length === 0) return false;
+  const aBuf = Buffer.from(aHex, 'utf8');
+  const bBuf = Buffer.from(bHex, 'utf8');
+  if (aBuf.length !== bBuf.length) return false;
+  return crypto.timingSafeEqual(aBuf, bBuf);
 }

@@ -70,9 +70,9 @@ När testservern startas seedar `scripts/seed-test-env.mjs` automatiskt följand
 
 | Användarnamn | Roll i testplanen | Standardlösenord (endast lokalt test) | Förkopplad data |
 |---|---|---|---|
-| `test_android` | Inloggad på **OnePlus 9** ("Pane Test") | `PaneTestLocal123!` | Vän med `test_windows` och `test_delete`, delad Pane + 1 oläst Sticky Note |
-| `test_windows` | Inloggad på **Windows 11** ("Pane Test") | `PaneTestLocal123!` | Vän med `test_android`, delad Pane |
-| `test_delete` | För **kontoborttagnings- & blockeringstest** | `PaneTestLocal123!` | Vän med `test_android` |
+| `mobil` (`Mobil`) | Inloggad på **OnePlus 9** ("Pane Test") | `test123` | Vän med `windows` och `test_delete`, delad Pane + 1 oläst Sticky Note |
+| `windows` (`Windows`) | Inloggad på **Windows 11** ("Pane Test") | `test123` | Vän med `mobil`, delad Pane |
+| `test_delete` | För **kontoborttagnings- & blockeringstest** | `PaneTestLocal123!` | Vän med `mobil` |
 
 ---
 
@@ -88,7 +88,7 @@ När testservern startas seedar `scripts/seed-test-env.mjs` automatiskt följand
    ```powershell
    Remove-NetFirewallRule -DisplayName "Pane Isolated Test Server 4100 (LAN Only)"
    ```
-4. Öppna **Pane Test** på OnePlus 9 → ange `http://<LAN-IP>:4100` i serverfältet → tryck **Save Server** → logga in som `test_android`.
+4. Öppna **Pane Test** på OnePlus 9 → ange `http://<LAN-IP>:4100` i serverfältet → tryck **Save Server** → logga in som `mobil` / `test123`.
 
 ---
 

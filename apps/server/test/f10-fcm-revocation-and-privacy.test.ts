@@ -444,7 +444,10 @@ describe('F-10 — FCM Revocation (Block, Unfriend, Pause, Logout All / Reuse) &
     const rotated = await server.app.inject({
       method: 'POST',
       url: '/api/auth/refresh',
-      payload: { refreshToken: freshLogin.tokens.refreshToken },
+      payload: {
+        refreshToken: freshLogin.tokens.refreshToken,
+        deviceId: 'dev-bob-and-primary',
+      },
     });
     expect(rotated.statusCode).toBe(200);
 

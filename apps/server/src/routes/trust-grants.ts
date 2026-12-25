@@ -123,9 +123,8 @@ export function registerTrustGrantRoutes(
       }
 
       const grant = deps.trustGrants.createDirectGrant(ownerUserId, parsed.data);
-      if (grant.linkedPaneId) {
-        deps.devices.markPendingSync(grant.deviceId, grant.linkedPaneId);
-      }
+      // M-04: Never call markPendingSync on trust-grant creation — remote OS wallpaper updates
+      // must only be triggered by an explicit manual Send Pane (POST /api/panes/:id/send).
       deps.wsHub.notifyTrustGrantUpdated(grant);
       deps.wsHub.notifyFriendEvent(ownerUserId, 'permission_updated', grant.granteeUserId);
       deps.wsHub.notifyFriendEvent(grant.granteeUserId, 'permission_updated', ownerUserId);
@@ -180,20 +179,21 @@ export function registerTrustGrantRoutes(
         return reply.code(res.code).send({ error: res.error });
       }
 
-      if (res.grant.status === 'paused') {
-        // Cancel any undelivered queued updates so paused devices never apply stale Panes
+      if (res.grant.status === 'paused' || !res.grant.allowWallpaper) {
+        // M-03 + BE-7: Immediately purge queued offline wallpapers whenever paused OR allowWallpaper is disabled
         deps.wallpapers?.declinePendingFromSender(
           res.grant.ownerUserId,
           res.grant.granteeUserId,
-        );
-        deps.devices.clearPendingSyncForDeviceGrant(
           res.grant.deviceId,
-          res.grant.ownerUserId,
-          res.grant.granteeUserId,
-          res.grant.linkedPaneId,
         );
-      } else if (res.grant.status === 'active' && res.grant.linkedPaneId && existing.status === 'active') {
-        deps.devices.markPendingSync(res.grant.deviceId, res.grant.linkedPaneId);
+        if (res.grant.status === 'paused' || !res.grant.allowHomeStickies) {
+          deps.devices.clearPendingSyncForDeviceGrant(
+            res.grant.deviceId,
+            res.grant.ownerUserId,
+            res.grant.granteeUserId,
+            res.grant.linkedPaneId,
+          );
+        }
       }
 
       deps.wsHub.notifyTrustGrantUpdated(res.grant);
@@ -231,9 +231,11 @@ export function registerTrustGrantRoutes(
           ? 'Revoked by device owner'
           : 'Removed by collaborator';
 
+      // M-03: Scope pending decline strictly to the revoked grant's device
       deps.wallpapers?.declinePendingFromSender(
         res.grant.ownerUserId,
         res.grant.granteeUserId,
+        res.grant.deviceId,
       );
       deps.devices.clearPendingSyncForDeviceGrant(
         res.grant.deviceId,

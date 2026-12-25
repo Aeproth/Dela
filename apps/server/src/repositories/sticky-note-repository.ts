@@ -106,7 +106,15 @@ const JOINED_SELECT = `
 `;
 
 export class StickyNoteRepository {
-  constructor(private readonly db: PaneDatabase) {}
+  private readonly now: () => number;
+
+  constructor(private readonly db: PaneDatabase, now?: () => number) {
+    this.now = now ?? (() => Date.now());
+  }
+
+  public nowMs(): number {
+    return this.now();
+  }
 
   public create(
     senderId: string,
@@ -114,11 +122,11 @@ export class StickyNoteRepository {
     deliveredImmediately: boolean,
   ): StickyNoteRecord {
     const id = crypto.randomUUID();
-    const now = new Date();
-    const createdAt = now.toISOString();
+    const nowMs = this.now();
+    const createdAt = new Date(nowMs).toISOString();
     const deliveredAt = deliveredImmediately ? createdAt : null;
     const expiresAt = input.expiresInHours
-      ? new Date(now.getTime() + input.expiresInHours * 3600 * 1000).toISOString()
+      ? new Date(nowMs + input.expiresInHours * 3600 * 1000).toISOString()
       : null;
 
     // Sanitize authorId on every doodle stroke
@@ -178,7 +186,7 @@ export class StickyNoteRepository {
     id: string,
     recipientId: string,
   ): StickyNoteRecord | null {
-    const now = new Date().toISOString();
+    const now = new Date(this.now()).toISOString();
     return this.db.transaction(() => {
       const row = this.db.sqlite
         .prepare(
@@ -214,25 +222,28 @@ export class StickyNoteRepository {
     });
   }
 
-  public listInbox(userId: string): StickyNoteRecord[] {
-    const now = new Date().toISOString();
-    return this.db.transaction(() => {
-      // Mark only non-expired, non-blocked queued inbox notes as delivered
-      this.db.sqlite
-        .prepare(
-          `UPDATE sticky_notes
-           SET delivered_at = ?
-           WHERE recipient_id = ?
-             AND delivered_at IS NULL
-             AND (expires_at IS NULL OR expires_at > ?)
-             AND NOT EXISTS (
-               SELECT 1 FROM blocks b
-               WHERE (b.blocker_id = sticky_notes.sender_id AND b.blocked_id = ?)
-                  OR (b.blocker_id = ? AND b.blocked_id = sticky_notes.sender_id)
-             )`,
-        )
-        .run(now, userId, now, userId, userId);
+  public countUnreadInbox(userId: string): number {
+    const now = new Date(this.now()).toISOString();
+    const row = this.db.sqlite
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM sticky_notes sn
+         WHERE sn.recipient_id = ?
+           AND sn.is_read = 0
+           AND (sn.expires_at IS NULL OR sn.expires_at > ?)
+           AND NOT EXISTS (
+             SELECT 1 FROM blocks b
+             WHERE (b.blocker_id = sn.sender_id AND b.blocked_id = ?)
+                OR (b.blocker_id = ? AND b.blocked_id = sn.sender_id)
+           )`,
+      )
+      .get(userId, now, userId, userId) as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
 
+  public listInbox(userId: string): StickyNoteRecord[] {
+    const now = new Date(this.now()).toISOString();
+    return this.db.transaction(() => {
       const rows = this.db.sqlite
         .prepare(
           `${JOINED_SELECT}
@@ -248,27 +259,45 @@ export class StickyNoteRepository {
         )
         .all(userId, now, userId, userId) as unknown as JoinedStickyRow[];
 
-      return rows.map(toStickyRecord);
+      // Mark only returned non-expired, non-blocked rows as delivered (H-09)
+      const undeliveredIds = rows.filter((r) => r.delivered_at === null).map((r) => r.id);
+      if (undeliveredIds.length > 0) {
+        const markStmt = this.db.sqlite.prepare(
+          'UPDATE sticky_notes SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL',
+        );
+        for (const id of undeliveredIds) {
+          markStmt.run(now, id);
+        }
+      }
+
+      return rows.map((r) =>
+        r.delivered_at === null ? toStickyRecord({ ...r, delivered_at: now }) : toStickyRecord(r),
+      );
     });
   }
 
   public listSent(userId: string): StickyNoteRecord[] {
-    const now = new Date().toISOString();
+    const now = new Date(this.now()).toISOString();
     const rows = this.db.sqlite
       .prepare(
         `${JOINED_SELECT}
          WHERE sn.sender_id = ?
            AND (sn.expires_at IS NULL OR sn.expires_at > ?)
+           AND NOT EXISTS (
+             SELECT 1 FROM blocks b
+             WHERE (b.blocker_id = sn.recipient_id AND b.blocked_id = ?)
+                OR (b.blocker_id = ? AND b.blocked_id = sn.recipient_id)
+           )
          ORDER BY sn.created_at DESC
          LIMIT 100`,
       )
-      .all(userId, now) as unknown as JoinedStickyRow[];
+      .all(userId, now, userId, userId) as unknown as JoinedStickyRow[];
 
     return rows.map(toStickyRecord);
   }
 
   public markUndeliveredForRecipient(userId: string): StickyNoteRecord[] {
-    const now = new Date().toISOString();
+    const now = new Date(this.now()).toISOString();
     return this.db.transaction(() => {
       const rows = this.db.sqlite
         .prepare(
@@ -316,8 +345,22 @@ export class StickyNoteRepository {
         error: 'Only the recipient can mark a sticky note as read',
       };
     }
+    if (existing.expiresAt && Date.parse(existing.expiresAt) <= this.now()) {
+      return { ok: false, code: 410, error: 'Sticky note has expired' };
+    }
+    const blocked = this.db.sqlite
+      .prepare(
+        `SELECT 1 FROM blocks
+         WHERE (blocker_id = ? AND blocked_id = ?)
+            OR (blocker_id = ? AND blocked_id = ?)
+         LIMIT 1`,
+      )
+      .get(existing.senderId, recipientId, recipientId, existing.senderId);
+    if (blocked) {
+      return { ok: false, code: 404, error: 'Sticky note not found' };
+    }
 
-    const now = new Date().toISOString();
+    const now = new Date(this.now()).toISOString();
     this.db.sqlite
       .prepare(
         `UPDATE sticky_notes
@@ -347,6 +390,9 @@ export class StickyNoteRepository {
         error: 'Only the sender can edit a sticky note',
       };
     }
+    if (existing.expiresAt && Date.parse(existing.expiresAt) <= this.now()) {
+      return { ok: false, code: 410, error: 'Expired sticky notes cannot be edited' };
+    }
 
     const nextText =
       patch.textContent !== undefined ? patch.textContent : existing.textContent;
@@ -374,7 +420,9 @@ export class StickyNoteRepository {
         ? 'mixed'
         : nextStrokes.length > 0
           ? 'drawing'
-          : 'text';
+          : existing.noteType === 'emoji'
+            ? 'emoji'
+            : 'text';
 
     this.db.sqlite
       .prepare(

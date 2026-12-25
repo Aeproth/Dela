@@ -60,6 +60,11 @@ export async function executeAccountDeletion(
     }
   }
 
+  // 3b. Notify all online friends/pending peers so ghost friend entries disappear immediately
+  for (const friendId of result.friendIds) {
+    deps.wsHub?.notifyFriendEvent(friendId, 'friend_removed', userId);
+  }
+
   // 4. Crash-safe physical cleanup of unreferenced files queued in `pending_file_deletions`
   let deletedFiles = 0;
   if (deps.storage) {

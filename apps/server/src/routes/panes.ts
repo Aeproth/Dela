@@ -36,7 +36,10 @@ import {
 } from '../repositories/pane-repository.js';
 import type { TrustGrantRepository } from '../repositories/trust-grant-repository.js';
 import type { UserRepository } from '../repositories/user-repository.js';
-import type { WallpaperLifecycleRepository } from '../repositories/wallpaper-lifecycle-repository.js';
+import {
+  PENDING_DELIVERY_MAX_AGE_MS,
+  type WallpaperLifecycleRepository,
+} from '../repositories/wallpaper-lifecycle-repository.js';
 import { MultiWindowRateLimiter } from '../security/rate-limit.js';
 import type { MediaStorage } from '../storage/media-storage.js';
 
@@ -116,11 +119,20 @@ export function registerPaneRoutes(
   ): boolean {
     const asset = deps.assets.findById(assetId);
     if (!asset) return false;
-    return (
-      asset.owner_id === userId ||
-      deps.assets.isAssetLinkedToPane(paneId, assetId) ||
+    if (asset.owner_id === userId || deps.assets.isAssetLinkedToPane(paneId, assetId)) {
+      return true;
+    }
+    // H-01: Only allow referencing a friend's shared wallpaper on a 1:1 Pane whose only
+    // other member is that asset's owner (prevents re-sharing into group/stranger Panes).
+    const paneMembers = deps.panes.listMembers(paneId);
+    if (
+      paneMembers.length === 2 &&
+      paneMembers.some((m) => m.userId === asset.owner_id) &&
       Boolean(deps.wallpapers?.isAssetSharedByFriend(assetId, userId))
-    );
+    ) {
+      return true;
+    }
+    return false;
   }
 
   app.get(
@@ -299,11 +311,24 @@ export function registerPaneRoutes(
         backgroundCrop: reduced.backgroundCrop ?? summary.backgroundCrop,
       };
 
+      const referencedIds = collectReferencedAssetIds(
+        mergedState,
+        target !== 'android_sticky_widget',
+      );
+      const assetHashes: Record<string, string> = {};
+      for (const assetId of referencedIds) {
+        const assetRow = deps.assets.findById(assetId);
+        if (assetRow?.sha256) {
+          assetHashes[assetId] = assetRow.sha256;
+        }
+      }
+
       const surface = buildSurfaceRenderDocument({
         state: mergedState,
         aspectRatio: summary.aspectRatio,
         target,
         seq: summary.currentSeq,
+        assetHashes,
       });
 
       return reply.code(200).send({ surface });
@@ -690,28 +715,8 @@ export function registerPaneRoutes(
       // Keep live in-app collaboration intact; remote OS wallpapers are ONLY updated via explicit POST /api/panes/:id/send
       deps.wsHub.broadcastPaneOps(id, result.ops, result.currentSeq);
 
-      // If this is the user's personal solo canvas and the background changed, notify accepted friends
-      // so friend wallpaper avatars refresh automatically across Android & Windows.
-      if (parsed.data.ops.some((op) => op.opType === 'set_background')) {
-        const members = deps.panes.listMembers(id);
-        if (members.length === 1 && paneRow.owner_id === userId) {
-          const shared = deps.wallpapers?.getSharedWallpaper(userId) ?? null;
-          if (!shared || shared.sharingEnabled) {
-            const friendIds = deps.friends
-              .getOverview(userId)
-              .friends.map((f) => f.user.id);
-            if (friendIds.length > 0) {
-              const latest = deps.wallpapers?.resolveLatestActiveWallpaperAsset(userId);
-              deps.wsHub.notifySharedWallpaperUpdated([userId, ...friendIds], {
-                ownerUserId: userId,
-                sharingEnabled: true,
-                version: (shared?.version ?? 0) + result.currentSeq,
-                assetId: latest?.assetId ?? null,
-              });
-            }
-          }
-        }
-      }
+      // Note: Do not broadcast private solo-canvas background asset IDs to friends; friends only
+      // observe explicit `user_shared_wallpapers` updates or shared temporary Pane deliveries.
       return reply.code(200).send(result);
     },
   );
@@ -787,10 +792,69 @@ export function registerPaneRoutes(
         return reply.code(404).send({ error: 'Recipient user not found' });
       }
 
+      const recipientDevices = deps.devices.listForUser(recipientUserId);
+      const wallpaperDevices = recipientDevices.filter(
+        (d) => d.supportsWallpaper || d.supportsHomeWidgets,
+      );
+
+      // H-04: Verify device availability & pause/revoke permission BEFORE mutating any shared 1:1
+      // Pane when sending from a personal canvas so paused/revoked sends never overwrite the friend's Pane.
+      if (wallpaperDevices.length === 0) {
+        const result: SendPaneResult = {
+          status: 'no_device',
+          paneId: id,
+          seq: paneRow.current_seq,
+          recipientUserId,
+          recipientDisplayName: recipientUser.display_name,
+          deliveredLiveCount: 0,
+          queuedOfflineCount: 0,
+          requestedApprovalCount: 0,
+          devices: [],
+        };
+        return reply.code(200).send({ result });
+      }
+
+      const pairPermission = deps.trustGrants.getPairPermissionStatus(
+        recipientUserId,
+        userId,
+      );
+      if (pairPermission === 'paused' || pairPermission === 'revoked') {
+        const blockedOutcomes: SendPaneDeviceOutcome[] = wallpaperDevices.map((dev) => ({
+          deviceId: dev.id,
+          deviceName: dev.deviceName,
+          platform: dev.platform,
+          outcome: pairPermission,
+        }));
+        const result: SendPaneResult = {
+          status: pairPermission,
+          paneId: id,
+          seq: paneRow.current_seq,
+          recipientUserId,
+          recipientDisplayName: recipientUser.display_name,
+          deliveredLiveCount: 0,
+          queuedOfflineCount: 0,
+          requestedApprovalCount: 0,
+          devices: blockedOutcomes,
+        };
+        return reply.code(200).send({ result });
+      }
+
+      const ownerRestrictedBeforeSend = deps.panes.hasOwnerRestrictedMember(
+        recipientUserId,
+        userId,
+      );
+      // H-04 / C-02: Verify at least one target device is eligible to accept a wallpaper
+      // BEFORE cloning a sender's private personal canvas onto the shared 1:1 friend Pane.
+      const hasWallpaperEligibleDevice = wallpaperDevices.some((dev) => {
+        const g = deps.trustGrants!.findExistingGrantForDeviceAndGrantee(dev.id, userId);
+        if (!g) return !ownerRestrictedBeforeSend;
+        return g.status === 'active' && g.allowWallpaper;
+      });
+
       let deliveryPaneId = id;
       let deliverySeq = paneRow.current_seq;
 
-      if (!members.some((m) => m.userId === recipientUserId)) {
+      if (!members.some((m) => m.userId === recipientUserId) && hasWallpaperEligibleDevice) {
         // Sending from user's own private solo canvas: copy a separate snapshot into the
         // friend's shared 1:1 Pane so the sender's personal canvas stays 100% private,
         // while reusing the exact same Send Pane, trust grant, WebSocket, and FCM pipeline.
@@ -863,82 +927,95 @@ export function registerPaneRoutes(
             error: 'You do not have permission to send content to this shared pane',
           });
         }
-        const targetExistingOps = deps.canvasOps.listOps(friendPane.id, 0);
-        const targetReduced = reduceCanvasOps(friendPane.id, targetExistingOps);
-        const targetVisible = getVisibleCanvasObjects(targetReduced);
 
-        const copyOps: CanvasOpInput[] = [];
-        for (const existingObj of targetVisible) {
-          copyOps.push({
-            opId: crypto.randomUUID(),
-            clientOpId: crypto.randomUUID(),
-            opType: 'delete_object',
-            targetObjectId: existingObj.id,
-            payload: {},
-          });
-        }
-
-        copyOps.push({
-          opId: crypto.randomUUID(),
-          clientOpId: crypto.randomUUID(),
-          opType: 'set_background',
-          targetObjectId: null,
-          payload: {
-            backgroundAssetId: sourceState.backgroundAssetId ?? null,
-            backgroundCrop: sourceState.backgroundCrop ?? null,
-            backgroundFilter: sourceState.backgroundFilter ?? null,
-            backgroundColor: sourceState.backgroundColor ?? null,
-          },
+        // H-04 + BE-13: Check idempotency strictly across wallpaper-eligible target devices
+        // (ignoring paused/wallpaper-disabled second devices that never get a temp row).
+        const eligibleDevices = wallpaperDevices.filter((dev) => {
+          const g = deps.trustGrants!.findExistingGrantForDeviceAndGrantee(dev.id, userId);
+          if (!g) return !ownerRestrictedActor;
+          return g.status === 'active' && g.allowWallpaper;
         });
+        const alreadyRecordedAll =
+          Boolean(parsed.data.idempotencyKey && deps.wallpapers && eligibleDevices.length > 0) &&
+          eligibleDevices.every((dev) => {
+            const existing = deps.wallpapers!.findByIdempotencyKey(
+              parsed.data.idempotencyKey!,
+              dev.id,
+              userId,
+              friendPane.id,
+            );
+            return (
+              existing &&
+              existing.senderUserId === userId &&
+              existing.recipientUserId === recipientUserId
+            );
+          });
 
-        for (const obj of sourceVisible) {
-          const clonedId = crypto.randomUUID();
-          const clonedObject = {
-            ...obj,
-            id: clonedId,
-            authorId: userId,
-            deleted: false,
-          };
+        if (alreadyRecordedAll) {
+          deliveryPaneId = friendPane.id;
+          deliverySeq = friendPane.current_seq;
+        } else {
+          const targetExistingOps = deps.canvasOps.listOps(friendPane.id, 0);
+          const targetReduced = reduceCanvasOps(friendPane.id, targetExistingOps);
+          const targetVisible = getVisibleCanvasObjects(targetReduced);
+          const targetOrderBase = targetReduced.objectOrder.length + 1;
+
+          const copyOps: CanvasOpInput[] = [];
+          for (const existingObj of targetVisible) {
+            copyOps.push({
+              opId: crypto.randomUUID(),
+              clientOpId: crypto.randomUUID(),
+              opType: 'delete_object',
+              targetObjectId: existingObj.id,
+              payload: {},
+            });
+          }
+
           copyOps.push({
             opId: crypto.randomUUID(),
             clientOpId: crypto.randomUUID(),
-            opType: 'add_object',
-            targetObjectId: clonedId,
-            payload: { object: clonedObject },
+            opType: 'set_background',
+            targetObjectId: null,
+            payload: {
+              backgroundAssetId: sourceState.backgroundAssetId ?? null,
+              backgroundCrop: sourceState.backgroundCrop ?? null,
+              backgroundFilter: sourceState.backgroundFilter ?? null,
+              backgroundColor: sourceState.backgroundColor ?? null,
+            },
           });
-        }
 
-        const referencedAssetIds = collectReferencedAssetIds(sourceState, true);
-        for (const assetId of referencedAssetIds) {
-          if (verifyCanvasAssetAllowed(id, assetId, userId)) {
-            deps.assets.linkAssetToPane(friendPane.id, assetId, userId);
+          // FE-02: Re-assign monotonic explicit zIndex above targetOrderBase so cloned Personal
+          // Canvas layer order never sinks behind deleted objectOrder indices on friendPane.
+          sourceVisible.forEach((obj, idx) => {
+            const clonedId = crypto.randomUUID();
+            const clonedObject = {
+              ...obj,
+              id: clonedId,
+              authorId: userId,
+              deleted: false,
+              zIndex: targetOrderBase + idx,
+            };
+            copyOps.push({
+              opId: crypto.randomUUID(),
+              clientOpId: crypto.randomUUID(),
+              opType: 'add_object',
+              targetObjectId: clonedId,
+              payload: { object: clonedObject },
+            });
+          });
+
+          const referencedAssetIds = collectReferencedAssetIds(sourceState, true);
+          for (const assetId of referencedAssetIds) {
+            if (verifyCanvasAssetAllowed(id, assetId, userId)) {
+              deps.assets.linkAssetToPane(friendPane.id, assetId, userId);
+            }
           }
+
+          const copied = deps.canvasOps.appendBatch(friendPane.id, userId, copyOps);
+          deps.wsHub.broadcastPaneOps(friendPane.id, copied.ops, copied.currentSeq);
+          deliveryPaneId = friendPane.id;
+          deliverySeq = copied.currentSeq;
         }
-
-        const copied = deps.canvasOps.appendBatch(friendPane.id, userId, copyOps);
-        deps.wsHub.broadcastPaneOps(friendPane.id, copied.ops, copied.currentSeq);
-        deliveryPaneId = friendPane.id;
-        deliverySeq = copied.currentSeq;
-      }
-
-      const recipientDevices = deps.devices.listForUser(recipientUserId);
-      const wallpaperDevices = recipientDevices.filter(
-        (d) => d.supportsWallpaper || d.supportsHomeWidgets,
-      );
-
-      if (wallpaperDevices.length === 0) {
-        const result: SendPaneResult = {
-          status: 'no_device',
-          paneId: deliveryPaneId,
-          seq: deliverySeq,
-          recipientUserId,
-          recipientDisplayName: recipientUser.display_name,
-          deliveredLiveCount: 0,
-          queuedOfflineCount: 0,
-          requestedApprovalCount: 0,
-          devices: [],
-        };
-        return reply.code(200).send({ result });
       }
 
       const outcomes: SendPaneDeviceOutcome[] = [];
@@ -950,36 +1027,6 @@ export function registerPaneRoutes(
         recipientUserId,
         userId,
       );
-
-      // Single-step mutual friend permission check:
-      // - If recipient explicitly paused or revoked sharing for this friend, report honestly
-      //   without creating any legacy second approval prompt.
-      // - If active, ensure any active device of the recipient without a grant row yet
-      //   (and not restricted by pane owner) is auto-provisioned before dispatching.
-      const pairPermission = deps.trustGrants.getPairPermissionStatus(
-        recipientUserId,
-        userId,
-      );
-      if (pairPermission === 'paused' || pairPermission === 'revoked') {
-        const blockedOutcomes: SendPaneDeviceOutcome[] = wallpaperDevices.map((dev) => ({
-          deviceId: dev.id,
-          deviceName: dev.deviceName,
-          platform: dev.platform,
-          outcome: pairPermission,
-        }));
-        const result: SendPaneResult = {
-          status: pairPermission,
-          paneId: deliveryPaneId,
-          seq: deliverySeq,
-          recipientUserId,
-          recipientDisplayName: recipientUser.display_name,
-          deliveredLiveCount: 0,
-          queuedOfflineCount: 0,
-          requestedApprovalCount: 0,
-          devices: blockedOutcomes,
-        };
-        return reply.code(200).send({ result });
-      }
 
       if (!ownerRestrictedActor) {
         for (const dev of wallpaperDevices) {
@@ -1015,27 +1062,55 @@ export function registerPaneRoutes(
           recipientUserId,
           seq: deliverySeq,
           onTargetSelected: (target) => {
-            if (!deps.wallpapers || target.device.supports_wallpaper !== 1) return null;
+            // D-01: Include iOS/widget-capable targets (supports_home_widgets === 1) alongside
+            // wallpaper-capable Android/Windows devices so iOS gets full sessionId, durationMs,
+            // delivery expiry, and idempotencyKey deduplication.
+            if (
+              !deps.wallpapers ||
+              (target.device.supports_wallpaper !== 1 &&
+                target.device.supports_home_widgets !== 1)
+            ) {
+              return null;
+            }
             const existingByKey = parsed.data.idempotencyKey
               ? deps.wallpapers.findByIdempotencyKey(
                   parsed.data.idempotencyKey,
                   target.device.id,
+                  userId,
+                  deliveryPaneId,
                 )
               : null;
             if (
               existingByKey &&
               existingByKey.senderUserId === userId &&
-              existingByKey.recipientUserId === recipientUserId &&
-              (existingByKey.status === 'applied' || existingByKey.status === 'kept_permanent')
+              existingByKey.recipientUserId === recipientUserId
             ) {
+              // D-02 / H-05: True idempotent deduplication across ALL states (including still-pending
+              // offline sends and finalized sends) — never mutates syncUpdatedAt or fires a
+              // duplicate FCM/APNs push on HTTP retry, and never reports declined/superseded as delivered.
+              const deliveryExpiresAt =
+                existingByKey.revertAt ??
+                (Number.isFinite(Date.parse(existingByKey.createdAt))
+                  ? new Date(
+                      Date.parse(existingByKey.createdAt) + PENDING_DELIVERY_MAX_AGE_MS,
+                    ).toISOString()
+                  : null);
+              const finalizedAs: 'applied' | 'declined' | 'superseded' =
+                existingByKey.status === 'declined'
+                  ? 'declined'
+                  : existingByKey.status === 'superseded'
+                    ? 'superseded'
+                    : 'applied';
               return {
                 id: existingByKey.id,
                 version: existingByKey.version,
                 originalAssetId: existingByKey.originalAssetId,
                 originalWallpaperVersion: existingByKey.originalWallpaperVersion,
                 durationMs: existingByKey.durationMs,
-                expiresAt: existingByKey.revertAt,
+                expiresAt: deliveryExpiresAt,
                 skipDispatch: true,
+                alreadyPending: existingByKey.status === 'pending',
+                alreadyFinalizedAs: finalizedAs,
               };
             }
             const tempRec = deps.wallpapers.createPendingForSend({
@@ -1049,13 +1124,18 @@ export function registerPaneRoutes(
               ...(effectiveDurationMs !== undefined ? { durationMs: effectiveDurationMs } : {}),
             });
             createdTempWallpapers.push(tempRec);
+            const deliveryExpiresAt = Number.isFinite(Date.parse(tempRec.createdAt))
+              ? new Date(
+                  Date.parse(tempRec.createdAt) + PENDING_DELIVERY_MAX_AGE_MS,
+                ).toISOString()
+              : null;
             return {
               id: tempRec.id,
               version: tempRec.version,
               originalAssetId: tempRec.originalAssetId,
               originalWallpaperVersion: tempRec.originalWallpaperVersion,
               durationMs: tempRec.durationMs,
-              expiresAt: tempRec.revertAt,
+              expiresAt: deliveryExpiresAt,
             };
           },
         });
@@ -1119,9 +1199,11 @@ export function registerPaneRoutes(
           userId,
         );
         if (existingGrant && existingGrant.status === 'active') {
-          // An active grant was excluded by findActiveTargetsForManualSend because it is bound
-          // to a different Pane or the pane owner downgraded this sender's role (F-07).
+          // An active grant was excluded by findActiveTargetsForManualSend because wallpaper
+          // updates are disabled on this grant (C-02), it is bound to a different Pane,
+          // or the pane owner downgraded this sender's role (F-07).
           if (
+            !existingGrant.allowWallpaper ||
             (existingGrant.linkedPaneId !== null &&
               existingGrant.linkedPaneId !== deliveryPaneId) ||
             (existingGrant.linkedPaneId === null && ownerRestrictedActor)

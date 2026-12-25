@@ -54,6 +54,7 @@ export interface WsHubDeps {
   assets: AssetRepository;
   stickyNotes: StickyNoteRepository;
   devices?: DeviceRepository;
+  friends?: import('../repositories/friend-repository.js').FriendRepository;
   wallpapers?: WallpaperLifecycleRepository;
   maxPayloadBytes?: number;
   rateLimitMaxPer10s?: number;
@@ -106,7 +107,7 @@ export class RealtimeWsHub {
           }
         }
       }
-    }, 30_000);
+    }, 15_000);
     this.heartbeatTimer.unref();
   }
 
@@ -421,7 +422,11 @@ export class RealtimeWsHub {
     if (!conn.deviceId || !this.deps.devices || conn.ws.readyState !== WebSocket.OPEN) {
       return false;
     }
-    const res = this.deps.devices.listPendingSyncForDevice(conn.deviceId, conn.userId);
+    const res = this.deps.devices.listPendingSyncForDevice(
+      conn.deviceId,
+      conn.userId,
+      this.deps.wallpapers?.nowMs(),
+    );
     if (!res.ok || res.pending.length === 0) return false;
     const deliverable = res.pending.filter(
       (item) => Boolean(item.tempWallpaperId) || item.currentSeq > item.lastAppliedSeq,
@@ -438,6 +443,7 @@ export class RealtimeWsHub {
         reason: 'manual_sync',
         debounceMs: 0,
         ...(item.pendingUpdatedAt ? { syncUpdatedAt: item.pendingUpdatedAt } : {}),
+        ...(item.deliveryId ? { deliveryId: item.deliveryId } : {}),
         ...(item.tempWallpaperId ? { tempWallpaperId: item.tempWallpaperId } : {}),
         ...(item.tempWallpaperVersion != null
           ? { tempWallpaperVersion: item.tempWallpaperVersion }
@@ -448,6 +454,8 @@ export class RealtimeWsHub {
         ...(item.originalWallpaperVersion != null
           ? { originalWallpaperVersion: item.originalWallpaperVersion }
           : {}),
+        ...(item.durationMs != null ? { durationMs: item.durationMs } : {}),
+        ...(item.expiresAt !== undefined ? { expiresAt: item.expiresAt } : {}),
       });
     }
     return true;
@@ -493,6 +501,8 @@ export class RealtimeWsHub {
         if (!this.deps.devices) return;
         const dev = this.deps.devices.findActiveRawById(msg.deviceId);
         if (!dev || dev.user_id !== conn.userId) return;
+        // H-02: Verify pane membership before recording received or broadcasting delivery status
+        if (!this.deps.panes.findByIdForUser(msg.paneId, conn.userId)) return;
         if (!conn.deviceId) {
           conn.deviceId = dev.id;
         }
@@ -630,11 +640,20 @@ export class RealtimeWsHub {
             const bgId = op.payload.backgroundAssetId;
             if (bgId) {
               const asset = this.deps.assets.findById(bgId);
+              // H-01 / L-03 / FE-04: Allow friend's shared wallpaper strictly on a 1:1 Pane
+              // whose only other member is the asset's owner (matching REST verifyCanvasAssetAllowed).
+              const members = this.deps.panes.listMembers(msg.paneId);
+              const isDirectFriendPaneForAssetOwner =
+                Boolean(asset) &&
+                members.length === 2 &&
+                members.some((m) => m.userId === asset!.owner_id) &&
+                Boolean(this.deps.wallpapers?.isAssetSharedByFriend(bgId, conn.userId));
               const allowed =
                 bgId === paneRow.background_asset_id ||
                 (Boolean(asset) &&
                   (asset!.owner_id === conn.userId ||
-                    this.deps.assets.isAssetLinkedToPane(msg.paneId, bgId)));
+                    this.deps.assets.isAssetLinkedToPane(msg.paneId, bgId) ||
+                    isDirectFriendPaneForAssetOwner));
               if (!allowed) {
                 this.send(conn, {
                   type: 'error',
@@ -935,14 +954,17 @@ export class RealtimeWsHub {
   }
 
   public notifyStickyRead(
-    senderId: string,
+    userIds: string | string[],
     noteId: string,
     readAt: string,
   ): void {
-    const conns = this.userConns.get(senderId);
-    if (!conns) return;
-    for (const conn of conns) {
-      this.send(conn, { type: 'sticky_note_read', noteId, readAt });
+    const targets = Array.isArray(userIds) ? Array.from(new Set(userIds)) : [userIds];
+    for (const uid of targets) {
+      const conns = this.userConns.get(uid);
+      if (!conns) continue;
+      for (const conn of conns) {
+        this.send(conn, { type: 'sticky_note_read', noteId, readAt });
+      }
     }
   }
 
@@ -1042,22 +1064,31 @@ export class RealtimeWsHub {
     return out;
   }
 
-  public bindUnboundConnectionsForDevice(ownerUserId: string, deviceId: string): number {
+  public bindUnboundConnectionsForDevice(
+    ownerUserId: string,
+    deviceId: string,
+    sessionId?: string | null,
+  ): number {
     const conns = this.userConns.get(ownerUserId);
-    if (!conns || conns.size === 0) return 0;
+    if (!conns || conns.size === 0 || !sessionId) return 0;
     let bound = 0;
     for (const conn of conns) {
-      if (conn.ws.readyState === WebSocket.OPEN && conn.deviceId === null) {
-        conn.deviceId = deviceId;
-        const hasPendingSync = this.pushPendingSyncForConnection(conn);
-        this.send(conn, {
-          type: 'device_bound',
-          deviceId,
-          hasPendingSync,
-          serverTime: new Date().toISOString(),
-        });
-        bound += 1;
+      if (conn.ws.readyState !== WebSocket.OPEN || conn.deviceId !== null) continue;
+      // Strictly bind ONLY unbound sockets belonging to the exact same auth session so a
+      // sleeping mobile device can NEVER hijack an open Web Browser session (or vice versa).
+      const sessionMatches = conn.sessionId !== null && conn.sessionId === sessionId;
+      if (!sessionMatches) {
+        continue;
       }
+      conn.deviceId = deviceId;
+      const hasPendingSync = this.pushPendingSyncForConnection(conn);
+      this.send(conn, {
+        type: 'device_bound',
+        deviceId,
+        hasPendingSync,
+        serverTime: new Date().toISOString(),
+      });
+      bound += 1;
     }
     return bound;
   }
@@ -1130,19 +1161,44 @@ export class RealtimeWsHub {
     temporaryWallpaper: TemporaryWallpaperRecord,
     serverTime: string,
   ): void {
-    const msg: WsServerMessage = {
+    // C-01: Send full record to recipient, but redact recipient's private originalAssetId/Url
+    // and device summary when notifying the sender so sharing_enabled=0 is never leaked.
+    const recipientMsg: WsServerMessage = {
       type: 'temp_wallpaper_updated',
       temporaryWallpaper,
       serverTime,
     };
-    for (const uid of new Set([
-      temporaryWallpaper.recipientUserId,
-      temporaryWallpaper.senderUserId,
-    ])) {
-      const conns = this.userConns.get(uid);
-      if (!conns) continue;
-      for (const conn of conns) {
-        this.send(conn, msg);
+    const senderRedacted: TemporaryWallpaperRecord = {
+      ...temporaryWallpaper,
+      originalAssetId: null,
+      originalAssetUrl: null,
+      device: null,
+    };
+    const senderMsg: WsServerMessage = {
+      type: 'temp_wallpaper_updated',
+      temporaryWallpaper: senderRedacted,
+      serverTime,
+    };
+    const recipientConns = this.userConns.get(temporaryWallpaper.recipientUserId);
+    if (recipientConns) {
+      for (const conn of recipientConns) {
+        this.send(conn, recipientMsg);
+      }
+    }
+    if (
+      temporaryWallpaper.senderUserId &&
+      temporaryWallpaper.senderUserId !== temporaryWallpaper.recipientUserId &&
+      (!this.deps.friends ||
+        !this.deps.friends.isBlockedBetween(
+          temporaryWallpaper.senderUserId,
+          temporaryWallpaper.recipientUserId,
+        ))
+    ) {
+      const senderConns = this.userConns.get(temporaryWallpaper.senderUserId);
+      if (senderConns) {
+        for (const conn of senderConns) {
+          this.send(conn, senderMsg);
+        }
       }
     }
   }
@@ -1164,6 +1220,7 @@ export class RealtimeWsHub {
       reason: payload.reason,
       debounceMs: payload.debounceMs,
       ...(payload.syncUpdatedAt ? { syncUpdatedAt: payload.syncUpdatedAt } : {}),
+      ...(payload.deliveryId ? { deliveryId: payload.deliveryId } : {}),
       ...(payload.tempWallpaperId ? { tempWallpaperId: payload.tempWallpaperId } : {}),
       ...(payload.tempWallpaperVersion !== undefined
         ? { tempWallpaperVersion: payload.tempWallpaperVersion }
@@ -1174,6 +1231,8 @@ export class RealtimeWsHub {
       ...(payload.originalWallpaperVersion !== undefined
         ? { originalWallpaperVersion: payload.originalWallpaperVersion }
         : {}),
+      ...(payload.durationMs !== undefined ? { durationMs: payload.durationMs } : {}),
+      ...(payload.expiresAt !== undefined ? { expiresAt: payload.expiresAt } : {}),
     };
     let delivered = false;
     for (const conn of conns) {
@@ -1183,21 +1242,6 @@ export class RealtimeWsHub {
       ) {
         this.send(conn, msg);
         delivered = true;
-      }
-    }
-    // Race-safe fallback: if this user has ONLY this one registered active device and an
-    // open WS connection whose deviceId hasn't finished binding yet, bind and deliver now.
-    if (!delivered && this.deps.devices) {
-      const userDevices = this.deps.devices.listForUser(payload.ownerUserId);
-      if (userDevices.length === 1 && userDevices[0]!.id === payload.deviceId) {
-        for (const conn of conns) {
-          if (conn.ws.readyState === WebSocket.OPEN && conn.deviceId === null) {
-            conn.deviceId = payload.deviceId;
-            this.deps.devices.touchLastSeen(payload.deviceId, payload.ownerUserId);
-            this.send(conn, msg);
-            delivered = true;
-          }
-        }
       }
     }
     return delivered;

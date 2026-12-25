@@ -23,11 +23,11 @@ describe('Client API & WebSocket URL resolution for LAN and Desktop', () => {
     expect(wsUrl).not.toContain('token=');
   });
 
-  it('defaults to http://127.0.0.1:4000 in Tauri desktop mode', () => {
+  it('defaults to isolated http://127.0.0.1:4100 in Tauri desktop dev mode (never production 4000)', () => {
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
-    expect(getApiBaseUrl()).toBe('http://127.0.0.1:4000');
+    expect(getApiBaseUrl()).toBe('http://127.0.0.1:4100');
     expect(buildWsUrl('ticket-desktop')).toBe(
-      'ws://127.0.0.1:4000/ws?ticket=ticket-desktop',
+      'ws://127.0.0.1:4100/ws?ticket=ticket-desktop',
     );
   });
 

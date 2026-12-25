@@ -136,6 +136,49 @@ export class AssetRepository {
     }
 
     if (asset.kind === 'wallpaper' || asset.kind === 'sticker') {
+      // H-01: For assets owned by someone else that belong to `user_shared_wallpapers`,
+      // only allow read access while sharing is actively enabled with an accepted friend
+      // (or while the requester is the recipient of an active temporary wallpaper baseline).
+      const isOwnersSharedWallpaper = Boolean(
+        this.db.sqlite
+          .prepare(
+            `SELECT 1 FROM user_shared_wallpapers WHERE asset_id = ? AND user_id = ? LIMIT 1`,
+          )
+          .get(asset.id, asset.owner_id),
+      );
+
+      // Allow accepted non-blocked friends to read an explicitly shared original wallpaper
+      const sharedFriend = this.db.sqlite
+        .prepare(
+          `SELECT 1 FROM user_shared_wallpapers usw
+           JOIN friendships f
+             ON ((f.requester_id = usw.user_id AND f.addressee_id = ?)
+              OR (f.requester_id = ? AND f.addressee_id = usw.user_id))
+            AND f.status = 'accepted'
+           WHERE usw.asset_id = ?
+             AND usw.sharing_enabled = 1
+           LIMIT 1`,
+        )
+        .get(requesterId, requesterId, asset.id);
+      if (sharedFriend) return true;
+
+      // C-01: Allow ONLY the recipient (never the sender!) of a temporary wallpaper to read
+      // their own referenced original baseline so senders cannot bypass sharing_enabled=0.
+      const tempRef = this.db.sqlite
+        .prepare(
+          `SELECT 1 FROM temporary_wallpapers
+           WHERE original_asset_id = ?
+             AND recipient_user_id = ?
+             AND status IN ('pending','applied','expired_pending_revert','revert_failed')
+           LIMIT 1`,
+        )
+        .get(asset.id, requesterId);
+      if (tempRef) return true;
+
+      if (isOwnersSharedWallpaper) {
+        return false;
+      }
+
       const member = this.db.sqlite
         .prepare(
           `SELECT 1 FROM panes p
@@ -154,43 +197,20 @@ export class AssetRepository {
            LIMIT 1`,
         )
         .get(asset.id, requesterId);
-      if (canvasMember) return true;
-
-      // Allow accepted non-blocked friends to read an explicitly shared original wallpaper
-      const sharedFriend = this.db.sqlite
-        .prepare(
-          `SELECT 1 FROM user_shared_wallpapers usw
-           JOIN friendships f
-             ON ((f.requester_id = usw.user_id AND f.addressee_id = ?)
-              OR (f.requester_id = ? AND f.addressee_id = usw.user_id))
-            AND f.status = 'accepted'
-           WHERE usw.asset_id = ?
-             AND usw.sharing_enabled = 1
-           LIMIT 1`,
-        )
-        .get(requesterId, requesterId, asset.id);
-      if (sharedFriend) return true;
-
-      // Allow recipient or sender of a temporary wallpaper to read its referenced original baseline
-      const tempRef = this.db.sqlite
-        .prepare(
-          `SELECT 1 FROM temporary_wallpapers
-           WHERE original_asset_id = ?
-             AND (recipient_user_id = ? OR sender_user_id = ?)
-           LIMIT 1`,
-        )
-        .get(asset.id, requesterId, requesterId);
-      return Boolean(tempRef);
+      return Boolean(canvasMember);
     }
 
     if (asset.kind === 'sticky_preview') {
+      const nowIso = new Date().toISOString();
       const note = this.db.sqlite
         .prepare(
           `SELECT 1 FROM sticky_notes
-           WHERE preview_asset_id = ? AND (sender_id = ? OR recipient_id = ?)
+           WHERE preview_asset_id = ?
+             AND (sender_id = ? OR recipient_id = ?)
+             AND (expires_at IS NULL OR expires_at > ?)
            LIMIT 1`,
         )
-        .get(asset.id, requesterId, requesterId);
+        .get(asset.id, requesterId, requesterId, nowIso);
       if (note) return true;
 
       const canvasMember = this.db.sqlite

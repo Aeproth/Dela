@@ -1,5 +1,5 @@
 import { canvasOpInputSchema, type CanvasOpInput } from '@pane/shared';
-import { readStorage, writeStorage } from './storage.js';
+import { readStorage, removeStorage, writeStorage } from './storage.js';
 
 const QUEUE_STORAGE_KEY = 'pane.offline.ops.v1';
 
@@ -67,6 +67,10 @@ export function clearPendingOps(paneId: string): void {
   const map = loadQueueMap();
   delete map[paneId];
   saveQueueMap(map);
+}
+
+export function clearAllPendingOps(): void {
+  removeStorage(QUEUE_STORAGE_KEY);
 }
 
 /**

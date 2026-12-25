@@ -17,6 +17,7 @@ import type {
 export interface SecureTokenSaveResult {
   supported: boolean;
   verified: boolean;
+  authGeneration?: number;
   backend: string;
 }
 
@@ -25,6 +26,9 @@ export interface SecureTokenLoadResult {
   tokens: AuthTokens | null;
   corrupted: boolean;
   temporarilyUnavailable?: boolean;
+  hasRefreshToken?: boolean;
+  nativeRefreshManaged?: boolean;
+  authGeneration?: number;
   error: string | null;
   backend: string;
 }
@@ -32,7 +36,16 @@ export interface SecureTokenLoadResult {
 export interface SecureTokenClearResult {
   supported: boolean;
   cleared: boolean;
+  authGeneration?: number;
   backend: string;
+}
+
+export interface NativeLogoutResult {
+  supported: boolean;
+  revokedOnServer: boolean;
+  queuedOffline: boolean;
+  authGeneration?: number;
+  error?: string | null;
 }
 
 export interface NativeAuthRefreshResult {
@@ -42,6 +55,9 @@ export interface NativeAuthRefreshResult {
   accessToken?: string | null;
   refreshToken?: string | null;
   expiresInSeconds?: number;
+  nativeRefreshManaged?: boolean;
+  authGeneration?: number;
+  temporarilyUnavailable?: boolean;
   error?: string | null;
 }
 
@@ -51,6 +67,9 @@ export interface AndroidSyncedTokens {
   rotatedByWorker?: boolean;
   accessToken?: string;
   refreshToken?: string;
+  hasRefreshToken?: boolean;
+  nativeRefreshManaged?: boolean;
+  authGeneration?: number;
   serverUrl?: string;
   deviceId?: string;
   corrupted?: boolean;
@@ -174,11 +193,13 @@ export async function getPlatformCapabilities(): Promise<PlatformCapabilities> {
 
 export async function getOrCreateNativeDeviceId(
   preferredId?: string | null,
+  forceReplace = false,
 ): Promise<string | null> {
   if (!isTauriRuntime()) return null;
   try {
     const id = await tauriInvoke<string>('get_or_create_native_device_id', {
       preferredId: preferredId ?? null,
+      forceReplace,
     });
     return id && id.length >= 8 ? id : null;
   } catch {
@@ -218,6 +239,46 @@ export async function clearSecureAuthTokens(): Promise<SecureTokenClearResult> {
   return tauriInvoke<SecureTokenClearResult>('clear_secure_auth_tokens');
 }
 
+export async function logoutNativeSession(params: {
+  serverUrl?: string | null;
+  deviceId?: string | null;
+  allDevices?: boolean;
+}): Promise<NativeLogoutResult> {
+  if (!isTauriRuntime()) {
+    return {
+      supported: false,
+      revokedOnServer: false,
+      queuedOffline: false,
+    };
+  }
+  try {
+    const res = await tauriInvoke<NativeLogoutResult>('logout_native_session', {
+      serverUrl: params.serverUrl ?? null,
+      deviceId: params.deviceId ?? null,
+      allDevices: Boolean(params.allDevices),
+    });
+    if (
+      res &&
+      typeof res.supported === 'boolean' &&
+      typeof res.revokedOnServer === 'boolean'
+    ) {
+      return res;
+    }
+    return {
+      supported: false,
+      revokedOnServer: false,
+      queuedOffline: false,
+    };
+  } catch (err) {
+    return {
+      supported: false,
+      revokedOnServer: false,
+      queuedOffline: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 export async function refreshNativeAuthTokens(params: {
   serverUrl?: string | null;
   failedAccessToken?: string | null;
@@ -237,8 +298,10 @@ export async function refreshNativeAuthTokens(params: {
       failedRefreshToken: params.failedRefreshToken ?? null,
     });
   } catch (err) {
+    // CRITICAL: On Tauri runtimes, NEVER return supported:false on IPC error — falling back to
+    // direct WebView fetch('/api/auth/refresh') would race with native background workers.
     return {
-      supported: false,
+      supported: true,
       refreshed: false,
       authRejected: false,
       error: err instanceof Error ? err.message : String(err),
@@ -342,9 +405,16 @@ export async function applyDesktopWallpaper(params: {
   });
 }
 
-export async function restoreOriginalWallpaper(): Promise<ApplyWallpaperResult> {
+export async function restoreOriginalWallpaper(
+  preserveManualChange = false,
+): Promise<ApplyWallpaperResult> {
   if (!isTauriRuntime()) {
     throw new Error('Restoring OS wallpaper requires the native Pane desktop app.');
+  }
+  if (preserveManualChange) {
+    return tauriInvoke<ApplyWallpaperResult>('restore_original_wallpaper', {
+      preserveManualChange: true,
+    });
   }
   return tauriInvoke<ApplyWallpaperResult>('restore_original_wallpaper');
 }
@@ -422,6 +492,11 @@ export async function getLatestOverlayNote(): Promise<StickyNoteRecord | null> {
   }
 }
 
+export async function clearLatestOverlayNote(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await tauriInvoke<void>('clear_latest_overlay_note').catch(() => {});
+}
+
 export async function openMainToPane(paneId?: string | null): Promise<void> {
   if (!isTauriRuntime()) return;
   await tauriInvoke<void>('open_main_to_pane', { paneId: paneId ?? null });
@@ -432,11 +507,12 @@ export async function openMainToPane(paneId?: string | null): Promise<void> {
 export async function configureAndroidSync(payload: {
   serverUrl: string;
   deviceId: string;
-  accessToken: string | null;
-  refreshToken: string | null;
+  accessToken?: string | null;
+  refreshToken?: string | null;
   userId: string | null;
   debounceMs?: number;
   serverFcmConfigured?: boolean;
+  explicitLogout?: boolean;
 }): Promise<{
   supported: boolean;
   configured?: boolean;
@@ -471,6 +547,7 @@ export async function applyAndroidWallpaperSurface(params: {
   paneId: string;
   target: WallpaperTarget;
   surface: SurfaceRenderDocument;
+  isPermanentOriginal?: boolean;
 }): Promise<{ applied: boolean; method: string; width: number; height: number; seq: number }> {
   if (!isTauriRuntime()) {
     throw new Error('Android WallpaperManager requires the native Pane Android app.');
@@ -479,6 +556,7 @@ export async function applyAndroidWallpaperSurface(params: {
     paneId: params.paneId,
     target: params.target === 'none' ? 'both' : params.target,
     surfaceJson: JSON.stringify(params.surface),
+    isPermanentOriginal: Boolean(params.isPermanentOriginal),
   });
 }
 
@@ -628,12 +706,47 @@ export async function readLocalDesktopWallpaper(): Promise<{
   return tauriInvoke('read_local_wallpaper_base64');
 }
 
+export interface AndroidLocalOriginalStatus {
+  supported: boolean;
+  hasHomeOriginal: boolean;
+  hasLockOriginal: boolean;
+  waitingForOriginal: boolean;
+  sdkInt?: number;
+}
+
+export async function getAndroidLocalOriginalStatus(): Promise<AndroidLocalOriginalStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      supported: false,
+      hasHomeOriginal: false,
+      hasLockOriginal: false,
+      waitingForOriginal: false,
+    };
+  }
+  try {
+    return await tauriInvoke<AndroidLocalOriginalStatus>('get_android_local_original_status');
+  } catch {
+    return {
+      supported: false,
+      hasHomeOriginal: false,
+      hasLockOriginal: false,
+      waitingForOriginal: false,
+    };
+  }
+}
+
 export async function cacheOriginalWallpaperLocally(params: {
   assetId: string;
   blob: Blob;
   os?: TargetOS;
   cancelStaleRevert?: boolean;
-}): Promise<{ supported: boolean; cached: boolean; path?: string }> {
+  target?: WallpaperTarget;
+}): Promise<{
+  supported: boolean;
+  cached: boolean;
+  triggeredPendingSync?: boolean;
+  path?: string;
+}> {
   if (!isTauriRuntime()) return { supported: false, cached: false };
   const base64 = await blobToBase64(params.blob);
   if (params.os === 'android') {
@@ -641,6 +754,7 @@ export async function cacheOriginalWallpaperLocally(params: {
       assetId: params.assetId,
       base64,
       cancelStaleRevert: Boolean(params.cancelStaleRevert),
+      target: params.target === 'none' || !params.target ? 'both' : params.target,
     });
   }
   return tauriInvoke('cache_desktop_original_wallpaper', {

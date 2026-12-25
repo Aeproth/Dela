@@ -2050,4 +2050,835 @@ class PaneAndroidCoreTest {
         assertEquals("orig-user-confirmed-v1", paneStoredOriginal.originalAssetId)
         assertEquals("/originals/orig-user-confirmed-v1.bin", paneStoredOriginal.localOriginalHomePath)
     }
+
+    @Test
+    fun parsesStrictRfc3339TimestampsWithOffsetsAndDeduplicatesFcmByDeliveryId() {
+        // D-05: Supports Z, microseconds (.123456Z), and explicit offsets (+02:00 / -05:00)
+        val utcMs = IsoTimeParser.parseUtcEpochMs("2026-12-22T12:00:00.250Z")
+        val microMs = IsoTimeParser.parseUtcEpochMs("2026-12-22T12:00:00.250999Z")
+        val plus2Ms = IsoTimeParser.parseUtcEpochMs("2026-12-22T14:00:00.250+02:00")
+        val minus5Ms = IsoTimeParser.parseUtcEpochMs("2026-12-22T07:00:00.250-05:00")
+        assertNotNull(utcMs)
+        assertEquals(utcMs, microMs)
+        assertEquals(utcMs, plus2Ms)
+        assertEquals(utcMs, minus5Ms)
+
+        // Strict non-lenient calendar validation rejects impossible dates cleanly
+        assertNull(IsoTimeParser.parseUtcEpochMs("2026-13-45T99:99:99Z"))
+        assertNull(IsoTimeParser.parseUtcEpochMs("2026-02-30T10:00:00Z"))
+        assertNull(IsoTimeParser.parseUtcEpochMs("not-a-timestamp"))
+
+        // D-06: Duplicate deliveryId in FCM is dropped even when syncUpdatedAt differs
+        val dupByDeliveryId = PanePolicy.evaluateFcmPayload(
+            data = mapOf(
+                "type" to "device_surface_update",
+                "deviceId" to "dev-oneplus9-test",
+                "paneId" to "pane-1",
+                "seq" to "9",
+                "reason" to "manual_sync",
+                "deliveryId" to "del-already-done-1",
+                "syncUpdatedAt" to "2026-12-22T12:05:00.000Z",
+            ),
+            localDeviceId = "dev-oneplus9-test",
+            hasValidSession = true,
+            lastAppliedMarkerLookup = { null },
+            isDeliveryAlreadyApplied = { id -> id == "del-already-done-1" },
+        )
+        assertEquals(FcmMessageAction.Ignore, dupByDeliveryId)
+    }
+
+    @Test
+    fun parsesCss8DigitRgbaHexDefaultsFisheyeStrengthAndNormalizesDesktopRestoreTarget() {
+        // R-05: CSS #RRGGBBAA (used by Soft Fill shapes like #ff3b3033) MUST map AA -> Android ARGB top byte!
+        assertEquals(0x33FF3B30, PanePolicy.parseColorArgb("#ff3b3033"))
+        assertEquals(0x80007AFF.toInt(), PanePolicy.parseColorArgb("#007aff80"))
+
+        // R-07: Surface document with preset="fisheye" and omitted numeric fisheye defaults to 0.65f
+        val fisheyeJson = """
+        {
+          "surface": {
+            "specVersion": 1,
+            "paneId": "pane-fish",
+            "seq": 1,
+            "aspectRatio": "9:16",
+            "target": "android_wallpaper",
+            "background": {
+              "assetId": "bg-1",
+              "filter": { "preset": "fisheye" },
+              "fillColor": "#000000"
+            },
+            "objects": [],
+            "referencedAssetIds": ["bg-1"]
+          }
+        }
+        """.trimIndent()
+        val parsed = SurfaceDocumentParser.parseSurfaceDocument(fisheyeJson)
+        assertEquals("fisheye", parsed.background.filter?.preset)
+        assertEquals(0.65f, parsed.background.filter?.fisheye ?: 0f, 0.001f)
+
+        // A-04: Unknown/desktop target on Android safely normalizes to restoring BOTH Home & Lock!
+        assertEquals(Pair(true, true), PanePolicy.resolveRestoreTargets("desktop", false, false))
+        assertEquals(Pair(true, false), PanePolicy.resolveRestoreTargets("home", true, false))
+        assertEquals(Pair(false, true), PanePolicy.resolveRestoreTargets("lock", false, true))
+        assertEquals(Pair(true, true), PanePolicy.resolveRestoreTargets("both", true, true))
+    }
+
+    // --- Phase B Stage 1: Single-Bundle Vault, Concurrent 401 Single-Flight, Lost-Response & Generation Race Tests ---
+
+    @Test
+    fun storesTokensInSingleAtomicAesGcmBundleAndUpgradesFromV1SplitKeys() {
+        val kv = InMemorySyncKeyValueStore()
+        val cipher = newSoftwareAes256Cipher(0x55)
+        val bundleVault = PaneTokenVault(
+            kv = kv,
+            cipher = cipher,
+            maxTransientRetries = 2,
+            retryDelayMs = 0L,
+            singleBundleEnvelope = true,
+        )
+
+        assertTrue(bundleVault.saveTokens("jwt.bundle.v1", "rt.bundle.secret.v1", generation = 7L, userId = "user-42"))
+        // Only ONE encrypted bundle key is written in a single atomic commit; split & plaintext keys are absent
+        assertNotNull(kv.data[PaneTokenVault.KEY_ENC_BUNDLE])
+        assertNull(kv.data[PaneTokenVault.KEY_ENC_ACCESS])
+        assertNull(kv.data[PaneTokenVault.KEY_ENC_REFRESH])
+        assertNull(kv.data[PaneTokenVault.KEY_LEGACY_ACCESS])
+        assertFalse(kv.data[PaneTokenVault.KEY_ENC_BUNDLE]!!.contains("jwt.bundle.v1"))
+        assertFalse(kv.data[PaneTokenVault.KEY_ENC_BUNDLE]!!.contains("rt.bundle.secret.v1"))
+
+        val loaded = bundleVault.loadTokens()
+        assertFalse(loaded.corrupted)
+        assertFalse(loaded.temporarilyUnavailable)
+        assertEquals("jwt.bundle.v1", loaded.tokens?.accessToken)
+        assertEquals("rt.bundle.secret.v1", loaded.tokens?.refreshToken)
+        assertEquals(7L, loaded.tokens?.generation)
+        assertEquals("user-42", loaded.tokens?.userId)
+
+        // Tampered bundle is detected via GCM tag as permanent corruption and wiped cleanly
+        val rawBundle = kv.data[PaneTokenVault.KEY_ENC_BUNDLE]!!
+        kv.data[PaneTokenVault.KEY_ENC_BUNDLE] = rawBundle.dropLast(1) + if (rawBundle.last() == 'A') 'B' else 'A'
+        val tampered = bundleVault.loadTokens()
+        assertNull(tampered.tokens)
+        assertTrue(tampered.corrupted)
+        assertNull(kv.data[PaneTokenVault.KEY_ENC_BUNDLE])
+
+        // Seamless upgrade from v1 split keys into v2 single bundle on first load
+        val legacySplitVault = PaneTokenVault(kv, cipher, singleBundleEnvelope = false)
+        assertTrue(legacySplitVault.saveTokens("jwt.split.old", "rt.split.old"))
+        assertNotNull(kv.data[PaneTokenVault.KEY_ENC_ACCESS])
+        assertNull(kv.data[PaneTokenVault.KEY_ENC_BUNDLE])
+
+        val upgraded = bundleVault.loadTokens()
+        assertEquals("jwt.split.old", upgraded.tokens?.accessToken)
+        assertEquals("rt.split.old", upgraded.tokens?.refreshToken)
+        assertNotNull(kv.data[PaneTokenVault.KEY_ENC_BUNDLE])
+        assertNull(kv.data[PaneTokenVault.KEY_ENC_ACCESS])
+        assertNull(kv.data[PaneTokenVault.KEY_ENC_REFRESH])
+    }
+
+    @Test
+    fun serializesConcurrent401RefreshesWithSingleFlightAndIncludesDeviceId() {
+        val lock = Any()
+        var currentAccess = "jwt.expired.1"
+        var currentRefresh = "rt.active.1"
+        val generation = java.util.concurrent.atomic.AtomicLong(1L)
+        val httpCallCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val observedBodies = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+        val threadFailure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+        val threads = (1..8).map {
+            Thread {
+                try {
+                    val out = PaneSyncWorker.executeSingleFlightRefresh(
+                        lock = lock,
+                        loadTokens = { VaultLoadResult(VaultTokenPair(currentAccess, currentRefresh, generation.get())) },
+                        getAuthGeneration = { generation.get() },
+                        getDeviceId = { "dev-and-oneplus9-test01" },
+                        updateIfGenerationMatches = { gen, nextA, nextR ->
+                            if (gen != generation.get()) false else {
+                                currentAccess = nextA
+                                currentRefresh = nextR
+                                true
+                            }
+                        },
+                        clearIfGenerationMatches = { false },
+                        serverUrl = "http://192.168.3.2:4100",
+                        failedAccessToken = "jwt.expired.1",
+                        postRefresh = { _, body ->
+                            httpCallCount.incrementAndGet()
+                            observedBodies.add(body)
+                            Thread.sleep(25)
+                            200 to """{"tokens":{"accessToken":"jwt.rotated.2","refreshToken":"rt.rotated.2","expiresInSeconds":900}}"""
+                        },
+                    )
+                    assertTrue(out.refreshed)
+                    assertFalse(out.authRejected)
+                    assertEquals("jwt.rotated.2", out.accessToken)
+                } catch (t: Throwable) {
+                    threadFailure.compareAndSet(null, t)
+                }
+            }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join(5000) }
+        threadFailure.get()?.let { throw it }
+
+        // Only ONE network call despite 8 simultaneous 401s (workers + bridge)!
+        assertEquals(1, httpCallCount.get())
+        assertEquals("jwt.rotated.2", currentAccess)
+        assertEquals("rt.rotated.2", currentRefresh)
+        val sentJson = org.json.JSONObject(observedBodies[0])
+        assertEquals("rt.active.1", sentJson.getString("refreshToken"))
+        assertEquals("dev-and-oneplus9-test01", sentJson.getString("deviceId"))
+    }
+
+    @Test
+    fun handlesLogoutDuringInFlightRefreshTransientKeystoreAndHttpErrorsWithoutFalseLogout() {
+        val lock = Any()
+        var storedAccess: String? = "jwt.userA.1"
+        var storedRefresh: String? = "rt.userA.1"
+        val generation = java.util.concurrent.atomic.AtomicLong(5L)
+
+        // 1. Logout / account switch during in-flight refresh -> stale 200 response MUST be discarded!
+        val stale200 = PaneSyncWorker.executeSingleFlightRefresh(
+            lock = lock,
+            loadTokens = {
+                val a = storedAccess
+                val r = storedRefresh
+                VaultLoadResult(if (a != null) VaultTokenPair(a, r, generation.get()) else null)
+            },
+            getAuthGeneration = { generation.get() },
+            getDeviceId = { "dev-and-oneplus9-test02" },
+            updateIfGenerationMatches = { gen, nextA, nextR ->
+                if (gen != generation.get()) false else {
+                    storedAccess = nextA
+                    storedRefresh = nextR
+                    true
+                }
+            },
+            clearIfGenerationMatches = { gen ->
+                if (gen != generation.get()) false else {
+                    storedAccess = null
+                    storedRefresh = null
+                    true
+                }
+            },
+            serverUrl = "http://192.168.3.2:4100",
+            failedAccessToken = "jwt.userA.1",
+            postRefresh = { _, _ ->
+                // Simulate user switching to Account B while Account A's refresh is in flight
+                generation.incrementAndGet()
+                storedAccess = "jwt.userB.1"
+                storedRefresh = "rt.userB.1"
+                200 to """{"tokens":{"accessToken":"jwt.userA.2","refreshToken":"rt.userA.2"}}"""
+            },
+        )
+        assertFalse(stale200.refreshed)
+        assertFalse(stale200.authRejected)
+        assertEquals("jwt.userB.1", storedAccess)
+        assertEquals("rt.userB.1", storedRefresh)
+
+        // 2. Transient Keystore unavailability -> NEVER authRejected, NEVER clears vault
+        val ksBusy = PaneSyncWorker.executeSingleFlightRefresh(
+            lock = lock,
+            loadTokens = { VaultLoadResult(tokens = null, temporarilyUnavailable = true, error = "Keystore busy") },
+            getAuthGeneration = { generation.get() },
+            getDeviceId = { "dev-and-oneplus9-test02" },
+            updateIfGenerationMatches = { _, _, _ -> false },
+            clearIfGenerationMatches = { error("Must never clear on transient Keystore error") },
+            serverUrl = "http://192.168.3.2:4100",
+            postRefresh = { _, _ -> error("Must not call HTTP when Keystore is unavailable") },
+        )
+        assertFalse(ksBusy.refreshed)
+        assertFalse(ksBusy.authRejected)
+        assertTrue(ksBusy.temporarilyUnavailable)
+
+        // 3. HTTP 400 / 408 / 429 / 503 and IOException MUST NEVER clear tokens or set authRejected=true
+        for (transientCode in listOf(400, 408, 429, 500, 503)) {
+            val out = PaneSyncWorker.executeSingleFlightRefresh(
+                lock = lock,
+                loadTokens = { VaultLoadResult(VaultTokenPair(storedAccess!!, storedRefresh, generation.get())) },
+                getAuthGeneration = { generation.get() },
+                getDeviceId = { "dev-and-oneplus9-test02" },
+                updateIfGenerationMatches = { _, _, _ -> true },
+                clearIfGenerationMatches = { error("Must not clear on HTTP $transientCode") },
+                serverUrl = "http://192.168.3.2:4100",
+                postRefresh = { _, _ -> transientCode to """{"error":"transient"}""" },
+            )
+            assertFalse("HTTP $transientCode must not mark authRejected", out.authRejected)
+            assertEquals("jwt.userB.1", storedAccess)
+        }
+
+        // 4. Confirmed HTTP 401 DOES mark authRejected and clears current generation cleanly
+        val rejected401 = PaneSyncWorker.executeSingleFlightRefresh(
+            lock = lock,
+            loadTokens = { VaultLoadResult(VaultTokenPair(storedAccess!!, storedRefresh, generation.get())) },
+            getAuthGeneration = { generation.get() },
+            getDeviceId = { "dev-and-oneplus9-test02" },
+            updateIfGenerationMatches = { _, _, _ -> true },
+            clearIfGenerationMatches = { gen ->
+                if (gen != generation.get()) false else {
+                    storedAccess = null
+                    storedRefresh = null
+                    true
+                }
+            },
+            serverUrl = "http://192.168.3.2:4100",
+            postRefresh = { _, _ -> 401 to """{"error":"revoked"}""" },
+        )
+        assertTrue(rejected401.authRejected)
+        assertNull(storedAccess)
+        assertNull(storedRefresh)
+    }
+
+    @Test
+    fun verifiesSingleProcessAndroidManifestHasNoSecondaryAndroidProcess() {
+        val manifestFile = java.io.File("src/main/AndroidManifest.xml")
+        assertTrue("AndroidManifest.xml must exist", manifestFile.exists())
+        val content = manifestFile.readText(Charsets.UTF_8)
+        assertFalse(
+            "AndroidManifest.xml must stay single-process so in-process authRefreshLock serializes all components",
+            content.contains("android:process"),
+        )
+    }
+
+    // --- Phase B Stage 2: Server-Sequence Ordering, Superseded Shadowing, Asset SHA-256 & Debug Receiver Isolation ---
+
+    @Test
+    fun sortsPendingSyncEntriesByServerMonotonicSequenceAndSupersedesShadowedTempEvenWithStickies() {
+        val older = PendingSyncEntry(
+            grantId = "g-1",
+            paneId = "pane-older",
+            paneTitle = "Older",
+            granteeUserId = "u-a",
+            granteeDisplayName = "A",
+            currentSeq = 10,
+            lastAppliedSeq = 9,
+            allowWallpaper = true,
+            wallpaperTarget = "both",
+            allowHomeStickies = true,
+            debounceMs = 0,
+            pendingUpdatedAt = "2026-12-23T10:00:00.000Z",
+            tempWallpaperId = "tw-1",
+            tempWallpaperVersion = 1L,
+        )
+        val newer = older.copy(
+            paneId = "pane-newer",
+            paneTitle = "Newer",
+            currentSeq = 2,
+            lastAppliedSeq = 1,
+            pendingUpdatedAt = "2026-12-23T09:59:00.000Z", // Earlier wall-clock string still loses to higher server version!
+            tempWallpaperId = "tw-2",
+            tempWallpaperVersion = 2L,
+        )
+        val sorted = PanePolicy.sortPendingSyncEntriesByServerSequence(listOf(older, newer))
+        assertEquals(listOf("pane-newer", "pane-older"), sorted.map { it.paneId })
+
+        // Even when allowHomeStickies = true, an older temp wallpaper shadowed by a newer wallpaper
+        // applied earlier in the run MUST be marked superseded (never synced!)
+        assertTrue(
+            PanePolicy.shouldSupersedeShadowedWallpaper(
+                wallpaperAppliedThisRun = true,
+                hasTempWallpaperId = true,
+                allowWallpaper = true,
+            ),
+        )
+        assertFalse(
+            PanePolicy.shouldSupersedeShadowedWallpaper(
+                wallpaperAppliedThisRun = false,
+                hasTempWallpaperId = true,
+                allowWallpaper = true,
+            ),
+        )
+
+        // HTTP permanent vs transient classification
+        assertTrue(PanePolicy.isPermanentDeliveryHttpError(403))
+        assertTrue(PanePolicy.isPermanentDeliveryHttpError(404))
+        assertTrue(PanePolicy.isPermanentDeliveryHttpError(410))
+        assertFalse(PanePolicy.isPermanentDeliveryHttpError(408))
+        assertFalse(PanePolicy.isPermanentDeliveryHttpError(429))
+        assertTrue(PanePolicy.isTransientHttpError(408))
+        assertTrue(PanePolicy.isTransientHttpError(429))
+        assertTrue(PanePolicy.isTransientHttpError(503))
+
+        // Lock screen apply is skipped when Home failed on a "both" apply (never strands Lock temp wallpaper)
+        assertFalse(PanePolicy.shouldAttemptLockApply(wantsHome = true, wantsLock = true, homeResultId = 0, homeError = "OEM error"))
+        assertFalse(PanePolicy.shouldAttemptLockApply(wantsHome = true, wantsLock = true, homeResultId = 0, homeError = null))
+        assertTrue(PanePolicy.shouldAttemptLockApply(wantsHome = true, wantsLock = true, homeResultId = 42, homeError = null))
+        assertTrue(PanePolicy.shouldAttemptLockApply(wantsHome = false, wantsLock = true, homeResultId = 0, homeError = null))
+    }
+
+    @Test
+    fun parsesSurfaceAssetHashesVerifiesSha256AndStrictDecodeInSampleSize() {
+        val digestHex = "a".repeat(64)
+        val json = """
+        {
+          "surface": {
+            "specVersion": 1,
+            "paneId": "pane-hash-1",
+            "seq": 3,
+            "aspectRatio": "9:16",
+            "target": "android_wallpaper",
+            "background": { "assetId": "bg-1", "fillColor": "#000000" },
+            "objects": [],
+            "referencedAssetIds": ["bg-1"],
+            "assetHashes": { "bg-1": "$digestHex" }
+          }
+        }
+        """.trimIndent()
+        val parsed = SurfaceDocumentParser.parseSurfaceDocument(json)
+        assertEquals(digestHex, parsed.assetHashes["bg-1"])
+
+        // Exact length + SHA-256 passes; mismatch or truncated stream fails closed
+        assertTrue(PanePolicy.verifyStreamDigestAndLength(1024L, 1024L, digestHex, digestHex))
+        assertFalse(PanePolicy.verifyStreamDigestAndLength(512L, 1024L, digestHex, digestHex))
+        assertFalse(PanePolicy.verifyStreamDigestAndLength(1024L, 1024L, "b".repeat(64), digestHex))
+        assertEquals(digestHex, PanePolicy.extractSha256FromEtag("W/\"$digestHex\""))
+        assertNull(PanePolicy.extractSha256FromEtag("\"short-etag\""))
+
+        // Strict power-of-two downsampling bounds 4000px images cleanly on 2400px displays
+        assertEquals(1, PanePolicy.computeStrictDecodeInSampleSize(1080, 2400, 2400))
+        assertEquals(2, PanePolicy.computeStrictDecodeInSampleSize(4000, 3000, 2400))
+        assertEquals(4, PanePolicy.computeStrictDecodeInSampleSize(8000, 6000, 2400))
+    }
+
+    @Test
+    fun keepsSimulatedFcmReceiverStrictlyIsolatedToDebugManifestOnly() {
+        val mainManifest = java.io.File("src/main/AndroidManifest.xml").readText(Charsets.UTF_8)
+        assertFalse(
+            "Production main manifest MUST NEVER register PaneDebugFcmReceiver",
+            mainManifest.contains("PaneDebugFcmReceiver"),
+        )
+        assertFalse(
+            "Production main manifest MUST NEVER expose DEBUG_SIMULATE_FCM",
+            mainManifest.contains("DEBUG_SIMULATE_FCM"),
+        )
+
+        val debugManifest = java.io.File("src/debug/AndroidManifest.xml")
+        assertTrue("src/debug/AndroidManifest.xml must exist", debugManifest.exists())
+        val debugContent = debugManifest.readText(Charsets.UTF_8)
+        assertTrue(debugContent.contains("PaneDebugFcmReceiver"))
+        assertTrue(debugContent.contains("com.pane.app.test.DEBUG_SIMULATE_FCM"))
+    }
+
+    // --- Phase B Stage 3: Android 13+ Guard, Per-Screen Wallpaper ID Protection & Overdue Revert Hardening ---
+
+    @Test
+    fun restrictsOsWallpaperReadToApi24Through32AndProtectsUserChangedScreensViaWallpaperIds() {
+        // Android 13+ (API 33+) MUST NEVER call WallpaperManager.getWallpaperFile()
+        assertFalse(PanePolicy.canReadOsWallpaperSafely(23))
+        assertTrue(PanePolicy.canReadOsWallpaperSafely(24))
+        assertTrue(PanePolicy.canReadOsWallpaperSafely(32))
+        assertFalse(PanePolicy.canReadOsWallpaperSafely(33))
+        assertFalse(PanePolicy.canReadOsWallpaperSafely(34))
+        assertFalse(PanePolicy.canReadOsWallpaperSafely(35))
+        assertFalse(PanePolicy.canReadOsWallpaperSafely(37))
+
+        // 1. Both screens still match Pane's applied wallpaper IDs -> restore BOTH
+        val bothMatch = PanePolicy.evaluatePerScreenRevertWithWallpaperIds(
+            restoreHome = true,
+            restoreLock = true,
+            expectedHomeWallpaperId = 501,
+            currentHomeWallpaperId = 501,
+            expectedLockWallpaperId = 502,
+            currentLockWallpaperId = 502,
+        )
+        assertTrue(bothMatch.shouldRestoreHome)
+        assertTrue(bothMatch.shouldRestoreLock)
+        assertFalse(bothMatch.homeUserChanged)
+        assertFalse(bothMatch.lockUserChanged)
+        assertFalse(bothMatch.skipAllBecauseUserChanged)
+
+        // 2. User manually changed Home Screen wallpaper during 24h window -> skip Home, restore Lock only!
+        val homeChanged = PanePolicy.evaluatePerScreenRevertWithWallpaperIds(
+            restoreHome = true,
+            restoreLock = true,
+            expectedHomeWallpaperId = 501,
+            currentHomeWallpaperId = 999,
+            expectedLockWallpaperId = 502,
+            currentLockWallpaperId = 502,
+        )
+        assertFalse(homeChanged.shouldRestoreHome)
+        assertTrue(homeChanged.shouldRestoreLock)
+        assertTrue(homeChanged.homeUserChanged)
+        assertFalse(homeChanged.lockUserChanged)
+        assertFalse(homeChanged.skipAllBecauseUserChanged)
+
+        // 3. User manually changed Lock Screen wallpaper -> restore Home only, skip Lock!
+        val lockChanged = PanePolicy.evaluatePerScreenRevertWithWallpaperIds(
+            restoreHome = true,
+            restoreLock = true,
+            expectedHomeWallpaperId = 501,
+            currentHomeWallpaperId = 501,
+            expectedLockWallpaperId = 502,
+            currentLockWallpaperId = 888,
+        )
+        assertTrue(lockChanged.shouldRestoreHome)
+        assertFalse(lockChanged.shouldRestoreLock)
+        assertFalse(lockChanged.homeUserChanged)
+        assertTrue(lockChanged.lockUserChanged)
+        assertFalse(lockChanged.skipAllBecauseUserChanged)
+
+        // 4. User manually changed BOTH screens -> NEVER overwrite either screen!
+        val bothChanged = PanePolicy.evaluatePerScreenRevertWithWallpaperIds(
+            restoreHome = true,
+            restoreLock = true,
+            expectedHomeWallpaperId = 501,
+            currentHomeWallpaperId = 999,
+            expectedLockWallpaperId = 502,
+            currentLockWallpaperId = 888,
+        )
+        assertFalse(bothChanged.shouldRestoreHome)
+        assertFalse(bothChanged.shouldRestoreLock)
+        assertTrue(bothChanged.homeUserChanged)
+        assertTrue(bothChanged.lockUserChanged)
+        assertTrue(bothChanged.skipAllBecauseUserChanged)
+
+        // 5. Missing/unreported IDs (null) -> falls back to restoring cleanly without false skip
+        val nullIds = PanePolicy.evaluatePerScreenRevertWithWallpaperIds(
+            restoreHome = true,
+            restoreLock = true,
+            expectedHomeWallpaperId = null,
+            currentHomeWallpaperId = 999,
+            expectedLockWallpaperId = 502,
+            currentLockWallpaperId = null,
+        )
+        assertTrue(nullIds.shouldRestoreHome)
+        assertTrue(nullIds.shouldRestoreLock)
+        assertFalse(nullIds.skipAllBecauseUserChanged)
+    }
+
+    @Test
+    fun triggersOverdueRevertImmediatelyFormatsUtcIsoAndRegistersPlaySafeTimeReceivers() {
+        val baseMs = IsoTimeParser.parseUtcEpochMs("2026-12-23T12:00:00.250Z")!!
+        assertEquals("2026-12-23T12:00:00.250Z", PanePolicy.formatUtcEpochMs(baseMs))
+
+        val active = ActiveTempWallpaperState(
+            id = "tw-overdue-1",
+            version = 3L,
+            paneId = "pane-1",
+            paneTitle = "Shared",
+            senderDisplayName = "Person A",
+            revertAtEpochMs = baseMs + 120_000L,
+            originalAssetId = "orig-1",
+            originalWallpaperVersion = 1L,
+            appliedHomeWallpaperId = 101,
+            appliedLockWallpaperId = 102,
+            deliveryId = "del-1",
+            appliedAtEpochMs = baseMs,
+            durationMs = 120_000L,
+        )
+
+        assertFalse(PanePolicy.shouldRunOverdueRevertImmediately(active, baseMs + 60_000L))
+        assertTrue(PanePolicy.shouldRunOverdueRevertImmediately(active, baseMs + 120_000L))
+        assertTrue(PanePolicy.shouldRunOverdueRevertImmediately(active, baseMs + 999_000L))
+        assertFalse(PanePolicy.shouldRunOverdueRevertImmediately(active.copy(keptPermanent = true), baseMs + 999_000L))
+        assertFalse(PanePolicy.shouldRunOverdueRevertImmediately(null, baseMs + 999_000L))
+
+        // Main manifest registers TIME_SET + TIMEZONE_CHANGED and strictly forbids MANAGE_EXTERNAL_STORAGE / SCHEDULE_EXACT_ALARM
+        val mainManifest = java.io.File("src/main/AndroidManifest.xml").readText(Charsets.UTF_8)
+        assertTrue(mainManifest.contains("android.intent.action.TIME_SET"))
+        assertTrue(mainManifest.contains("android.intent.action.TIMEZONE_CHANGED"))
+        assertFalse(mainManifest.contains("MANAGE_EXTERNAL_STORAGE"))
+        assertFalse(mainManifest.contains("SCHEDULE_EXACT_ALARM"))
+    }
+
+    @Test
+    fun classifiesDirectBootAndTransientKeystore2ErrorsWithoutWipingTokensAndWrapsLongCaptions() {
+        // 1. Direct Boot (device locked) -> NEVER treat any UnrecoverableKeyException as permanent corruption!
+        val genericUnrecoverable = java.security.UnrecoverableKeyException("Keystore operation failed")
+        assertFalse(isKeystoreFailurePermanent(genericUnrecoverable, isDeviceUnlocked = false))
+
+        // 2. Unlocked device with transient Keystore2 cause ("keystore locked" / "uninitialized") -> transient, NEVER wipe!
+        val lockedUnrecoverable = java.security.UnrecoverableKeyException("Failed to obtain information about private key").apply {
+            initCause(RuntimeException("Keystore not initialized / locked temporarily"))
+        }
+        assertFalse(isKeystoreFailurePermanent(lockedUnrecoverable, isDeviceUnlocked = true))
+        val uninitUnrecoverable = java.security.UnrecoverableKeyException("Keystore not initialized")
+        assertFalse(isKeystoreFailurePermanent(uninitUnrecoverable, isDeviceUnlocked = true))
+
+        // 3. Genuine permanent UnrecoverableKeyException on unlocked device -> permanent corruption (triggers clean re-auth + alias self-heal on next login)
+        assertTrue(isKeystoreFailurePermanent(genericUnrecoverable, isDeviceUnlocked = true))
+
+        // 4. Network IOException during single-flight refresh MUST NOT clear tokens or set authRejected
+        var access: String? = "jwt.still.valid"
+        val ioOut = PaneSyncWorker.executeSingleFlightRefresh(
+            lock = Any(),
+            loadTokens = { VaultLoadResult(VaultTokenPair(access!!, "rt.still.valid", 3L)) },
+            getAuthGeneration = { 3L },
+            getDeviceId = { "dev-and-io-test01" },
+            updateIfGenerationMatches = { _, _, _ -> true },
+            clearIfGenerationMatches = { error("IOException must never clear tokens") },
+            serverUrl = "http://192.168.3.2:4100",
+            postRefresh = { _, _ -> throw java.io.IOException("Airplane mode") },
+        )
+        assertFalse(ioOut.refreshed)
+        assertFalse(ioOut.authRejected)
+        assertEquals("jwt.still.valid", access)
+
+        // 5. Android PaneCanvasRenderer word-wraps long single-line captions cleanly (C-2 fix)
+        val wrapped = PaneCanvasRenderer.wrapTextLines(
+            content = "Happy birthday Person B hope you love this new background",
+            maxWidthPx = 120f,
+            measure = { it.length * 10f },
+        )
+        assertTrue("Long caption must wrap into multiple lines", wrapped.size >= 4)
+        assertTrue("Every wrapped line must fit maxWidthPx", wrapped.all { it.length * 10f <= 120f })
+
+        // Long unbroken word splits at character boundary instead of overflowing off-screen
+        val brokenWord = PaneCanvasRenderer.wrapTextLines(
+            content = "SUPERLONGUNBROKENWORD123456",
+            maxWidthPx = 100f,
+            measure = { it.length * 10f },
+        )
+        assertEquals(3, brokenWord.size)
+        assertTrue(brokenWord.all { it.length <= 10 })
+
+        // 6. Cross-pane non-temp ordering uses server pendingUpdatedAt rather than stale per-pane currentSeq (M-1 fix)
+        val oldHighSeq = PendingSyncEntry(
+            grantId = "g-a",
+            paneId = "pane-a",
+            paneTitle = "A",
+            granteeUserId = "u-a",
+            granteeDisplayName = "A",
+            currentSeq = 50,
+            lastAppliedSeq = 49,
+            allowWallpaper = true,
+            wallpaperTarget = "both",
+            allowHomeStickies = false,
+            debounceMs = 0,
+            pendingUpdatedAt = "2026-12-23T09:00:00.000Z",
+        )
+        val newLowSeq = oldHighSeq.copy(
+            grantId = "g-b",
+            paneId = "pane-b",
+            currentSeq = 2,
+            lastAppliedSeq = 1,
+            pendingUpdatedAt = "2026-12-23T10:00:00.000Z",
+        )
+        val ordered = PanePolicy.sortPendingSyncEntriesByServerSequence(listOf(oldHighSeq, newLowSeq))
+        assertEquals(listOf("pane-b", "pane-a"), ordered.map { it.paneId })
+    }
+
+    @Test
+    fun phaseCProblem6HardensAndroidReceiversSeparatingInternalRevertAlarmFromBootReceiver() {
+        // 1. PaneBootReceiver MUST accept ONLY OS-protected system broadcasts, NEVER ACTION_REVERT_ALARM_CHECK
+        assertTrue(PaneBootReceiver.shouldHandleAction(android.content.Intent.ACTION_BOOT_COMPLETED))
+        assertTrue(PaneBootReceiver.shouldHandleAction(android.content.Intent.ACTION_MY_PACKAGE_REPLACED))
+        assertTrue(PaneBootReceiver.shouldHandleAction(android.content.Intent.ACTION_TIME_CHANGED))
+        assertTrue(PaneBootReceiver.shouldHandleAction(android.content.Intent.ACTION_TIMEZONE_CHANGED))
+        assertFalse(
+            "PaneBootReceiver MUST reject custom internal ACTION_REVERT_ALARM_CHECK",
+            PaneBootReceiver.shouldHandleAction(PaneWallpaperRevertWorker.ACTION_REVERT_ALARM_CHECK),
+        )
+        assertFalse(PaneBootReceiver.shouldHandleAction("com.evil.EXTERNAL_SPOOF"))
+        assertFalse(PaneBootReceiver.shouldHandleAction(null))
+
+        // 2. Main manifest declares dedicated PaneRevertAlarmReceiver with android:exported="false"
+        //    and NEVER declares PaneDebugFcmReceiver
+        val mainManifest = java.io.File("src/main/AndroidManifest.xml").readText(Charsets.UTF_8)
+        assertTrue(mainManifest.contains("android:name=\".PaneRevertAlarmReceiver\""))
+        val revertReceiverBlock = mainManifest.substringAfter(".PaneRevertAlarmReceiver").substringBefore("/>")
+        assertTrue(
+            "PaneRevertAlarmReceiver must be android:exported=\"false\"",
+            revertReceiverBlock.contains("android:exported=\"false\""),
+        )
+        assertFalse(
+            "Main manifest must NOT expose ACTION_REVERT_ALARM_CHECK in any exported intent-filter",
+            mainManifest.contains("REVERT_ALARM_CHECK"),
+        )
+        assertFalse(
+            "Main/release manifest must NEVER include PaneDebugFcmReceiver",
+            mainManifest.contains("PaneDebugFcmReceiver"),
+        )
+
+        // 3. Debug manifest restricts PaneDebugFcmReceiver with android.permission.DUMP (adb shell only)
+        val debugManifest = java.io.File("src/debug/AndroidManifest.xml").readText(Charsets.UTF_8)
+        assertTrue(debugManifest.contains(".PaneDebugFcmReceiver"))
+        assertTrue(debugManifest.contains("android.permission.DUMP"))
+
+        // 4. ProGuard/R8 rules preserve both new Phase C classes under R8 Full Mode
+        val proguard = java.io.File("proguard-rules.pro").readText(Charsets.UTF_8)
+        assertTrue(proguard.contains("com.pane.app.PaneRevertAlarmReceiver"))
+        assertTrue(proguard.contains("com.pane.app.PaneLogoutRevocationWorker"))
+    }
+
+    @Test
+    fun phaseCProblem4EncryptsOfflineLogoutQueueAndFlushesWithoutRevivingSessionOrTouchingAccountB() {
+        val kv = InMemorySyncKeyValueStore()
+        val cipher = newSoftwareAes256Cipher()
+        val vault = PaneTokenVault(kv = kv, cipher = cipher, singleBundleEnvelope = true)
+        val queue = PanePendingLogoutQueue(kv = kv, cipher = cipher)
+
+        // 1. Account A is logged in, then logs out while offline (enqueue pending revocation & wipe vault)
+        assertTrue(vault.saveTokens("jwt.acctA.expired", "rt_secret_acctA_998877", generation = 1L, userId = "u-a"))
+        val entryA = PendingLogoutEntry(
+            id = "and-logout-1",
+            serverUrl = "http://192.168.3.2:4100",
+            refreshToken = "rt_secret_acctA_998877",
+            deviceId = "dev-and-acct-a-01",
+            allDevices = false,
+            createdAtMs = 1_700_000_000_000L,
+        )
+        assertTrue(queue.enqueue(entryA))
+        vault.clearTokens()
+
+        // Active vault MUST be empty (pending logout queue MUST NEVER revive logged-out session!)
+        assertNull(vault.loadTokens().tokens)
+        assertTrue(queue.hasPending())
+
+        // Raw KV value MUST NOT contain plaintext refreshToken!
+        val rawEnc = kv.getString(PanePendingLogoutQueue.KEY_ENC_PENDING_LOGOUTS)!!
+        assertFalse("Pending logout queue must never persist plaintext refreshToken", rawEnc.contains("rt_secret_acctA_998877"))
+
+        // 2. First flush attempt fails offline (IOException) -> entry stays queued for WorkManager retry
+        val offlineRes = PaneLogoutRevocationWorker.flushPendingLogouts(
+            listEntries = { queue.listEntries() },
+            removeEntries = { queue.removeByIds(it) },
+            immediateEntryId = entryA.id,
+            immediateBearer = "jwt.acctA.expired",
+            postLogout = { _, _, _ -> throw java.io.IOException("Offline airplane mode") },
+        )
+        assertTrue(offlineRes.completedIds.isEmpty())
+        assertTrue(offlineRes.hasRemainingPending)
+        assertEquals(1, queue.listEntries().size)
+
+        // 3. Account B logs in on the same phone before reconnect
+        assertTrue(vault.saveTokens("jwt.acctB.live", "rt_secret_acctB_112233", generation = 2L, userId = "u-b"))
+
+        // 4. Network returns -> WorkManager flushes Account A's revocation with refreshToken + deviceId
+        val sentPayloads = mutableListOf<Triple<String, String?, String>>()
+        val onlineRes = PaneLogoutRevocationWorker.flushPendingLogouts(
+            listEntries = { queue.listEntries() },
+            removeEntries = { queue.removeByIds(it) },
+            postLogout = { srv, bearer, body ->
+                sentPayloads.add(Triple(srv, bearer, body))
+                200
+            },
+        )
+        assertEquals(listOf(entryA.id), onlineRes.completedIds)
+        assertFalse(onlineRes.hasRemainingPending)
+        assertFalse(queue.hasPending())
+        assertEquals(1, sentPayloads.size)
+        assertEquals("http://192.168.3.2:4100", sentPayloads[0].first)
+        assertNull(sentPayloads[0].second)
+        val bodyJson = org.json.JSONObject(sentPayloads[0].third)
+        assertEquals("rt_secret_acctA_998877", bodyJson.getString("refreshToken"))
+        assertEquals("dev-and-acct-a-01", bodyJson.getString("deviceId"))
+
+        // Account B's Keystore vault MUST remain 100% untouched!
+        val acctBLoaded = vault.loadTokens().tokens
+        assertNotNull(acctBLoaded)
+        assertEquals("jwt.acctB.live", acctBLoaded!!.accessToken)
+        assertEquals("rt_secret_acctB_112233", acctBLoaded.refreshToken)
+    }
+
+    @Test
+    fun selfAuditPinsServerOriginPreventsEmptyKeystoreWipeAndPreservesLogoutQueueOnKeystoreOutage() {
+        // 1. CRITICAL-1: WebView-supplied foreign serverUrl MUST NEVER hijack Keystore refreshToken!
+        assertEquals(
+            "http://192.168.3.2:4100",
+            PanePolicy.resolvePinnedSessionServerUrl(
+                storedServerUrl = "http://192.168.3.2:4100",
+                candidateOverride = "http://192.168.3.2:4100/",
+                allowDebugLanCleartext = true,
+            ),
+        )
+        assertNull(
+            "Mismatched attacker HTTPS URL must be rejected when session serverUrl is stored",
+            PanePolicy.resolvePinnedSessionServerUrl(
+                storedServerUrl = "http://192.168.3.2:4100",
+                candidateOverride = "https://attacker.example.com",
+                allowDebugLanCleartext = true,
+            ),
+        )
+        assertNull(
+            "Public HTTP must still be rejected even when stored serverUrl is blank",
+            PanePolicy.resolvePinnedSessionServerUrl(
+                storedServerUrl = null,
+                candidateOverride = "http://attacker.example.com",
+                allowDebugLanCleartext = true,
+            ),
+        )
+        assertEquals(
+            "https://pane.example.com",
+            PanePolicy.resolvePinnedSessionServerUrl(
+                storedServerUrl = null,
+                candidateOverride = "https://pane.example.com/",
+                allowDebugLanCleartext = false,
+            ),
+        )
+
+        // 2. LOW-11: Empty string passed to AesGcmTokenCipher.encrypt MUST throw IllegalArgumentException
+        // (NOT TokenPermanentCorruptionException, which would delete the Keystore master alias).
+        val secretKey = javax.crypto.spec.SecretKeySpec(ByteArray(32) { (it + 7).toByte() }, "AES")
+        val realCipher = AesGcmTokenCipher(keyProvider = { secretKey }, useProviderGeneratedIv = false)
+        var emptyErr: Throwable? = null
+        try {
+            realCipher.encrypt("")
+        } catch (t: Throwable) {
+            emptyErr = t
+        }
+        assertTrue(
+            "Empty plaintext must throw IllegalArgumentException, got: $emptyErr",
+            emptyErr is IllegalArgumentException && emptyErr !is TokenCryptoException,
+        )
+
+        // 3. HIGH-6: Transient Keystore failure during listEntriesStrict / removeByIds / flushPendingLogouts
+        // MUST preserve encrypted ciphertext on disk and keep hasRemainingPending = true (WorkManager retry)!
+        var simulateKeystoreOutage = false
+        val flakyCipher = object : PaneTokenCipher {
+            override fun encrypt(plaintext: String): String {
+                if (simulateKeystoreOutage) throw TokenTemporarilyUnavailableException("Keystore busy")
+                return realCipher.encrypt(plaintext)
+            }
+            override fun decrypt(encodedEnvelope: String): String {
+                if (simulateKeystoreOutage) throw TokenTemporarilyUnavailableException("Keystore busy")
+                return realCipher.decrypt(encodedEnvelope)
+            }
+        }
+        val kv = InMemorySyncKeyValueStore()
+        val queue = PanePendingLogoutQueue(kv, flakyCipher)
+        val entry = PendingLogoutEntry(
+            id = "and-logout-outage-1",
+            serverUrl = "http://192.168.3.2:4100",
+            refreshToken = "rt_must_survive_outage_1234",
+            deviceId = "dev-and-outage-01",
+            allDevices = false,
+            createdAtMs = 1_750_000_000_000L,
+        )
+        assertTrue(queue.enqueue(entry))
+        val ciphertextBefore = kv.getString(PanePendingLogoutQueue.KEY_ENC_PENDING_LOGOUTS)
+        assertNotNull(ciphertextBefore)
+
+        // Keystore becomes temporarily unavailable
+        simulateKeystoreOutage = true
+        assertFalse(queue.removeByIds(listOf(entry.id)))
+        assertEquals(
+            "Encrypted pending logout ciphertext MUST survive transient Keystore outage untouched",
+            ciphertextBefore,
+            kv.getString(PanePendingLogoutQueue.KEY_ENC_PENDING_LOGOUTS),
+        )
+        val outageFlush = PaneLogoutRevocationWorker.flushPendingLogouts(
+            listEntries = { queue.listEntriesStrict() },
+            removeEntries = { queue.removeByIds(it) },
+        )
+        assertTrue(outageFlush.hasRemainingPending)
+        assertTrue(outageFlush.completedIds.isEmpty())
+
+        // Keystore recovers -> entry is intact and flushes cleanly!
+        simulateKeystoreOutage = false
+        assertEquals(1, queue.listEntriesStrict().size)
+        val recoveredFlush = PaneLogoutRevocationWorker.flushPendingLogouts(
+            listEntries = { queue.listEntriesStrict() },
+            removeEntries = { queue.removeByIds(it) },
+            postLogout = { _, _, _ -> 200 },
+        )
+        assertEquals(listOf(entry.id), recoveredFlush.completedIds)
+        assertFalse(recoveredFlush.hasRemainingPending)
+        assertFalse(queue.hasPending())
+
+        // 4. MEDIUM-10: Strict decode sample size downsamples 4600x3450 for 2400px phone display
+        assertEquals(2, PanePolicy.computeStrictDecodeInSampleSize(4600, 3450, 2400))
+    }
 }

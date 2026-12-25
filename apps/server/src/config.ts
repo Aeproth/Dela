@@ -1,6 +1,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_REPO_PROD_DATA_DIR = path.resolve(MODULE_DIR, '..', 'data');
 
 import type { ApnsAuthConfig } from './push/apns-provider.js';
 import type { FcmAuthConfig } from './push/fcm-auth.js';
@@ -11,6 +15,8 @@ import {
 
 export interface ServerConfig {
   isProduction: boolean;
+  isTestMode: boolean;
+  allowedFcmProjectIds: string[];
   host: string;
   port: number;
   dataDir: string;
@@ -220,6 +226,80 @@ function loadOrCreateJwtSecret(dataDir: string): string {
   return generated;
 }
 
+export const PROD_FIREBASE_PROJECT_ID = 'pane-3e545';
+
+/**
+ * Fail-closed isolation guardrails for isolated test servers (`PANE_TEST_MODE=true` or port 4100):
+ * - Refuses to start if `dbPath` or `dataDir` overlaps production `apps/server/data`.
+ * - Refuses to start if FCM credentials point to production Firebase (`pane-3e545`).
+ * - Refuses to start if FCM is configured in test mode without an explicit `PANE_ALLOWED_FCM_PROJECT_IDS` allowlist match.
+ */
+export function assertTestEnvironmentSafety(
+  config: Pick<
+    ServerConfig,
+    'isTestMode' | 'port' | 'dataDir' | 'dbPath' | 'allowedFcmProjectIds'
+  > & { uploadsDir?: string },
+  resolvedFcmProjectId: string | null,
+  repoProdDataDir?: string,
+  options?: { apnsConfiguredInTest?: boolean },
+): void {
+  if (!config.isTestMode) return;
+
+  if (config.port === 4000) {
+    throw new Error(
+      'SAFETY GUARD: Refused to start test server on production port 4000.',
+    );
+  }
+
+  const candidateProdDirs = [
+    path.resolve(repoProdDataDir ?? DEFAULT_REPO_PROD_DATA_DIR).toLowerCase(),
+    path.resolve(process.cwd(), 'apps', 'server', 'data').toLowerCase(),
+  ];
+  if (
+    path.basename(process.cwd()).toLowerCase() === 'server' &&
+    path.basename(path.dirname(process.cwd())).toLowerCase() === 'apps'
+  ) {
+    candidateProdDirs.push(path.resolve(process.cwd(), 'data').toLowerCase());
+  }
+
+  const checkPaths = [
+    path.resolve(config.dataDir).toLowerCase(),
+    path.resolve(config.dbPath).toLowerCase(),
+    ...(config.uploadsDir ? [path.resolve(config.uploadsDir).toLowerCase()] : []),
+  ];
+  for (const prodDir of new Set(candidateProdDirs)) {
+    for (const p of checkPaths) {
+      if (p === prodDir || p.startsWith(`${prodDir}${path.sep}`)) {
+        throw new Error(
+          `SAFETY GUARD: Refused to start test server against production data path (${p}).`,
+        );
+      }
+    }
+  }
+
+  if (options?.apnsConfiguredInTest) {
+    throw new Error(
+      'SAFETY GUARD: Refused to start test server with production APNs credentials configured.',
+    );
+  }
+
+  if (resolvedFcmProjectId) {
+    if (resolvedFcmProjectId.toLowerCase() === PROD_FIREBASE_PROJECT_ID) {
+      throw new Error(
+        `SAFETY GUARD: Refused to start test server with production Firebase project (${PROD_FIREBASE_PROJECT_ID}).`,
+      );
+    }
+    if (
+      config.allowedFcmProjectIds.length === 0 ||
+      !config.allowedFcmProjectIds.includes(resolvedFcmProjectId)
+    ) {
+      throw new Error(
+        `SAFETY GUARD: Test-mode FCM project '${resolvedFcmProjectId}' is not in PANE_ALLOWED_FCM_PROJECT_IDS allowlist.`,
+      );
+    }
+  }
+}
+
 export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
   const dataDir =
     overrides.dataDir ??
@@ -239,6 +319,19 @@ export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig 
   const isProduction =
     overrides.isProduction ??
     (process.env.NODE_ENV?.trim().toLowerCase() === 'production');
+
+  const resolvedPort = overrides.port ?? Number(process.env.PANE_PORT ?? 4000);
+  const envTestModeRaw = process.env.PANE_TEST_MODE?.trim().toLowerCase();
+  const isTestMode =
+    overrides.isTestMode ??
+    (envTestModeRaw === 'true' || envTestModeRaw === '1' || resolvedPort === 4100);
+  const allowedFcmProjectIds =
+    overrides.allowedFcmProjectIds ??
+    (process.env.PANE_ALLOWED_FCM_PROJECT_IDS
+      ? process.env.PANE_ALLOWED_FCM_PROJECT_IDS.split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : []);
 
   const defaultOrigins: string[] = isProduction
     ? [...TAURI_ORIGINS]
@@ -300,10 +393,25 @@ export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig 
     ? parseExplicitCorsOrigins(overrides.corsOrigins)
     : [...new Set([...defaultOrigins, ...envOrigins])];
 
+  // Fail-closed BEFORE touching filesystem (e.g. creating .jwt-secret inside dataDir)
+  assertTestEnvironmentSafety(
+    {
+      isTestMode,
+      port: resolvedPort,
+      dataDir,
+      dbPath,
+      uploadsDir,
+      allowedFcmProjectIds,
+    },
+    null,
+  );
+
   return {
     isProduction,
+    isTestMode,
+    allowedFcmProjectIds,
     host: overrides.host ?? process.env.PANE_HOST ?? '0.0.0.0',
-    port: overrides.port ?? Number(process.env.PANE_PORT ?? 4000),
+    port: resolvedPort,
     dataDir,
     dbPath,
     uploadsDir,

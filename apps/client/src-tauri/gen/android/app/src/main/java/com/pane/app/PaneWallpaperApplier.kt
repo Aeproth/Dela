@@ -40,6 +40,8 @@ object PaneWallpaperApplier {
         val homeApplied: Boolean = true,
         val lockApplied: Boolean = true,
         val lockError: String? = null,
+        val homeWallpaperId: Int? = null,
+        val lockWallpaperId: Int? = null,
     )
 
     internal fun evaluateApplyResult(
@@ -54,6 +56,8 @@ object PaneWallpaperApplier {
     ): WallpaperApplyOutcome {
         val homeOk = wantsHome && homeError == null && homeResultId != 0
         val lockOk = wantsLock && lockError == null && lockResultId != 0
+        val validHomeId = if (homeOk && homeResultId > 0) homeResultId else null
+        val validLockId = if (lockOk && lockResultId > 0) lockResultId else null
 
         if (wantsHome && !wantsLock) {
             if (!homeOk) {
@@ -67,6 +71,8 @@ object PaneWallpaperApplier {
                 height = height,
                 homeApplied = true,
                 lockApplied = false,
+                homeWallpaperId = validHomeId,
+                lockWallpaperId = null,
             )
         }
 
@@ -82,6 +88,8 @@ object PaneWallpaperApplier {
                 height = height,
                 homeApplied = false,
                 lockApplied = true,
+                homeWallpaperId = null,
+                lockWallpaperId = validLockId,
             )
         }
 
@@ -106,6 +114,8 @@ object PaneWallpaperApplier {
                 homeApplied = true,
                 lockApplied = false,
                 lockError = detail,
+                homeWallpaperId = validHomeId,
+                lockWallpaperId = null,
             )
         }
         return WallpaperApplyOutcome(
@@ -115,7 +125,21 @@ object PaneWallpaperApplier {
             height = height,
             homeApplied = true,
             lockApplied = true,
+            homeWallpaperId = validHomeId,
+            lockWallpaperId = validLockId,
         )
+    }
+
+    /**
+     * Reads Android's per-screen WallpaperManager IDs (`FLAG_SYSTEM` and `FLAG_LOCK`) on API 24+.
+     * Used after apply and before 24-hour revert so manual user wallpaper changes are detected and respected.
+     */
+    fun readCurrentWallpaperIds(context: Context): Pair<Int?, Int?> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return null to null
+        val wm = WallpaperManager.getInstance(context.applicationContext)
+        val homeId = runCatching { wm.getWallpaperId(WallpaperManager.FLAG_SYSTEM) }.getOrNull()?.takeIf { it > 0 }
+        val lockId = runCatching { wm.getWallpaperId(WallpaperManager.FLAG_LOCK) }.getOrNull()?.takeIf { it > 0 }
+        return homeId to lockId
     }
 
     fun targetFlags(target: String): Int = when (target.lowercase()) {
@@ -230,7 +254,7 @@ object PaneWallpaperApplier {
                         homeError = err.message ?: err.javaClass.simpleName
                     }
                 }
-                if (wantsLock) {
+                if (PanePolicy.shouldAttemptLockApply(wantsHome, wantsLock, homeResultId, homeError)) {
                     try {
                         lockResultId = wm.setBitmap(staticBmp, cropHint, true, WallpaperManager.FLAG_LOCK)
                     } catch (err: Exception) {
@@ -238,7 +262,7 @@ object PaneWallpaperApplier {
                     }
                 }
 
-                evaluateApplyResult(
+                val evaluated = evaluateApplyResult(
                     wantsHome = wantsHome,
                     wantsLock = wantsLock,
                     homeResultId = homeResultId,
@@ -247,6 +271,22 @@ object PaneWallpaperApplier {
                     lockError = lockError,
                     width = staticBmp.width,
                     height = staticBmp.height,
+                )
+                val observedHomeId = if (evaluated.homeApplied) {
+                    runCatching { wm.getWallpaperId(WallpaperManager.FLAG_SYSTEM) }.getOrNull()?.takeIf { it > 0 }
+                        ?: evaluated.homeWallpaperId
+                } else {
+                    null
+                }
+                val observedLockId = if (evaluated.lockApplied) {
+                    runCatching { wm.getWallpaperId(WallpaperManager.FLAG_LOCK) }.getOrNull()?.takeIf { it > 0 }
+                        ?: evaluated.lockWallpaperId
+                } else {
+                    null
+                }
+                evaluated.copy(
+                    homeWallpaperId = observedHomeId,
+                    lockWallpaperId = observedLockId,
                 )
             } else {
                 wm.setBitmap(staticBmp)
@@ -281,12 +321,19 @@ object PaneWallpaperApplier {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        val sample = PanePolicy.computeDecodeInSampleSize(bounds.outWidth, bounds.outHeight, maxDimPx)
-        val opts = BitmapFactory.Options().apply {
-            inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.ARGB_8888
+        var sample = PanePolicy.computeStrictDecodeInSampleSize(bounds.outWidth, bounds.outHeight, maxDimPx)
+        repeat(3) {
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            try {
+                return BitmapFactory.decodeFile(file.absolutePath, opts)
+            } catch (_: OutOfMemoryError) {
+                sample *= 2
+            }
         }
-        return BitmapFactory.decodeFile(file.absolutePath, opts)
+        return null
     }
 
     /**
@@ -391,13 +438,13 @@ object PaneWallpaperApplier {
             homeResultId = id
             homeError = err
         }
-        if (wantsLock) {
+        if (PanePolicy.shouldAttemptLockApply(wantsHome, wantsLock, homeResultId, homeError)) {
             val (id, err) = applyFileToFlagMemorySafe(wm, file, WallpaperManager.FLAG_LOCK, screenW, screenH)
             lockResultId = id
             lockError = err
         }
 
-        return evaluateApplyResult(
+        val evaluated = evaluateApplyResult(
             wantsHome = wantsHome,
             wantsLock = wantsLock,
             homeResultId = homeResultId,
@@ -406,6 +453,22 @@ object PaneWallpaperApplier {
             lockError = lockError,
             width = screenW,
             height = screenH,
+        )
+        val observedHomeId = if (evaluated.homeApplied) {
+            runCatching { wm.getWallpaperId(WallpaperManager.FLAG_SYSTEM) }.getOrNull()?.takeIf { it > 0 }
+                ?: evaluated.homeWallpaperId
+        } else {
+            null
+        }
+        val observedLockId = if (evaluated.lockApplied) {
+            runCatching { wm.getWallpaperId(WallpaperManager.FLAG_LOCK) }.getOrNull()?.takeIf { it > 0 }
+                ?: evaluated.lockWallpaperId
+        } else {
+            null
+        }
+        return evaluated.copy(
+            homeWallpaperId = observedHomeId,
+            lockWallpaperId = observedLockId,
         )
     }
 
@@ -417,41 +480,61 @@ object PaneWallpaperApplier {
         snapshotOutFile: File? = null,
     ): WallpaperApplyOutcome {
         // Memory-safe streaming fast path: pure photo Panes with no overlays, filters, or crops
-        // stream cached JPEG/PNG directly into WallpaperManager.setStream() with zero full bitmap decode.
+        // stream cached JPEG/PNG directly into WallpaperManager.setStream() when the photo aspect
+        // ratio matches the device screen within 15% (R-06: prevents center-crop clipping of landscape
+        // photos that Studio/PaneCanvasRenderer frame with contain-fit letterboxing).
+        val (w, h) = resolveScreenRenderDimensions(context)
         if (PanePolicy.isPureDirectPhotoSurface(doc)) {
             val bgAssetId = doc.background.assetId
             if (!bgAssetId.isNullOrBlank()) {
                 val cachedFile = store.assetFile(bgAssetId)
                 if (store.hasValidOriginalFile(cachedFile.absolutePath)) {
-                    val outcome = applyImageFile(context, cachedFile.absolutePath, target)
-                    if (outcome.applied && snapshotOutFile != null) {
-                        store.copyFileAtomically(cachedFile, snapshotOutFile)
+                    val imgBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(cachedFile.absolutePath, imgBounds)
+                    val imgAspect = if (imgBounds.outWidth > 0 && imgBounds.outHeight > 0) {
+                        imgBounds.outWidth.toFloat() / imgBounds.outHeight.toFloat()
+                    } else {
+                        0f
                     }
-                    return outcome
+                    val screenAspect = w.toFloat() / max(1, h).toFloat()
+                    val aspectClose = imgAspect > 0f &&
+                        kotlin.math.abs(imgAspect - screenAspect) / max(imgAspect, screenAspect) <= 0.15f
+                    if (aspectClose) {
+                        val outcome = applyImageFile(context, cachedFile.absolutePath, target)
+                        if (outcome.applied && snapshotOutFile != null) {
+                            store.copyFileAtomically(cachedFile, snapshotOutFile)
+                        }
+                        return outcome
+                    }
                 }
             }
         }
 
-        val (w, h) = resolveScreenRenderDimensions(context)
         val assets = store.loadAssetsMap(doc.referencedAssetIds, maxDimensionPx = max(w, h))
         val rendered = PaneCanvasRenderer.renderDocument(doc, w, h, assets)
         return try {
             val outcome = applyBitmap(context, rendered, target)
             if (outcome.applied && snapshotOutFile != null) {
-                runCatching {
-                    val parent = snapshotOutFile.parentFile
-                    parent?.mkdirs()
-                    val tmp = File(parent, "${snapshotOutFile.name}.${UUID.randomUUID()}.tmp")
+                val parent = snapshotOutFile.parentFile
+                parent?.mkdirs()
+                val tmp = File(parent, "${snapshotOutFile.name}.${UUID.randomUUID()}.tmp")
+                var renamed = false
+                try {
                     FileOutputStream(tmp).use { out ->
                         rendered.compress(Bitmap.CompressFormat.PNG, 95, out)
                         out.flush()
                         runCatching { out.fd.sync() }
                     }
-                    if (snapshotOutFile.exists() && !tmp.renameTo(snapshotOutFile)) {
-                        snapshotOutFile.delete()
+                    renamed = if (snapshotOutFile.exists()) {
+                        tmp.renameTo(snapshotOutFile) || (snapshotOutFile.delete() && tmp.renameTo(snapshotOutFile))
+                    } else {
                         tmp.renameTo(snapshotOutFile)
-                    } else if (!snapshotOutFile.exists()) {
-                        tmp.renameTo(snapshotOutFile)
+                    }
+                } catch (_: Exception) {
+                    // Best-effort snapshot write
+                } finally {
+                    if (!renamed && tmp.exists()) {
+                        runCatching { tmp.delete() }
                     }
                 }
             }
@@ -465,18 +548,21 @@ object PaneWallpaperApplier {
     }
 
     /**
-     * Rules 1 & 10: Best-effort capture of the device's current Home (`FLAG_SYSTEM`) and
-     * Lock (`FLAG_LOCK`) wallpapers separately BEFORE applying the first temporary wallpaper.
-     * On Android 14+ (API 34+, including OxygenOS 14), OS security restrictions always throw
+     * Rules 1 & 10 + Stage 3 (Android 13+ guard):
+     * Best-effort capture of the device's current Home (`FLAG_SYSTEM`) and Lock (`FLAG_LOCK`)
+     * wallpapers separately BEFORE applying the first temporary wallpaper, strictly gated to
+     * Android 7–12 (API 24..32).
+     * On Android 13 (API 33), `getWallpaperFile()` may silently return the OS default wallpaper;
+     * on Android 14+ (API 34+, including OxygenOS 14), OS security restrictions always throw
      * `SecurityException` for standard apps without `MANAGE_EXTERNAL_STORAGE` (which we never
-     * request); in that case this returns `null to null` honestly without crashing so Pane
-     * uses the recipient's locally stored/imported original wallpaper instead.
+     * request). Returning `null to null` on API 33+ guarantees we never save the OS default
+     * wallpaper as the user's original.
      */
     fun captureSystemWallpaperBestEffort(
         context: Context,
         store: PaneTrustStore,
     ): Pair<String?, String?> {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return null to null
+        if (!PanePolicy.canReadOsWallpaperSafely(Build.VERSION.SDK_INT)) return null to null
         val wm = WallpaperManager.getInstance(context.applicationContext)
         val ts = System.currentTimeMillis()
 

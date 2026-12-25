@@ -161,6 +161,7 @@ export function registerProfileRoutes(
           sanitized.extension,
         );
         const committedKey = storageKey;
+        const previousAvatarAssetId = deps.users.findById(userId)?.avatar_asset_id ?? null;
         const updatedUser = deps.db.transaction(() => {
           deps.storageQuota.assertPersistedCapacityInsideTransaction(
             userId,
@@ -182,6 +183,12 @@ export function registerProfileRoutes(
         if (!updatedUser) {
           await deps.storage.delete(committedKey);
           return reply.code(404).send({ error: 'User not found' });
+        }
+
+        // M-06: Reclaim storage quota & disk file of replaced avatar immediately
+        if (previousAvatarAssetId && previousAvatarAssetId !== updatedUser.avatar_asset_id) {
+          deps.assets.purgeUnreferencedAssets([previousAvatarAssetId]);
+          await deps.assets.drainPendingFileDeletions(deps.storage).catch(() => {});
         }
 
         broadcastProfileUpdate(deps, userId);

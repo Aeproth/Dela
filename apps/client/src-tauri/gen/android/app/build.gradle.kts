@@ -98,6 +98,25 @@ android {
                 jniLibs.keepDebugSymbols.add("*/x86_64/*.so")
             }
         }
+        create("minifiedTest") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".test"
+            versionNameSuffix = "-test-r8"
+            manifestPlaceholders["usesCleartextTraffic"] = "true"
+            // Must be non-debuggable so AGP runs full R8 shrinking, optimization, and obfuscation
+            // while remaining debug-signed under `com.pane.app.test` with private LAN cleartext allowed.
+            isDebuggable = false
+            isJniDebuggable = false
+            isMinifyEnabled = true
+            matchingFallbacks += listOf("debug", "release")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                *fileTree(".") {
+                    include("**/*.pro")
+                    exclude("build/**")
+                }.files.toTypedArray(),
+            )
+        }
         getByName("release") {
             manifestPlaceholders["usesCleartextTraffic"] = "false"
             isDebuggable = false
@@ -120,6 +139,13 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
+    }
+    sourceSets {
+        getByName("minifiedTest") {
+            java.srcDir("src/debug/java")
+            res.srcDir("src/debug/res")
+            manifest.srcFile("src/debug/AndroidManifest.xml")
+        }
     }
     buildFeatures {
         buildConfig = true
@@ -157,13 +183,43 @@ dependencies {
 
 apply(from = file("tauri.build.gradle.kts"))
 
-// Automatically activate Firebase google-services resource generation when google-services.json is placed in app/
-// Debug test builds (`com.pane.app.test`) deliberately disable google-services so production Firebase config is NEVER bundled in test APKs.
-if (file("google-services.json").exists()) {
+// Automatically activate Firebase google-services resource generation when google-services.json is placed in app/.
+// Fail-closed test Firebase guardrails:
+// - Production Firebase (`pane-3e545`) is NEVER permitted in `debug` or `testMinified` (`com.pane.app.test`) APKs.
+// - A dedicated test Firebase project may optionally be placed in `src/debug/google-services.json`
+//   (and/or `src/testMinified/google-services.json`) ONLY if its package is `com.pane.app.test` and its
+//   project_id is NOT `pane-3e545`.
+val prodFirebaseProjectId = "pane-3e545"
+fun validateDedicatedTestGoogleServices(gsFile: java.io.File): Boolean {
+    if (!gsFile.exists() || !gsFile.isFile) return false
+    val raw = gsFile.readText(Charsets.UTF_8)
+    if (raw.contains(prodFirebaseProjectId, ignoreCase = true)) {
+        throw GradleException(
+            "SAFETY GUARD: ${gsFile.path} references production Firebase project '$prodFirebaseProjectId'. " +
+                "Use a dedicated test Firebase project for com.pane.app.test."
+        )
+    }
+    if (!raw.contains("\"com.pane.app.test\"")) {
+        throw GradleException(
+            "SAFETY GUARD: ${gsFile.path} does not target test package 'com.pane.app.test'."
+        )
+    }
+    return true
+}
+val hasDedicatedDebugTestGs = validateDedicatedTestGoogleServices(file("src/debug/google-services.json"))
+val hasDedicatedMinifiedTestGs = validateDedicatedTestGoogleServices(file("src/minifiedTest/google-services.json"))
+
+if (file("google-services.json").exists() || hasDedicatedDebugTestGs || hasDedicatedMinifiedTestGs) {
     apply(plugin = "com.google.gms.google-services")
 }
 tasks.configureEach {
-    if (name.contains("DebugGoogleServices", ignoreCase = true)) {
-        enabled = false
+    val lower = name.lowercase()
+    if (lower.contains("googleservices")) {
+        if (lower.contains("debug") && !hasDedicatedDebugTestGs) {
+            enabled = false
+        }
+        if (lower.contains("minifiedtest") && !hasDedicatedMinifiedTestGs) {
+            enabled = false
+        }
     }
 }

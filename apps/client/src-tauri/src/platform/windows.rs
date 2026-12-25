@@ -155,6 +155,57 @@ pub fn get_monitor_wallpaper(monitor_id: &str) -> Result<Option<String>, String>
     }
 }
 
+/// Queries the active desktop wallpaper path(s) via Windows 10/11 `IDesktopWallpaper` COM API
+/// so manual wallpaper changes made in Settings, Photos, Solid Color, or per-monitor setups are
+/// detected accurately. When `monitor_id` is `Some`, NEVER falls back to stale global SPI!
+pub fn get_active_desktop_wallpapers(
+    monitor_id: Option<&str>,
+) -> Result<Vec<Option<String>>, String> {
+    if let Some(mid) = monitor_id {
+        return Ok(vec![get_monitor_wallpaper(mid)?]);
+    }
+
+    let _com = ComGuard::init();
+    let com_res: windows::core::Result<Vec<Option<String>>> = (|| unsafe {
+        let desktop: IDesktopWallpaper =
+            CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)?;
+        let count = desktop.GetMonitorDevicePathCount()?;
+        let mut out = Vec::new();
+        for idx in 0..count {
+            let pwstr: PWSTR = desktop.GetMonitorDevicePathAt(idx)?;
+            let id = pwstr.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(pwstr.0 as *const c_void));
+            if id.is_empty() {
+                continue;
+            }
+            let wide_id = to_wide_null(&id);
+            // Skip detached/disconnected displays (GetMonitorRECT fails for non-attached monitors
+            // per Win32 IDesktopWallpaper docs; including them would falsely trigger manual-change skip!)
+            if desktop.GetMonitorRECT(PCWSTR(wide_id.as_ptr())).is_err() {
+                continue;
+            }
+            if let Ok(wall_pwstr) = desktop.GetWallpaper(PCWSTR(wide_id.as_ptr())) {
+                let s = wall_pwstr.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(wall_pwstr.0 as *const c_void));
+                let trimmed = s.trim();
+                out.push(if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                });
+            }
+        }
+        Ok(out)
+    })();
+
+    if let Ok(list) = com_res {
+        if !list.is_empty() {
+            return Ok(list);
+        }
+    }
+    Ok(vec![get_current_wallpaper()?])
+}
+
 fn detect_backup_ext(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() >= 8 && bytes[..8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
         return Some("png");
@@ -205,8 +256,14 @@ pub fn backup_original_wallpaper_verified(
         .map(|d| d.as_millis())
         .unwrap_or(0);
 
+    let wall_dir_lower = crate::config::wallpapers_dir().to_string_lossy().to_lowercase();
+    let is_pane_rendered = |p: &PathBuf| -> bool {
+        let lower = p.to_string_lossy().to_lowercase();
+        !wall_dir_lower.is_empty() && lower.starts_with(&wall_dir_lower)
+    };
+
     for src in candidates {
-        if !src.exists() || !src.is_file() {
+        if !src.exists() || !src.is_file() || is_pane_rendered(&src) {
             continue;
         }
         let Ok(bytes) = fs::read(&src) else {
@@ -412,6 +469,10 @@ pub fn apply_wallpaper_file(
 }
 
 pub fn set_autostart(enabled: bool) -> Result<bool, String> {
+    set_autostart_for_value(RUN_VALUE_NAME, enabled)
+}
+
+fn set_autostart_for_value(value_name: &str, enabled: bool) -> Result<bool, String> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let run_key = hkcu
         .open_subkey_with_flags(RUN_KEY_PATH, KEY_READ | KEY_WRITE)
@@ -421,17 +482,21 @@ pub fn set_autostart(enabled: bool) -> Result<bool, String> {
         let exe = std::env::current_exe()
             .map_err(|e| format!("Failed resolving executable path: {e}"))?;
         let data_dir = app_data_dir();
+        let data_dir_clean = data_dir
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_string();
         let command = format!(
             "\"{}\" --sync-agent --data-dir \"{}\"",
             exe.to_string_lossy(),
-            data_dir.to_string_lossy()
+            data_dir_clean
         );
         run_key
-            .set_value(RUN_VALUE_NAME, &command)
+            .set_value(value_name, &command)
             .map_err(|e| format!("Failed writing startup registry value: {e}"))?;
         Ok(true)
     } else {
-        match run_key.delete_value(RUN_VALUE_NAME) {
+        match run_key.delete_value(value_name) {
             Ok(()) => Ok(false),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(format!("Failed removing startup registry value: {e}")),
@@ -440,11 +505,15 @@ pub fn set_autostart(enabled: bool) -> Result<bool, String> {
 }
 
 pub fn get_autostart_enabled() -> Result<bool, String> {
+    get_autostart_enabled_for_value(RUN_VALUE_NAME)
+}
+
+fn get_autostart_enabled_for_value(value_name: &str) -> Result<bool, String> {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let run_key = hkcu
         .open_subkey_with_flags(RUN_KEY_PATH, KEY_READ)
         .map_err(|e| format!("Failed reading Windows Run registry key: {e}"))?;
-    let val: Result<String, _> = run_key.get_value(RUN_VALUE_NAME);
+    let val: Result<String, _> = run_key.get_value(value_name);
     Ok(val.is_ok())
 }
 
@@ -457,7 +526,11 @@ fn ensure_app_user_model_id() -> PathBuf {
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let subkey = format!(r"Software\Classes\AppUserModelId\{APP_USER_MODEL_ID}");
     if let Ok((key, _)) = hkcu.create_subkey(&subkey) {
-        let _ = key.set_value("DisplayName", &"Pane");
+        #[cfg(debug_assertions)]
+        let display_name = "Pane Test";
+        #[cfg(not(debug_assertions))]
+        let display_name = "Pane";
+        let _ = key.set_value("DisplayName", &display_name);
         if let Ok(clean_icon) = clean_windows_path(&icon_path) {
             let _ = key.set_value("IconUri", &clean_icon);
         }
@@ -517,7 +590,7 @@ pub fn show_toast_notification(
         .Show(&toast)
         .map_err(|e| format!("ToastNotifier::Show failed: {e}"))?;
 
-    Ok("WinRT ToastNotificationManager (com.pane.app)".into())
+    Ok(format!("WinRT ToastNotificationManager ({APP_USER_MODEL_ID})"))
 }
 
 #[cfg(test)]
@@ -538,14 +611,12 @@ mod tests {
 
     #[test]
     fn toggles_windows_autostart_registry_cleanly() {
-        let initial = get_autostart_enabled().expect("read initial autostart");
-        assert!(set_autostart(true).expect("enable autostart"));
-        assert!(get_autostart_enabled().expect("verify enabled"));
-        assert!(!set_autostart(false).expect("disable autostart"));
-        assert!(!get_autostart_enabled().expect("verify disabled"));
-        // Restore original state if it happened to be true beforehand
-        if initial {
-            let _ = set_autostart(true);
-        }
+        // Use an isolated throwaway Run value so unit tests NEVER touch real "Pane" or "PaneTestSyncAgent"!
+        const TEST_RUN_VALUE: &str = "PaneUnitTestAutostart_Isolated";
+        let _ = set_autostart_for_value(TEST_RUN_VALUE, false);
+        assert!(set_autostart_for_value(TEST_RUN_VALUE, true).expect("enable autostart"));
+        assert!(get_autostart_enabled_for_value(TEST_RUN_VALUE).expect("verify enabled"));
+        assert!(!set_autostart_for_value(TEST_RUN_VALUE, false).expect("disable autostart"));
+        assert!(!get_autostart_enabled_for_value(TEST_RUN_VALUE).expect("verify disabled"));
     }
 }

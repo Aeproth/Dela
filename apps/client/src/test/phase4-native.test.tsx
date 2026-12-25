@@ -10,6 +10,8 @@ vi.mock('../lib/api.js', () => ({
     listStickyNotes: vi.fn(),
     markStickyNoteRead: vi.fn(),
   },
+  syncConfiguredServerUrlWithNative: vi.fn(async () => null),
+  initializeAuthTokenStore: vi.fn(async () => {}),
 }));
 
 vi.mock('../lib/platform.js', async () => {

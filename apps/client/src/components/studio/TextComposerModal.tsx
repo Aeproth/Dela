@@ -92,8 +92,20 @@ export function TextComposerModal({
    * Keeps focus inside `#text-overlay-input` when tapping font, alignment, backdrop,
    * or color controls so the soft keyboard stays stable and formatting state is never lost.
    */
-  function keepInputFocus(e: React.MouseEvent) {
+  function keepInputFocus(e: React.SyntheticEvent) {
     e.preventDefault();
+  }
+
+  function updateSizeFromSliderPointer(e: React.PointerEvent<HTMLInputElement>) {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const min = 0.03;
+    const max = 0.15;
+    const step = 0.002;
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const raw = min + ratio * (max - min);
+    const snapped = Number((Math.round(raw / step) * step).toFixed(4));
+    patch({ fontSize: Math.max(min, Math.min(max, snapped)) });
   }
 
   function handleSubmit(e: React.FormEvent) {
@@ -166,6 +178,7 @@ export function TextComposerModal({
               fontStyle: opt.italic ? 'italic' : 'normal',
             }}
             onMouseDown={keepInputFocus}
+            onPointerDown={keepInputFocus}
             onClick={() => patch({ fontFamily: opt.value })}
           >
             {opt.label}
@@ -182,6 +195,7 @@ export function TextComposerModal({
             aria-label={`Align ${alignVal}`}
             aria-pressed={draft.align === alignVal}
             onMouseDown={keepInputFocus}
+            onPointerDown={keepInputFocus}
             onClick={() => patch({ align: alignVal })}
           >
             {alignVal === 'left' ? (
@@ -203,6 +217,7 @@ export function TextComposerModal({
             className="studio-chip"
             aria-pressed={draft.backgroundColor === bg.val}
             onMouseDown={keepInputFocus}
+            onPointerDown={keepInputFocus}
             onClick={() => {
               let nextColor = draft.color;
               if (bg.val === '#ffffff' && draft.color === '#ffffff') {
@@ -230,12 +245,17 @@ export function TextComposerModal({
               aria-label={`Color ${swatch}`}
               aria-pressed={draft.color === swatch}
               onMouseDown={keepInputFocus}
+              onPointerDown={keepInputFocus}
               onClick={() => patch({ color: swatch })}
             />
           ))}
         </div>
 
-        <label className="studio-text-dock__size" htmlFor="text-size-slider">
+        <label
+          className="studio-text-dock__size"
+          htmlFor="text-size-slider"
+          onMouseDown={keepInputFocus}
+        >
           <span>Size</span>
           <input
             id="text-size-slider"
@@ -245,6 +265,23 @@ export function TextComposerModal({
             max={0.15}
             step={0.002}
             value={draft.fontSize}
+            onMouseDown={keepInputFocus}
+            onPointerDown={(e) => {
+              // Keep focus inside #text-overlay-input so Android soft keyboard never dismisses
+              // while sliding text size.
+              e.preventDefault();
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // Ignore synthetic events in unit tests
+              }
+              updateSizeFromSliderPointer(e);
+            }}
+            onPointerMove={(e) => {
+              if (e.buttons > 0 || e.pressure > 0) {
+                updateSizeFromSliderPointer(e);
+              }
+            }}
             onChange={(e) => patch({ fontSize: Number(e.target.value) })}
           />
         </label>

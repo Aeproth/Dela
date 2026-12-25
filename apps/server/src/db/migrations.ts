@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 interface Migration {
   id: string;
   sql: string;
+  run?: (db: DatabaseSync) => void;
 }
 
 const MIGRATIONS: Migration[] = [
@@ -445,6 +446,129 @@ const MIGRATIONS: Migration[] = [
         ON device_widget_push_tokens(push_token);
     `,
   },
+  {
+    id: '011_audit_hardening',
+    sql: `
+      -- H-06: Track per-user invite code redemptions so an unfriended user cannot
+      -- reuse a multi-use invite code to force-re-friend and regain wallpaper control.
+      CREATE TABLE IF NOT EXISTS invite_code_redemptions (
+        code TEXT NOT NULL REFERENCES invite_codes(code) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        redeemed_at TEXT NOT NULL,
+        PRIMARY KEY (code, user_id)
+      );
+
+      -- C-03: Preserve active 24h temporary_wallpapers for surviving recipients when
+      -- the sender deletes a Pane or deletes their account (ON DELETE SET NULL instead of CASCADE).
+      CREATE TABLE IF NOT EXISTS temporary_wallpapers_v2 (
+        id TEXT PRIMARY KEY,
+        pane_id TEXT REFERENCES panes(id) ON DELETE SET NULL,
+        pane_seq INTEGER NOT NULL,
+        sender_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        recipient_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+        grant_id TEXT REFERENCES device_trust_grants(id) ON DELETE SET NULL,
+        version INTEGER NOT NULL,
+        idempotency_key TEXT UNIQUE,
+        status TEXT NOT NULL CHECK(status IN (
+          'pending',
+          'applied',
+          'declined',
+          'kept_permanent',
+          'reverted',
+          'superseded',
+          'expired_pending_revert',
+          'revert_failed'
+        )),
+        original_asset_id TEXT REFERENCES assets(id) ON DELETE SET NULL,
+        original_wallpaper_version INTEGER NOT NULL DEFAULT 0,
+        duration_ms INTEGER NOT NULL DEFAULT 86400000,
+        created_at TEXT NOT NULL,
+        received_at TEXT,
+        applied_at TEXT,
+        revert_at TEXT,
+        resolved_at TEXT,
+        home_applied INTEGER NOT NULL DEFAULT 0,
+        lock_applied INTEGER NOT NULL DEFAULT 0,
+        apply_error TEXT,
+        revert_home_ok INTEGER NOT NULL DEFAULT 0,
+        revert_lock_ok INTEGER NOT NULL DEFAULT 0,
+        revert_error TEXT,
+        saved_to_gallery_at TEXT,
+        updated_at TEXT NOT NULL
+      );
+
+      INSERT INTO temporary_wallpapers_v2
+      SELECT id, pane_id, pane_seq, sender_user_id, recipient_user_id, device_id,
+             grant_id, version, idempotency_key, status, original_asset_id,
+             original_wallpaper_version, duration_ms, created_at, received_at,
+             applied_at, revert_at, resolved_at, home_applied, lock_applied,
+             apply_error, revert_home_ok, revert_lock_ok, revert_error,
+             saved_to_gallery_at, updated_at
+      FROM temporary_wallpapers;
+
+      DROP TABLE temporary_wallpapers;
+      ALTER TABLE temporary_wallpapers_v2 RENAME TO temporary_wallpapers;
+
+      CREATE INDEX IF NOT EXISTS idx_temp_wallpapers_recipient
+        ON temporary_wallpapers(recipient_user_id, status, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_temp_wallpapers_device_status
+        ON temporary_wallpapers(device_id, status, version DESC);
+      CREATE INDEX IF NOT EXISTS idx_temp_wallpapers_revert_due
+        ON temporary_wallpapers(status, revert_at);
+    `,
+  },
+  {
+    id: '012_background_delivery_hardening',
+    sql: '',
+    run(db: DatabaseSync) {
+      // Phase B Stage 1: Bind refresh tokens to device identity + strict single-branch lineage
+      // and HKDF+AES-256-GCM lost-response recovery envelope (never plaintext).
+      const cols = new Set(
+        (
+          db.prepare('PRAGMA table_info(refresh_tokens)').all() as Array<{ name: string }>
+        ).map((c) => c.name),
+      );
+      const addCol = (name: string, def: string) => {
+        if (!cols.has(name)) {
+          db.exec(`ALTER TABLE refresh_tokens ADD COLUMN ${name} ${def};`);
+        }
+      };
+      addCol('device_id', 'TEXT');
+      addCol('replaced_by_token_id', 'TEXT');
+      addCol('revocation_reason', 'TEXT');
+      addCol('recovery_ciphertext', 'TEXT');
+      addCol('recovery_expires_at', 'TEXT');
+      addCol('recovery_attempts', 'INTEGER NOT NULL DEFAULT 0');
+      addCol('used_at', 'TEXT');
+      addCol('issued_access_jti', 'TEXT');
+
+      // Ensure pre-existing sessions have at most one active refresh token before enforcing partial unique index
+      db.exec(`
+        UPDATE refresh_tokens
+        SET revoked_at = COALESCE(revoked_at, created_at),
+            revocation_reason = COALESCE(revocation_reason, 'superseded_migration')
+        WHERE revoked_at IS NULL
+          AND session_id IS NOT NULL
+          AND id NOT IN (
+            SELECT r2.id
+            FROM refresh_tokens r2
+            WHERE r2.session_id = refresh_tokens.session_id
+              AND r2.revoked_at IS NULL
+            ORDER BY r2.created_at DESC, r2.id DESC
+            LIMIT 1
+          );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_refresh_tokens_one_active_per_session
+          ON refresh_tokens(session_id)
+          WHERE revoked_at IS NULL AND session_id IS NOT NULL;
+
+        CREATE INDEX IF NOT EXISTS idx_refresh_tokens_access_jti
+          ON refresh_tokens(issued_access_jti)
+          WHERE issued_access_jti IS NOT NULL;
+      `);
+    },
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {
@@ -466,7 +590,11 @@ export function runMigrations(db: DatabaseSync): void {
 
     db.exec('BEGIN IMMEDIATE');
     try {
-      db.exec(migration.sql);
+      if (migration.run) {
+        migration.run(db);
+      } else {
+        db.exec(migration.sql);
+      }
       insertStmt.run(migration.id, new Date().toISOString());
       db.exec('COMMIT');
     } catch (err) {

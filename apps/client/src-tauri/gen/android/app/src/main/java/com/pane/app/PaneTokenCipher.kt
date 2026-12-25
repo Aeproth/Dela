@@ -3,6 +3,8 @@ package com.pane.app
 import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.IOException
 import java.security.KeyStore
 import java.security.KeyStoreException
@@ -115,19 +117,68 @@ internal object PaneBase64 {
     }
 }
 
-private fun isKeyPermanentlyInvalidatedError(err: Throwable): Boolean {
+/**
+ * Inspects a Throwable chain (including Android 12–14 Keystore2 `UnrecoverableKeyException`
+ * wrapping `android.security.KeyStoreException`) and returns `true` ONLY when the key is
+ * genuinely permanently invalidated/deleted — NEVER when the device is locked (Direct Boot)
+ * or Keystore2 returned a transient/daemon/system error.
+ */
+internal fun isKeystoreFailurePermanent(
+    err: Throwable,
+    isDeviceUnlocked: Boolean = true,
+): Boolean {
+    if (!isDeviceUnlocked) return false
     var cur: Throwable? = err
+    var sawUnrecoverable = false
     while (cur != null) {
         val name = cur.javaClass.name
-        if (name == "android.security.keystore.KeyPermanentlyInvalidatedException" ||
-            cur is UnrecoverableKeyException
-        ) {
+        val msg = cur.message.orEmpty().lowercase()
+        if (name == "android.security.keystore.UserNotAuthenticatedException") {
+            return false
+        }
+        if (name == "android.security.KeyStoreException") {
+            // API 33+ exposes `isTransientFailure()` and `isSystemError()` on KeyStoreException
+            val isTransient = runCatching {
+                cur!!.javaClass.getMethod("isTransientFailure").invoke(cur) as? Boolean
+            }.getOrNull() == true
+            val isSystemErr = runCatching {
+                cur!!.javaClass.getMethod("isSystemError").invoke(cur) as? Boolean
+            }.getOrNull() == true
+            if (isTransient || isSystemErr) return false
+            if (
+                msg.contains("locked") ||
+                msg.contains("uninitialized") ||
+                msg.contains("system error") ||
+                msg.contains("temporar") ||
+                msg.contains("busy")
+            ) {
+                return false
+            }
+        }
+        if (name == "android.security.keystore.KeyPermanentlyInvalidatedException") {
             return true
+        }
+        if (cur is UnrecoverableKeyException) {
+            sawUnrecoverable = true
+        }
+        if (
+            sawUnrecoverable &&
+            (msg.contains("locked") ||
+                msg.contains("uninitialized") ||
+                msg.contains("temporar") ||
+                msg.contains("keystore not initialized") ||
+                msg.contains("system error") ||
+                msg.contains("busy"))
+        ) {
+            return false
         }
         cur = cur.cause
     }
-    return false
+    return sawUnrecoverable
 }
+
+private fun isKeyPermanentlyInvalidatedError(err: Throwable): Boolean =
+    isKeystoreFailurePermanent(err, isDeviceUnlocked = true)
 
 /**
  * Authenticated AES-256-GCM cipher with versioned envelope (`v1:<base64(iv || ciphertext+tag)>`)
@@ -163,7 +214,7 @@ class AesGcmTokenCipher(
 
     override fun encrypt(plaintext: String): String {
         if (plaintext.isEmpty()) {
-            throw TokenPermanentCorruptionException("Cannot encrypt empty token")
+            throw IllegalArgumentException("Cannot encrypt empty token")
         }
         return try {
             val key = encryptKeyProvider()
@@ -245,6 +296,7 @@ class AesGcmTokenCipher(
  */
 class AndroidKeystoreTokenCipher(
     private val keyAlias: String = DEFAULT_KEY_ALIAS,
+    private val isDeviceUnlockedProvider: () -> Boolean = { true },
 ) : PaneTokenCipher {
     companion object {
         const val DEFAULT_KEY_ALIAS = "pane_auth_tokens_aes_gcm_v1"
@@ -257,16 +309,49 @@ class AndroidKeystoreTokenCipher(
         useProviderGeneratedIv = true,
     )
 
-    override fun encrypt(plaintext: String): String = delegate.encrypt(plaintext)
-    override fun decrypt(ciphertext: String): String = delegate.decrypt(ciphertext)
+    override fun encrypt(plaintext: String): String {
+        if (!isDeviceUnlockedProvider()) {
+            throw TokenTemporarilyUnavailableException("Device storage locked (Direct Boot)")
+        }
+        return try {
+            delegate.encrypt(plaintext)
+        } catch (err: TokenPermanentCorruptionException) {
+            // Self-heal permanently invalidated alias on fresh sign-in / re-encryption (prevents permanent login brick!)
+            deleteBrokenKeyAliasBestEffort()
+            delegate.encrypt(plaintext)
+        }
+    }
+
+    override fun decrypt(ciphertext: String): String {
+        if (!isDeviceUnlockedProvider()) {
+            throw TokenTemporarilyUnavailableException("Device storage locked (Direct Boot)")
+        }
+        return delegate.decrypt(ciphertext)
+    }
+
+    @Synchronized
+    private fun deleteBrokenKeyAliasBestEffort() {
+        runCatching {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (keyStore.containsAlias(keyAlias)) {
+                keyStore.deleteEntry(keyAlias)
+            }
+        }
+    }
 
     @Synchronized
     private fun getExistingSecretKey(): SecretKey? {
+        if (!isDeviceUnlockedProvider()) {
+            throw TokenTemporarilyUnavailableException("Device storage locked (Direct Boot)")
+        }
         return try {
             val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
             keyStore.getKey(keyAlias, null) as? SecretKey
         } catch (err: UnrecoverableKeyException) {
-            throw TokenPermanentCorruptionException("Android Keystore key is unrecoverable", err)
+            if (isKeystoreFailurePermanent(err, isDeviceUnlockedProvider())) {
+                throw TokenPermanentCorruptionException("Android Keystore key is permanently unrecoverable", err)
+            }
+            throw TokenTemporarilyUnavailableException("Android Keystore key temporarily unavailable", err)
         } catch (err: KeyStoreException) {
             throw TokenTemporarilyUnavailableException("Android Keystore temporarily unavailable", err)
         } catch (err: ProviderException) {
@@ -274,7 +359,7 @@ class AndroidKeystoreTokenCipher(
         } catch (err: IOException) {
             throw TokenTemporarilyUnavailableException("Android Keystore I/O temporarily unavailable", err)
         } catch (err: Exception) {
-            if (isKeyPermanentlyInvalidatedError(err)) {
+            if (isKeystoreFailurePermanent(err, isDeviceUnlockedProvider())) {
                 throw TokenPermanentCorruptionException("Android Keystore key permanently invalidated", err)
             }
             throw TokenTemporarilyUnavailableException("Android Keystore access failed temporarily", err)
@@ -283,7 +368,16 @@ class AndroidKeystoreTokenCipher(
 
     @Synchronized
     private fun getOrCreateSecretKey(): SecretKey {
-        val existing = getExistingSecretKey()
+        if (!isDeviceUnlockedProvider()) {
+            throw TokenTemporarilyUnavailableException("Device storage locked (Direct Boot)")
+        }
+        val existing = try {
+            getExistingSecretKey()
+        } catch (_: TokenPermanentCorruptionException) {
+            // C-1 FIX: Never brick future sign-ins if the old Keystore alias was invalidated by an OS OTA!
+            deleteBrokenKeyAliasBestEffort()
+            null
+        }
         if (existing != null) return existing
 
         return try {
@@ -330,6 +424,8 @@ class SharedPrefsSyncKeyValueStore(private val prefs: SharedPreferences) : SyncK
 data class VaultTokenPair(
     val accessToken: String,
     val refreshToken: String?,
+    val generation: Long = 0L,
+    val userId: String? = null,
 )
 
 data class VaultLoadResult(
@@ -356,14 +452,54 @@ class PaneTokenVault(
     private val cipher: PaneTokenCipher,
     private val maxTransientRetries: Int = DEFAULT_MAX_TRANSIENT_RETRIES,
     private val retryDelayMs: Long = DEFAULT_RETRY_DELAY_MS,
+    private val singleBundleEnvelope: Boolean = false,
 ) {
     companion object {
         const val KEY_LEGACY_ACCESS = "access_token"
         const val KEY_LEGACY_REFRESH = "refresh_token"
         const val KEY_ENC_ACCESS = "access_token_enc"
         const val KEY_ENC_REFRESH = "refresh_token_enc"
+        const val KEY_ENC_BUNDLE = "auth_bundle_enc"
         const val DEFAULT_MAX_TRANSIENT_RETRIES = 2
         const val DEFAULT_RETRY_DELAY_MS = 75L
+    }
+
+    private fun encodeBundlePayload(
+        accessToken: String,
+        refreshToken: String?,
+        generation: Long,
+        userId: String?,
+    ): String {
+        val obj = JSONObject()
+        obj.put("v", 2)
+        obj.put("a", accessToken)
+        if (!refreshToken.isNullOrBlank()) {
+            obj.put("r", refreshToken)
+        }
+        obj.put("g", generation)
+        if (!userId.isNullOrBlank()) {
+            obj.put("u", userId)
+        }
+        return obj.toString()
+    }
+
+    private fun decodeBundlePayload(raw: String): VaultTokenPair {
+        val obj = try {
+            JSONObject(raw)
+        } catch (err: Exception) {
+            throw TokenPermanentCorruptionException("Malformed decrypted auth bundle JSON", err)
+        }
+        val access = obj.optString("a", "").trim().takeIf { it.isNotEmpty() }
+            ?: throw TokenPermanentCorruptionException("Decrypted auth bundle missing access token")
+        val refresh = obj.optString("r", "").trim().takeIf { it.isNotEmpty() }
+        val generation = obj.optLong("g", 0L)
+        val userId = obj.optString("u", "").trim().takeIf { it.isNotEmpty() }
+        return VaultTokenPair(
+            accessToken = access,
+            refreshToken = refresh,
+            generation = generation,
+            userId = userId,
+        )
     }
 
     private fun <T> withTransientRetry(block: () -> T): T {
@@ -391,12 +527,64 @@ class PaneTokenVault(
 
     @Synchronized
     @Throws(TokenCryptoException::class)
-    fun saveTokens(accessToken: String?, refreshToken: String?): Boolean {
+    fun saveTokens(accessToken: String?, refreshToken: String?): Boolean =
+        saveTokens(accessToken, refreshToken, generation = 0L, userId = null)
+
+    @Synchronized
+    @Throws(TokenCryptoException::class)
+    fun saveTokens(
+        accessToken: String?,
+        refreshToken: String?,
+        generation: Long,
+        userId: String? = null,
+    ): Boolean {
         val cleanAccess = accessToken?.trim()?.takeIf { it.isNotEmpty() }
         val cleanRefresh = refreshToken?.trim()?.takeIf { it.isNotEmpty() }
 
         if (cleanAccess == null) {
             clearTokens()
+            return true
+        }
+
+        if (singleBundleEnvelope) {
+            val payload = encodeBundlePayload(cleanAccess, cleanRefresh, generation, userId)
+            val encBundle = withTransientRetry {
+                val eBundle = cipher.encrypt(payload)
+                val preCheck = decodeBundlePayload(cipher.decrypt(eBundle))
+                if (preCheck.accessToken != cleanAccess ||
+                    (cleanRefresh != null && preCheck.refreshToken != cleanRefresh) ||
+                    preCheck.generation != generation
+                ) {
+                    throw TokenTemporarilyUnavailableException("Pre-commit encrypted auth bundle verification mismatch")
+                }
+                eBundle
+            }
+
+            // Single atomic commit replacing both tokens together inside one AES-256-GCM ciphertext
+            val committed = kv.putStringsCommit(
+                mapOf(
+                    KEY_ENC_BUNDLE to encBundle,
+                    KEY_ENC_ACCESS to null,
+                    KEY_ENC_REFRESH to null,
+                ),
+            )
+            if (!committed) {
+                throw TokenTemporarilyUnavailableException("Failed committing encrypted auth bundle to SharedPreferences")
+            }
+
+            val verified = withTransientRetry {
+                val storedRaw = kv.getString(KEY_ENC_BUNDLE)
+                    ?: return@withTransientRetry false
+                val decoded = decodeBundlePayload(cipher.decrypt(storedRaw))
+                decoded.accessToken == cleanAccess &&
+                    (cleanRefresh == null || decoded.refreshToken == cleanRefresh) &&
+                    decoded.generation == generation
+            }
+            if (!verified) {
+                throw TokenTemporarilyUnavailableException("Encrypted auth bundle post-commit read-back verification failed")
+            }
+
+            clearLegacyPlaintextOnly()
             return true
         }
 
@@ -445,6 +633,43 @@ class PaneTokenVault(
 
     @Synchronized
     fun loadTokens(): VaultLoadResult {
+        val existingBundle = kv.getString(KEY_ENC_BUNDLE)?.takeIf { it.isNotBlank() }
+        if (existingBundle != null) {
+            return try {
+                val decoded = withTransientRetry {
+                    decodeBundlePayload(cipher.decrypt(existingBundle))
+                }
+                if (kv.getString(KEY_LEGACY_ACCESS) != null || kv.getString(KEY_LEGACY_REFRESH) != null) {
+                    clearLegacyPlaintextOnly()
+                }
+                VaultLoadResult(tokens = decoded)
+            } catch (err: TokenCryptoException) {
+                if (err.isPermanentCorruption) {
+                    clearTokens()
+                    VaultLoadResult(
+                        tokens = null,
+                        corrupted = true,
+                        temporarilyUnavailable = false,
+                        error = err.message ?: "Failed decrypting stored auth bundle",
+                    )
+                } else {
+                    VaultLoadResult(
+                        tokens = null,
+                        corrupted = false,
+                        temporarilyUnavailable = true,
+                        error = err.message ?: "Android Keystore is temporarily unavailable",
+                    )
+                }
+            } catch (err: Exception) {
+                VaultLoadResult(
+                    tokens = null,
+                    corrupted = false,
+                    temporarilyUnavailable = true,
+                    error = err.message ?: "Android Keystore is temporarily unavailable",
+                )
+            }
+        }
+
         val existingEncAccess = kv.getString(KEY_ENC_ACCESS)?.takeIf { it.isNotBlank() }
         val existingEncRefresh = kv.getString(KEY_ENC_REFRESH)?.takeIf { it.isNotBlank() }
 
@@ -458,6 +683,10 @@ class PaneTokenVault(
                             ?: throw TokenPermanentCorruptionException("Decrypted refresh token is empty")
                     }
                     decAccess to decRefresh
+                }
+                if (singleBundleEnvelope) {
+                    // Seamlessly upgrade v1 split ciphertexts to v2 atomic single-bundle envelope
+                    runCatching { saveTokens(plainAccess, plainRefresh, generation = 0L, userId = null) }
                 }
                 // Clean up any leftover legacy plaintext keys now that encrypted tokens decrypted cleanly
                 if (kv.getString(KEY_LEGACY_ACCESS) != null || kv.getString(KEY_LEGACY_REFRESH) != null) {
@@ -545,11 +774,151 @@ class PaneTokenVault(
     fun clearTokens() {
         kv.putStringsCommit(
             mapOf(
+                KEY_ENC_BUNDLE to null,
                 KEY_ENC_ACCESS to null,
                 KEY_ENC_REFRESH to null,
                 KEY_LEGACY_ACCESS to null,
                 KEY_LEGACY_REFRESH to null,
             ),
         )
+    }
+}
+
+data class PendingLogoutEntry(
+    val id: String,
+    val serverUrl: String,
+    val refreshToken: String,
+    val deviceId: String? = null,
+    val allDevices: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+/**
+ * Encrypted, app-private queue of offline logout revocations stored strictly SEPARATE from the
+ * active auth token bundle (`enc_auth_bundle_v1`), so a pending logout can NEVER be read back
+ * as an active session, can NEVER revive a signed-out user, and NEVER leaks plaintext refresh
+ * tokens to SharedPreferences or WebView.
+ */
+class PanePendingLogoutQueue(
+    private val kv: SyncKeyValueStore,
+    private val cipher: PaneTokenCipher,
+) {
+    companion object {
+        internal const val KEY_ENC_PENDING_LOGOUTS = "enc_pending_logout_queue_v1"
+        private const val MAX_PENDING_ENTRIES = 16
+        // Process-wide lock so separate PaneTrustStore instances (plugin, worker, activity)
+        // never race on enqueue vs removeByIds.
+        private val queueLock = Any()
+    }
+
+    fun hasPending(): Boolean = synchronized(queueLock) {
+        !kv.getString(KEY_ENC_PENDING_LOGOUTS).isNullOrBlank()
+    }
+
+    /**
+     * Reads queued offline logout entries strictly, propagating `TokenTemporarilyUnavailableException`
+     * so callers NEVER mistake a transient Keystore hiccup for an empty queue and wipe ciphertext.
+     */
+    @Throws(TokenTemporarilyUnavailableException::class)
+    fun listEntriesStrict(): List<PendingLogoutEntry> = synchronized(queueLock) {
+        val rawEnc = kv.getString(KEY_ENC_PENDING_LOGOUTS)?.takeIf { it.isNotBlank() } ?: return@synchronized emptyList()
+        return@synchronized try {
+            val plain = cipher.decrypt(rawEnc)
+            val arr = JSONArray(plain)
+            val out = ArrayList<PendingLogoutEntry>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id", "").trim()
+                val srv = obj.optString("serverUrl", "").trim()
+                val rt = obj.optString("refreshToken", "").trim()
+                if (id.isNotEmpty() && srv.isNotEmpty() && rt.isNotEmpty()) {
+                    out.add(
+                        PendingLogoutEntry(
+                            id = id,
+                            serverUrl = srv,
+                            refreshToken = rt,
+                            deviceId = obj.optString("deviceId", "").trim().ifEmpty { null },
+                            allDevices = obj.optBoolean("allDevices", false),
+                            createdAtMs = obj.optLong("createdAtMs", 0L),
+                        ),
+                    )
+                }
+            }
+            out
+        } catch (err: TokenTemporarilyUnavailableException) {
+            throw err
+        } catch (err: TokenCryptoException) {
+            if (err.isPermanentCorruption) {
+                kv.putStringsCommit(mapOf(KEY_ENC_PENDING_LOGOUTS to null))
+                emptyList()
+            } else {
+                throw TokenTemporarilyUnavailableException(
+                    err.message ?: "Pending logout queue temporarily unavailable",
+                    err,
+                )
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun listEntries(): List<PendingLogoutEntry> = try {
+        listEntriesStrict()
+    } catch (_: TokenTemporarilyUnavailableException) {
+        emptyList()
+    }
+
+    fun enqueue(entry: PendingLogoutEntry): Boolean = synchronized(queueLock) {
+        val existing = try {
+            listEntriesStrict()
+        } catch (_: TokenTemporarilyUnavailableException) {
+            // Preserve existing ciphertext instead of overwriting on transient Keystore error
+            return@synchronized false
+        }.filterNot { it.refreshToken == entry.refreshToken }.toMutableList()
+        existing.add(entry)
+        val trimmed = if (existing.size > MAX_PENDING_ENTRIES) {
+            existing.takeLast(MAX_PENDING_ENTRIES)
+        } else {
+            existing
+        }
+        persistLocked(trimmed)
+    }
+
+    fun removeByIds(ids: Collection<String>): Boolean = synchronized(queueLock) {
+        if (ids.isEmpty()) return@synchronized true
+        val current = try {
+            listEntriesStrict()
+        } catch (_: TokenTemporarilyUnavailableException) {
+            // NEVER wipe encrypted pending logout entries when Keystore is temporarily unavailable!
+            return@synchronized false
+        }
+        val idSet = ids.toSet()
+        val remaining = current.filterNot { idSet.contains(it.id) }
+        persistLocked(remaining)
+    }
+
+    private fun persistLocked(entries: List<PendingLogoutEntry>): Boolean {
+        if (entries.isEmpty()) {
+            return kv.putStringsCommit(mapOf(KEY_ENC_PENDING_LOGOUTS to null))
+        }
+        val arr = JSONArray()
+        for (e in entries) {
+            arr.put(
+                JSONObject().apply {
+                    put("id", e.id)
+                    put("serverUrl", e.serverUrl)
+                    put("refreshToken", e.refreshToken)
+                    if (!e.deviceId.isNullOrBlank()) put("deviceId", e.deviceId)
+                    put("allDevices", e.allDevices)
+                    put("createdAtMs", e.createdAtMs)
+                },
+            )
+        }
+        return try {
+            val enc = cipher.encrypt(arr.toString())
+            kv.putStringsCommit(mapOf(KEY_ENC_PENDING_LOGOUTS to enc))
+        } catch (_: Exception) {
+            false
+        }
     }
 }

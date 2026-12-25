@@ -990,6 +990,7 @@ export class TrustGrantRepository {
          WHERE g.owner_user_id = ?
            AND g.grantee_user_id = ?
            AND g.status = 'active'
+           AND g.allow_wallpaper = 1
            AND COALESCE(fwp.status, 'active') = 'active'
            AND d.revoked_at IS NULL
            AND b.blocker_id IS NULL

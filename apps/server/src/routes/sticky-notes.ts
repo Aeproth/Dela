@@ -10,6 +10,7 @@ import type { AssetRepository } from '../repositories/asset-repository.js';
 import type { FriendRepository } from '../repositories/friend-repository.js';
 import type { PaneRepository } from '../repositories/pane-repository.js';
 import type { StickyNoteRepository } from '../repositories/sticky-note-repository.js';
+import type { MediaStorage } from '../storage/media-storage.js';
 import { SlidingWindowRateLimiter } from '../security/rate-limit.js';
 
 interface StickyNoteRouteDeps {
@@ -17,6 +18,7 @@ interface StickyNoteRouteDeps {
   friends: FriendRepository;
   panes: PaneRepository;
   assets: AssetRepository;
+  storage?: MediaStorage;
   wsHub: RealtimeWsHub;
   surfaceDispatcher?: SurfacePushDispatcher;
   requireAuth: ReturnType<typeof import('../security/auth-middleware.js').createRequireAuth>;
@@ -35,7 +37,8 @@ export function registerStickyNoteRoutes(
       const userId = request.authUser!.id;
       const inbox = deps.stickyNotes.listInbox(userId);
       const sent = deps.stickyNotes.listSent(userId);
-      return reply.code(200).send({ inbox, sent });
+      const unreadCount = deps.stickyNotes.countUnreadInbox(userId);
+      return reply.code(200).send({ inbox, sent, unreadCount });
     },
   );
 
@@ -118,10 +121,10 @@ export function registerStickyNoteRoutes(
 
       if (data.previewAssetId) {
         const asset = deps.assets.findById(data.previewAssetId);
-        if (!asset || asset.owner_id !== senderId) {
+        if (!asset || asset.owner_id !== senderId || asset.kind !== 'sticky_preview') {
           return reply
             .code(403)
-            .send({ error: 'Preview asset not found or not owned by you' });
+            .send({ error: 'Preview asset not found, invalid kind, or not owned by you' });
         }
       }
 
@@ -153,11 +156,14 @@ export function registerStickyNoteRoutes(
         return reply.code(res.code).send({ error: res.error });
       }
 
-      if (
-        res.note.readAt &&
-        !deps.friends.isBlockedBetween(res.note.senderId, res.note.recipientId)
-      ) {
-        deps.wsHub.notifyStickyRead(res.note.senderId, res.note.id, res.note.readAt);
+      if (res.note.readAt) {
+        // H-09: Sync read state across ALL of recipient's own devices (desktop, overlay, mobile)
+        // AND notify sender when not blocked.
+        const targets = [res.note.recipientId];
+        if (!deps.friends.isBlockedBetween(res.note.senderId, res.note.recipientId)) {
+          targets.push(res.note.senderId);
+        }
+        deps.wsHub.notifyStickyRead(targets, res.note.id, res.note.readAt);
       }
 
       return reply.code(200).send({ note: res.note });
@@ -198,6 +204,11 @@ export function registerStickyNoteRoutes(
           .code(403)
           .send({ error: 'Only the sender can edit a sticky note' });
       }
+      if (existing.expiresAt && Date.parse(existing.expiresAt) <= deps.stickyNotes.nowMs()) {
+        return reply
+          .code(410)
+          .send({ error: 'Expired sticky notes cannot be edited' });
+      }
       if (!deps.friends.areFriends(senderId, existing.recipientId)) {
         return reply.code(403).send({
           error: 'You can only edit sticky notes sent to accepted friends',
@@ -227,10 +238,18 @@ export function registerStickyNoteRoutes(
       if (!res.ok) {
         return reply.code(res.code).send({ error: res.error });
       }
-      deps.wsHub.notifyStickyDeleted(
-        [res.note.senderId, res.note.recipientId],
-        res.note.id,
-      );
+      if (res.note.previewAssetId) {
+        deps.assets.purgeUnreferencedAssets([res.note.previewAssetId]);
+        if (deps.storage) {
+          await deps.assets.drainPendingFileDeletions(deps.storage).catch(() => {});
+        }
+      }
+      const actorId = request.authUser!.id;
+      const peerId = actorId === res.note.senderId ? res.note.recipientId : res.note.senderId;
+      const notifyIds = deps.friends.isBlockedBetween(res.note.senderId, res.note.recipientId)
+        ? [actorId]
+        : [actorId, peerId];
+      deps.wsHub.notifyStickyDeleted(notifyIds, res.note.id);
       return reply.code(200).send({ ok: true });
     },
   );

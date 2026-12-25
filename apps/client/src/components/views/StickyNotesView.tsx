@@ -18,7 +18,18 @@ import type {
   StrokeObject,
 } from '@pane/shared';
 import { api } from '../../lib/api.js';
+import { clearLatestOverlayNote, isTauriRuntime } from '../../lib/platform.js';
 import { realtimeClient } from '../../lib/realtime.js';
+
+function countActiveUnreadNotes(notes: StickyNoteRecord[]): number {
+  const nowMs = Date.now();
+  return notes.filter((n) => {
+    if (n.isRead) return false;
+    if (!n.expiresAt) return true;
+    const expMs = Date.parse(n.expiresAt);
+    return !Number.isFinite(expMs) || expMs > nowMs;
+  }).length;
+}
 
 interface StickyNotesViewProps {
   userId: string;
@@ -132,14 +143,17 @@ export function StickyNotesView({
       setInbox(notesData.inbox);
       setSent(notesData.sent);
       setFriends(friendsData.friends);
-      onUnreadChange?.(notesData.inbox.filter((n) => !n.isRead).length);
     } catch (err) {
       setFeedback({
         kind: 'error',
         text: err instanceof Error ? err.message : 'Failed to load sticky notes',
       });
     }
-  }, [onUnreadChange]);
+  }, []);
+
+  useEffect(() => {
+    onUnreadChange?.(countActiveUnreadNotes(inbox));
+  }, [inbox, onUnreadChange]);
 
   useEffect(() => {
     void loadAll();
@@ -147,9 +161,7 @@ export function StickyNotesView({
       if (msg.type === 'sticky_note_received') {
         setInbox((prev) => {
           if (prev.some((n) => n.id === msg.note.id)) return prev;
-          const next = [msg.note, ...prev];
-          onUnreadChange?.(next.filter((n) => !n.isRead).length);
-          return next;
+          return [msg.note, ...prev];
         });
       } else if (msg.type === 'sticky_note_updated') {
         setInbox((prev) =>
@@ -159,18 +171,21 @@ export function StickyNotesView({
           prev.map((n) => (n.id === msg.note.id ? msg.note : n)),
         );
       } else if (msg.type === 'sticky_note_deleted') {
-        setInbox((prev) => {
-          const next = prev.filter((n) => n.id !== msg.noteId);
-          onUnreadChange?.(next.filter((n) => !n.isRead).length);
-          return next;
-        });
+        setInbox((prev) => prev.filter((n) => n.id !== msg.noteId));
         setSent((prev) => prev.filter((n) => n.id !== msg.noteId));
         setEditingNoteId((curr) => (curr === msg.noteId ? null : curr));
       } else if (msg.type === 'sticky_note_read') {
+        setInbox((prev) =>
+          prev.map((n) =>
+            n.id === msg.noteId
+              ? { ...n, isRead: true, readAt: msg.readAt, deliveryStatus: 'read' as const }
+              : n,
+          ),
+        );
         setSent((prev) =>
           prev.map((n) =>
             n.id === msg.noteId
-              ? { ...n, isRead: true, readAt: msg.readAt, deliveryStatus: 'read' }
+              ? { ...n, isRead: true, readAt: msg.readAt, deliveryStatus: 'read' as const }
               : n,
           ),
         );
@@ -182,9 +197,28 @@ export function StickyNotesView({
         void loadAll();
       }
     });
+    let cancelled = false;
+    let unlistenOverlay: (() => void) | undefined;
+    if (isTauriRuntime()) {
+      void import('@tauri-apps/api/event')
+        .then(async ({ listen }) => {
+          if (cancelled) return;
+          const fn = await listen('pane:sticky-notes-changed', () => {
+            void loadAll();
+          });
+          if (cancelled) {
+            fn();
+          } else {
+            unlistenOverlay = fn;
+          }
+        })
+        .catch(() => {});
+    }
     return () => {
+      cancelled = true;
       unsubMsg();
       unsubStatus();
+      unlistenOverlay?.();
     };
   }, [loadAll, onUnreadChange]);
 
@@ -213,6 +247,9 @@ export function StickyNotesView({
         ctx.moveTo(first.x * w, first.y * h);
         for (let i = 1; i < s.points.length; i += 1) {
           ctx.lineTo(s.points[i]!.x * w, s.points[i]!.y * h);
+        }
+        if (s.points.length === 1) {
+          ctx.lineTo(first.x * w + 0.5, first.y * h + 0.5);
         }
         ctx.stroke();
       }
@@ -251,9 +288,14 @@ export function StickyNotesView({
   function onPadMove(e: React.PointerEvent<HTMLCanvasElement>) {
     const active = activeStrokeRef.current;
     if (!active) return;
+    if (active.points.length >= 1950) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+    const last = active.points[active.points.length - 1];
+    if (last && Math.hypot(nx - last.x, ny - last.y) < 0.008) {
+      return;
+    }
     const next: StrokeObject = {
       ...active,
       points: [...active.points, { x: nx, y: ny }],
@@ -351,27 +393,37 @@ export function StickyNotesView({
   async function handleMarkRead(noteId: string) {
     try {
       const updated = await api.markStickyNoteRead(noteId);
-      setInbox((prev) => {
-        const next = prev.map((n) => (n.id === noteId ? updated : n));
-        onUnreadChange?.(next.filter((n) => !n.isRead).length);
-        return next;
+      setInbox((prev) => prev.map((n) => (n.id === noteId ? updated : n)));
+      if (isTauriRuntime()) {
+        void clearLatestOverlayNote();
+        void import('@tauri-apps/api/event')
+          .then(({ emit }) => emit('pane:sticky-notes-changed', { noteId }))
+          .catch(() => {});
+      }
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Failed to mark note as read.',
       });
-    } catch {
-      // ignore
     }
   }
 
   async function handleDelete(noteId: string) {
     try {
       await api.deleteStickyNote(noteId);
-      setInbox((prev) => {
-        const next = prev.filter((n) => n.id !== noteId);
-        onUnreadChange?.(next.filter((n) => !n.isRead).length);
-        return next;
-      });
+      setInbox((prev) => prev.filter((n) => n.id !== noteId));
       setSent((prev) => prev.filter((n) => n.id !== noteId));
-    } catch {
-      // ignore
+      if (isTauriRuntime()) {
+        void clearLatestOverlayNote();
+        void import('@tauri-apps/api/event')
+          .then(({ emit }) => emit('pane:sticky-notes-changed', { noteId }))
+          .catch(() => {});
+      }
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Failed to delete sticky note.',
+      });
     }
   }
 

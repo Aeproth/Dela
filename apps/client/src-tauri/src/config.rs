@@ -54,11 +54,67 @@ pub struct NativeActiveTempWallpaper {
     #[serde(default)]
     pub original_local_path: Option<String>,
     #[serde(default)]
+    pub applied_local_path: Option<String>,
+    #[serde(default)]
     pub original_asset_id: Option<String>,
     #[serde(default)]
     pub original_wallpaper_version: u64,
     #[serde(default)]
     pub kept_permanent: bool,
+}
+
+fn normalize_desktop_wallpaper_path(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let stripped = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
+    Some(stripped.replace('/', "\\").to_ascii_lowercase())
+}
+
+/// Returns `true` when the OS reports that ANY active monitor's desktop wallpaper no longer
+/// matches the temporary wallpaper file Pane applied — proving the user manually changed their
+/// desktop wallpaper (including Windows 11 Settings image change, Solid Color `""`, or
+/// per-monitor change on another display) so auto-revert MUST NOT overwrite their choice.
+///
+/// If `expected_applied_path` is unknown or `observed_monitor_paths` is empty (OS query error),
+/// returns `false` (fail-safe to normal revert rather than stranding a temporary wallpaper).
+pub fn did_user_manually_change_desktop_wallpaper_for_paths(
+    expected_applied_path: Option<&str>,
+    observed_monitor_paths: &[Option<String>],
+) -> bool {
+    let Some(expected) = expected_applied_path.and_then(normalize_desktop_wallpaper_path) else {
+        return false;
+    };
+    if observed_monitor_paths.is_empty() {
+        return false;
+    }
+    for observed in observed_monitor_paths {
+        match observed.as_deref().and_then(normalize_desktop_wallpaper_path) {
+            // User switched desktop background to Solid Color (`""`) after Pane applied an image!
+            None => return true,
+            Some(current) => {
+                if current != expected {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Convenience wrapper for single-path checks.
+pub fn did_user_manually_change_desktop_wallpaper(
+    expected_applied_path: Option<&str>,
+    current_system_path: Option<&str>,
+) -> bool {
+    let Some(current) = current_system_path else {
+        return false;
+    };
+    did_user_manually_change_desktop_wallpaper_for_paths(
+        expected_applied_path,
+        &[Some(current.to_string())],
+    )
 }
 
 pub fn should_trigger_local_revert(
@@ -205,10 +261,25 @@ pub fn config_file_path() -> PathBuf {
 }
 
 pub fn load_config_from_path(path: &PathBuf) -> NativeIntegrationConfig {
-    match fs::read_to_string(path) {
-        Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
-        Err(_) => NativeIntegrationConfig::default(),
+    for attempt in 0..5 {
+        match fs::read_to_string(path) {
+            Ok(raw) => match serde_json::from_str(&raw) {
+                Ok(cfg) => return cfg,
+                Err(_) if attempt < 4 => {
+                    std::thread::sleep(std::time::Duration::from_millis(25 * (attempt + 1) as u64));
+                }
+                Err(_) => return NativeIntegrationConfig::default(),
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return NativeIntegrationConfig::default();
+            }
+            Err(_) if attempt < 4 => {
+                std::thread::sleep(std::time::Duration::from_millis(25 * (attempt + 1) as u64));
+            }
+            Err(_) => return NativeIntegrationConfig::default(),
+        }
     }
+    NativeIntegrationConfig::default()
 }
 
 pub fn save_config_to_path(
@@ -220,7 +291,42 @@ pub fn save_config_to_path(
     }
     let json = serde_json::to_string_pretty(config)
         .map_err(|e| format!("Failed serializing config: {e}"))?;
-    fs::write(path, json).map_err(|e| format!("Failed writing config: {e}"))
+    // D-08 + WIN-H8: Atomic temp-file write + retried rename so concurrent GUI and `--sync-agent`
+    // accesses never lose updates to transient Windows sharing violations.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_name = format!(
+        "{}.{}.{}.tmp",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("native_config.json"),
+        std::process::id(),
+        nanos
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    fs::write(&tmp_path, &json).map_err(|e| format!("Failed writing temp config: {e}"))?;
+    let mut last_err = None;
+    for attempt in 0..5 {
+        match fs::rename(&tmp_path, path) {
+            Ok(()) => {
+                last_err = None;
+                break;
+            }
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(25 * (attempt + 1) as u64));
+                }
+            }
+        }
+    }
+    if let Some(rename_err) = last_err {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed committing config atomically: {rename_err}"));
+    }
+    Ok(())
 }
 
 pub fn load_config() -> NativeIntegrationConfig {
@@ -285,6 +391,7 @@ mod tests {
             sender_display_name: "Maya".into(),
             revert_at_epoch_ms: revert_at,
             original_local_path: Some("C:\\Wallpapers\\orig.png".into()),
+            applied_local_path: Some("C:\\PaneTest\\wallpapers\\pane-1-seq-2.png".into()),
             original_asset_id: Some("asset-orig-1".into()),
             original_wallpaper_version: 1,
             kept_permanent: false,
@@ -306,6 +413,43 @@ mod tests {
         assert!(!should_trigger_local_revert(&Some(perm), revert_at + 999_999));
 
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn skips_windows_auto_revert_when_user_manually_changed_desktop_wallpaper() {
+        let applied = r"C:\Users\levi\AppData\Local\PaneTest\wallpapers\pane-1-seq-2-1700.png";
+        // Exact match (case-insensitive / verbatim prefix / forward slashes) -> still Pane's temp wallpaper
+        assert!(!did_user_manually_change_desktop_wallpaper(
+            Some(applied),
+            Some(r"\\?\c:/Users/levi/AppData/Local/PaneTest/wallpapers/pane-1-seq-2-1700.png"),
+        ));
+        // User manually selected a different wallpaper in Windows Settings -> MUST NOT overwrite!
+        assert!(did_user_manually_change_desktop_wallpaper(
+            Some(applied),
+            Some(r"C:\Users\levi\Pictures\my_new_desktop.jpg"),
+        ));
+        // Windows 11 Settings/Photos writing TranscodedWallpaper differs from Pane's PNG -> MUST detect!
+        assert!(did_user_manually_change_desktop_wallpaper(
+            Some(applied),
+            Some(r"C:\Users\levi\AppData\Roaming\Microsoft\Windows\Themes\TranscodedWallpaper"),
+        ));
+        // User switched desktop to Solid Color (empty monitor wallpaper path) -> MUST detect!
+        assert!(did_user_manually_change_desktop_wallpaper_for_paths(
+            Some(applied),
+            &[None],
+        ));
+        // Multi-monitor: user changed only Monitor 2 while Monitor 1 still shows Pane -> MUST detect!
+        assert!(did_user_manually_change_desktop_wallpaper_for_paths(
+            Some(applied),
+            &[
+                Some(applied.to_string()),
+                Some(r"C:\Users\levi\Pictures\monitor2_custom.png".to_string()),
+            ],
+        ));
+        // Missing expected path or OS query error (empty observed list) -> fail-safe to normal revert
+        assert!(!did_user_manually_change_desktop_wallpaper(None, Some(r"C:\Users\levi\Pictures\a.jpg")));
+        assert!(!did_user_manually_change_desktop_wallpaper(Some(applied), None));
+        assert!(!did_user_manually_change_desktop_wallpaper_for_paths(Some(applied), &[]));
     }
 
     #[test]

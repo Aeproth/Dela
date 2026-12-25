@@ -61,6 +61,7 @@ export function CameraCaptureModal({
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const currentTrackDeviceIdRef = useRef<string | null>(null);
   const androidLaunchStartedRef = useRef(false);
   const mountedRef = useRef(true);
   const capturedUrlRef = useRef<string | null>(null);
@@ -195,6 +196,11 @@ export function CameraCaptureModal({
         }
 
         const track = stream.getVideoTracks()[0];
+        const trackDeviceId =
+          track && typeof track.getSettings === 'function'
+            ? track.getSettings().deviceId ?? null
+            : null;
+        currentTrackDeviceIdRef.current = trackDeviceId ?? preferredDeviceId ?? null;
         if (track && typeof track.getCapabilities === 'function') {
           const caps = track.getCapabilities() as MediaTrackCapabilities & {
             torch?: boolean;
@@ -245,10 +251,13 @@ export function CameraCaptureModal({
 
   function handleSwitchWebCamera() {
     if (videoDevices.length > 1) {
-      const currentIdx = videoDevices.findIndex(
-        (d) => d.deviceId === activeDeviceId,
-      );
-      const nextDev = videoDevices[(currentIdx + 1) % videoDevices.length]!;
+      const effectiveId = activeDeviceId ?? currentTrackDeviceIdRef.current;
+      const currentIdx = effectiveId
+        ? videoDevices.findIndex((d) => d.deviceId === effectiveId)
+        : 0;
+      const nextIdx =
+        currentIdx >= 0 ? (currentIdx + 1) % videoDevices.length : 1;
+      const nextDev = videoDevices[nextIdx]!;
       setActiveDeviceId(nextDev.deviceId);
     } else {
       setActiveDeviceId(null);

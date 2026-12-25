@@ -471,6 +471,12 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
     expect(alertAps['mutable-content']).toBe(1);
     expect(alertPane.action).toBe('UPDATE_WALLPAPER');
     expect(alertPane.deliveryId).toBeTruthy();
+    // D-01: iOS widget-capable devices MUST receive full temporary_wallpapers tracking
+    // (non-null sessionId, durationMs, expiresAt) just like Android/Windows devices!
+    expect(alertPane.sessionId).toBeTruthy();
+    expect(alertPane.deliveryId).toBe(alertPane.sessionId);
+    expect(alertPane.durationMs).toBe(86_400_000);
+    expect(typeof alertPane.expiresAt).toBe('string');
     // Never embed signed URLs or auth tokens in APNs payload
     expect(alertCall.params.body).not.toContain('Authorization');
     expect(alertCall.params.body).not.toContain('/api/assets/');
@@ -522,5 +528,221 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
       devsAfter.json() as { devices: Array<{ id: string; hasPushToken: boolean }> }
     ).devices.find((d) => d.id === 'dev-erik-iphone');
     expect(iphoneAfter?.hasPushToken).toBe(false);
+  });
+
+  it('prevents duplicate FCM push on pending idempotencyKey retry (D-02), expires stale 7-day pending deliveries (D-03), handles superseded batch acks (D-06), and updates pending baseline when user replaces original wallpaper (D-04)', async () => {
+    const fcmCalls: RecordedFcm[] = [];
+    let virtualNow = Date.parse('2026-12-22T12:00:00.000Z');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-audit-repairs-'));
+    tempDirs.push(dir);
+
+    const mockFetch: typeof fetch = async (_input, init) => {
+      const rawBody = String(init?.body ?? '{}');
+      fcmCalls.push({
+        rawBody,
+        body: JSON.parse(rawBody) as RecordedFcm['body'],
+      });
+      return new Response(JSON.stringify({ name: 'projects/pane-test/messages/m1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const server = await buildApp(
+      {
+        host: '127.0.0.1',
+        port: 0,
+        dataDir: dir,
+        dbPath: path.join(dir, 'pane.db'),
+        uploadsDir: path.join(dir, 'uploads'),
+        isProduction: false,
+        fcmAuth: {
+          projectId: 'pane-test-proj',
+          staticAccessToken: 'test-fcm-bearer',
+          fetchImpl: mockFetch,
+        },
+      },
+      { now: () => virtualNow },
+    );
+    servers.push(server);
+
+    const anna = await registerUser(server, 'anna_audit', 'Anna');
+    const erik = await registerUser(server, 'erik_audit', 'Erik');
+    await makeFriends(server, anna.tokens.accessToken, erik.user.id, erik.tokens.accessToken);
+
+    await server.app.inject({
+      method: 'POST',
+      url: '/api/devices/register',
+      headers: { Authorization: `Bearer ${erik.tokens.accessToken}` },
+      payload: {
+        id: 'dev-erik-audit',
+        deviceName: 'OnePlus 9',
+        platform: 'android',
+        osVersion: 'Android 14',
+        pushProvider: 'fcm',
+        pushToken: 'fcm-erik-audit-token-999999',
+        supportsWallpaper: true,
+        supportsLockWallpaper: true,
+        supportsHomeWidgets: true,
+      },
+    });
+
+    // Seed two valid wallpaper assets owned by Erik to test D-04 baseline refresh
+    const tinyPng = Buffer.from(
+      '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f8cfc000000301010018dd8db00000000049454e44ae426082',
+      'hex',
+    );
+    const uploadWallpaper = async (token: string, suffix: string) => {
+      const boundary = `----pane-audit-${suffix}`;
+      const body = Buffer.concat([
+        Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="orig-${suffix}.png"\r\nContent-Type: image/png\r\n\r\n`,
+        ),
+        tinyPng,
+        Buffer.from(`\r\n--${boundary}--\r\n`),
+      ]);
+      const up = await server.app.inject({
+        method: 'POST',
+        url: '/api/assets?kind=wallpaper',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'content-type': `multipart/form-data; boundary=${boundary}`,
+        },
+        payload: body,
+      });
+      expect(up.statusCode).toBe(201);
+      return (up.json() as { asset: { id: string } }).asset.id;
+    };
+
+    const origV1 = await uploadWallpaper(erik.tokens.accessToken, 'v1');
+    const origV2 = await uploadWallpaper(erik.tokens.accessToken, 'v2');
+
+    // Erik sets initial original wallpaper v1
+    const putV1 = await server.app.inject({
+      method: 'PUT',
+      url: '/api/wallpaper/shared',
+      headers: { Authorization: `Bearer ${erik.tokens.accessToken}` },
+      payload: { assetId: origV1, sharingEnabled: true },
+    });
+    expect(putV1.statusCode).toBe(200);
+
+    const paneRes = await server.app.inject({
+      method: 'POST',
+      url: `/api/panes/with-friend/${erik.user.id}`,
+      headers: { Authorization: `Bearer ${anna.tokens.accessToken}` },
+    });
+    const paneId = (paneRes.json() as { pane: { id: string } }).pane.id;
+
+    // 1. Anna sends Pane while Erik is closed (status='pending')
+    const send1 = await server.app.inject({
+      method: 'POST',
+      url: `/api/panes/${paneId}/send`,
+      headers: { Authorization: `Bearer ${anna.tokens.accessToken}` },
+      payload: { recipientUserId: erik.user.id, idempotencyKey: 'idem-pending-retry-1' },
+    });
+    expect(send1.statusCode).toBe(200);
+    expect(fcmCalls).toHaveLength(1);
+    const temp1Id = (
+      send1.json() as { result: { devices: Array<{ tempWallpaperId: string }> } }
+    ).result.devices[0]!.tempWallpaperId;
+
+    // 2. D-02: Retry EXACT SAME idempotencyKey while delivery is STILL 'pending' ->
+    // MUST NOT dispatch a second FCM wakeup!
+    const retryPending = await server.app.inject({
+      method: 'POST',
+      url: `/api/panes/${paneId}/send`,
+      headers: { Authorization: `Bearer ${anna.tokens.accessToken}` },
+      payload: { recipientUserId: erik.user.id, idempotencyKey: 'idem-pending-retry-1' },
+    });
+    expect(retryPending.statusCode).toBe(200);
+    expect(fcmCalls).toHaveLength(1);
+
+    // 3. D-04: Before Erik's device syncs the pending Pane, Erik updates his permanent original to origV2
+    const putV2 = await server.app.inject({
+      method: 'PUT',
+      url: '/api/wallpaper/shared',
+      headers: { Authorization: `Bearer ${erik.tokens.accessToken}` },
+      payload: { assetId: origV2, sharingEnabled: true },
+    });
+    expect(putV2.statusCode).toBe(200);
+
+    // Verify pending-sync now carries Erik's NEW origV2 (version 2), NOT outdated origV1!
+    const pendingAfterOrigChange = await server.app.inject({
+      method: 'GET',
+      url: '/api/devices/dev-erik-audit/pending-sync',
+      headers: { Authorization: `Bearer ${erik.tokens.accessToken}` },
+    });
+    expect(pendingAfterOrigChange.statusCode).toBe(200);
+    const pendingList = (
+      pendingAfterOrigChange.json() as {
+        pending: Array<{
+          tempWallpaperId: string;
+          originalAssetId: string;
+          originalWallpaperVersion: number;
+        }>;
+      }
+    ).pending;
+    expect(pendingList).toHaveLength(1);
+    expect(pendingList[0]!.tempWallpaperId).toBe(temp1Id);
+    expect(pendingList[0]!.originalAssetId).toBe(origV2);
+    expect(pendingList[0]!.originalWallpaperVersion).toBe(2);
+
+    // 4. D-06: Sending `status: 'superseded'` on /sync-ack transitions temp1 to 'superseded'
+    // WITHOUT setting appliedAt or revertAt (zero phantom 24h timer)!
+    const supAck = await server.app.inject({
+      method: 'POST',
+      url: '/api/devices/dev-erik-audit/sync-ack',
+      headers: { Authorization: `Bearer ${erik.tokens.accessToken}` },
+      payload: {
+        paneId,
+        appliedSeq: 0,
+        status: 'superseded',
+        tempWallpaperId: temp1Id,
+      },
+    });
+    expect(supAck.statusCode).toBe(200);
+    const supRec = (
+      supAck.json() as {
+        temporaryWallpaper: { status: string; appliedAt: string | null; revertAt: string | null };
+      }
+    ).temporaryWallpaper;
+    expect(supRec.status).toBe('superseded');
+    expect(supRec.appliedAt).toBeNull();
+    expect(supRec.revertAt).toBeNull();
+
+    // 5. D-03: Send a fresh delivery, then advance server clock by 7 days + 1 minute ->
+    // Expired pending delivery MUST NOT appear in pending-sync AND MUST be rejected with 410 on confirm-apply!
+    const sendStale = await server.app.inject({
+      method: 'POST',
+      url: `/api/panes/${paneId}/send`,
+      headers: { Authorization: `Bearer ${anna.tokens.accessToken}` },
+      payload: { recipientUserId: erik.user.id, idempotencyKey: 'idem-stale-7d' },
+    });
+    expect(sendStale.statusCode).toBe(200);
+    const staleTempId = (
+      sendStale.json() as { result: { devices: Array<{ tempWallpaperId: string }> } }
+    ).result.devices[0]!.tempWallpaperId;
+
+    virtualNow += 7 * 24 * 60 * 60 * 1000 + 60_000;
+
+    // Direct confirm-apply on expired pending delivery MUST fail with 410 Gone
+    const applyExpired = await server.app.inject({
+      method: 'POST',
+      url: `/api/temporary-wallpapers/${staleTempId}/confirm-apply`,
+      headers: { Authorization: `Bearer ${erik.tokens.accessToken}` },
+      payload: { applied: true, homeApplied: true, lockApplied: true },
+    });
+    expect(applyExpired.statusCode).toBe(410);
+
+    // And pending-sync MUST return empty (no phantom permanent fallback!)
+    const pendingAfterExpiry = await server.app.inject({
+      method: 'GET',
+      url: '/api/devices/dev-erik-audit/pending-sync',
+      headers: { Authorization: `Bearer ${erik.tokens.accessToken}` },
+    });
+    expect(pendingAfterExpiry.statusCode).toBe(200);
+    expect(
+      (pendingAfterExpiry.json() as { pending: unknown[] }).pending,
+    ).toHaveLength(0);
   });
 });

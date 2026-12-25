@@ -7,8 +7,10 @@ import {
   updateSharedWallpaperSharingSchema,
   upsertSharedWallpaperSchema,
 } from '@pane/shared';
+import type { SurfacePushDispatcher } from '../push/push-transport.js';
 import type { RealtimeWsHub } from '../realtime/ws-hub.js';
 import type { AssetRepository } from '../repositories/asset-repository.js';
+import type { DeviceRepository } from '../repositories/device-repository.js';
 import type { FriendRepository } from '../repositories/friend-repository.js';
 import type { WallpaperLifecycleRepository } from '../repositories/wallpaper-lifecycle-repository.js';
 import { SlidingWindowRateLimiter } from '../security/rate-limit.js';
@@ -18,6 +20,8 @@ interface WallpaperRouteDeps {
   wallpapers: WallpaperLifecycleRepository;
   assets: AssetRepository;
   friends: FriendRepository;
+  devices?: DeviceRepository;
+  surfaceDispatcher?: SurfacePushDispatcher;
   wsHub: RealtimeWsHub;
   storage?: MediaStorage;
   requireAuth: ReturnType<typeof import('../security/auth-middleware.js').createRequireAuth>;
@@ -94,12 +98,17 @@ export function registerWallpaperRoutes(
         });
       }
 
-      const { record, previousAssetId, invalidatedTempIds } =
-        deps.wallpapers.upsertSharedWallpaper(userId, {
-          assetId: parsed.data.assetId,
-          sharingEnabled: parsed.data.sharingEnabled,
-          sourceLabel: parsed.data.sourceLabel,
-        });
+      const {
+        record,
+        previousAssetId,
+        invalidatedTempIds,
+        requeuedPendingCount,
+        requeuedDeliveries,
+      } = deps.wallpapers.upsertSharedWallpaper(userId, {
+        assetId: parsed.data.assetId,
+        sharingEnabled: parsed.data.sharingEnabled,
+        sourceLabel: parsed.data.sourceLabel,
+      });
 
       // Notify recipient devices immediately for any invalidated active temp timers
       const serverTime = deps.wallpapers.nowIso();
@@ -107,6 +116,34 @@ export function registerWallpaperRoutes(
         const inv = deps.wallpapers.findById(tempId);
         if (inv) {
           deps.wsHub.notifyTempWallpaperUpdated(inv, serverTime);
+        }
+      }
+
+      // Wake up recipient devices for any pending deliveries that were held waiting for an
+      // original wallpaper backup so they download and apply automatically (WS or FCM).
+      if (requeuedDeliveries.length > 0 && deps.devices && deps.surfaceDispatcher) {
+        for (const item of requeuedDeliveries) {
+          const deviceRow = deps.devices.findActiveRawById(item.deviceId);
+          if (!deviceRow || deviceRow.user_id !== userId) continue;
+          await deps.surfaceDispatcher
+            .dispatchToTarget({
+              device: deviceRow,
+              ownerUserId: userId,
+              grantId: item.grantId ?? '',
+              paneId: item.paneId,
+              seq: item.paneSeq,
+              actorId: item.senderUserId ?? userId,
+              reason: 'manual_sync',
+              debounceMs: 0,
+              deliveryId: item.id,
+              tempWallpaperId: item.id,
+              tempWallpaperVersion: item.version,
+              originalAssetId: item.originalAssetId,
+              originalWallpaperVersion: item.originalWallpaperVersion,
+              durationMs: item.durationMs,
+              expiresAt: item.expiresAt,
+            })
+            .catch(() => {});
         }
       }
 
@@ -128,6 +165,7 @@ export function registerWallpaperRoutes(
       return reply.code(200).send({
         sharedWallpaper: record,
         invalidatedTempCount: invalidatedTempIds.length,
+        requeuedPendingCount,
         serverTime,
       });
     },
@@ -256,7 +294,10 @@ export function registerWallpaperRoutes(
         });
       }
 
-      const latest = deps.wallpapers.resolveLatestActiveWallpaperAsset(friendUserId);
+      const latest = deps.wallpapers.resolveLatestActiveWallpaperAsset(
+        friendUserId,
+        requesterId,
+      );
       if (!latest) {
         return reply.code(404).send({ error: 'No wallpaper available' });
       }
@@ -347,6 +388,22 @@ export function registerWallpaperRoutes(
       if (record.recipientUserId !== userId && record.senderUserId !== userId) {
         return reply.code(403).send({ error: 'Access denied' });
       }
+      // C-01: Never expose recipient's private original baseline or device info to sender,
+      // and block access if users have blocked each other.
+      if (record.recipientUserId !== userId) {
+        if (deps.friends.isBlockedBetween(record.recipientUserId, userId)) {
+          return reply.code(404).send({ error: 'Temporary wallpaper not found' });
+        }
+        return reply.code(200).send({
+          temporaryWallpaper: {
+            ...record,
+            originalAssetId: null,
+            originalAssetUrl: null,
+            device: null,
+          },
+          serverTime: deps.wallpapers.nowIso(),
+        });
+      }
       return reply.code(200).send({
         temporaryWallpaper: record,
         serverTime: deps.wallpapers.nowIso(),
@@ -378,13 +435,15 @@ export function registerWallpaperRoutes(
 
       deps.wsHub.notifyTempWallpaperUpdated(res.record, deps.wallpapers.nowIso());
       if (parsed.data.applied && !res.alreadyApplied) {
-        const latest = deps.wallpapers.resolveLatestActiveWallpaperAsset(userId);
         const shared = deps.wallpapers.getSharedWallpaper(userId);
+        const sharingEnabled = shared ? shared.sharingEnabled : true;
+        // Broadcast version bump without leaking third-party temporary asset UUIDs across friends;
+        // each friend fetches `/api/friends/:id/wallpaper-thumbnail` with per-requester authorization.
         notifyFriendsOfSharedWallpaper(
           userId,
-          shared ? shared.sharingEnabled : true,
+          sharingEnabled,
           (shared?.version ?? 0) + res.record.version,
-          latest?.assetId ?? null,
+          sharingEnabled ? (shared?.assetId ?? null) : null,
         );
       }
       return reply.code(200).send({
@@ -436,6 +495,11 @@ export function registerWallpaperRoutes(
         if (!asset || asset.owner_id !== userId) {
           return reply.code(403).send({
             error: 'Permanent wallpaper asset not found or not owned by you',
+          });
+        }
+        if (asset.kind !== 'wallpaper') {
+          return reply.code(400).send({
+            error: 'Permanent wallpaper must be uploaded with kind=wallpaper',
           });
         }
         validPermanentAssetId = asset.id;
@@ -498,13 +562,19 @@ export function registerWallpaperRoutes(
 
     deps.wsHub.notifyTempWallpaperUpdated(res.record, deps.wallpapers.nowIso());
     if (parsed.data.reverted && !res.staleIgnored) {
-      const latest = deps.wallpapers.resolveLatestActiveWallpaperAsset(userId);
+      if (res.record.originalAssetId) {
+        deps.assets.purgeUnreferencedAssets([res.record.originalAssetId]);
+        if (deps.storage) {
+          await deps.assets.drainPendingFileDeletions(deps.storage).catch(() => {});
+        }
+      }
       const shared = deps.wallpapers.getSharedWallpaper(userId);
+      const sharingEnabled = shared ? shared.sharingEnabled : true;
       notifyFriendsOfSharedWallpaper(
         userId,
-        shared ? shared.sharingEnabled : true,
+        sharingEnabled,
         (shared?.version ?? 0) + res.record.version,
-        latest?.assetId ?? null,
+        sharingEnabled ? (shared?.assetId ?? null) : null,
       );
     }
     return reply.code(200).send({

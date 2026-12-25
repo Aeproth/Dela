@@ -20,13 +20,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::config::{
-    app_data_dir, decide_temp_original_backup_plan, has_active_temp_wallpaper, load_config,
+    app_data_dir, decide_temp_original_backup_plan,
+    did_user_manually_change_desktop_wallpaper_for_paths, has_active_temp_wallpaper, load_config,
     originals_dir, save_config, should_trigger_local_revert, wallpapers_dir,
     NativeActiveTempWallpaper, OriginalBackupPlan,
 };
 use crate::platform::windows::show_toast_notification;
 use crate::platform::{apply_wallpaper_file, get_current_wallpaper, list_monitors};
-use crate::secure_store::windows_dpapi::{load_tokens_from_path, refresh_tokens_locked};
+use crate::secure_store::windows_dpapi::{
+    flush_pending_logout_revocations, load_tokens_from_path, refresh_tokens_locked,
+};
 use crate::secure_store::default_token_vault_path;
 use crate::surface_renderer::{
     decode_image_rgba, encode_rgba_to_png, render_surface_document_to_rgba, RgbaImage,
@@ -71,6 +74,21 @@ pub struct PendingRevertAck {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct PendingApplyAck {
+    pub pane_id: String,
+    pub applied_seq: u64,
+    #[serde(default)]
+    pub sync_marker: Option<String>,
+    #[serde(default)]
+    pub temp_wallpaper_id: Option<String>,
+    pub home_applied: bool,
+    pub lock_applied: bool,
+    #[serde(default)]
+    pub applied_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct SyncAgentState {
     pub agent_pid: u32,
     pub heartbeat_epoch_ms: u64,
@@ -81,6 +99,12 @@ pub struct SyncAgentState {
     pub applied_markers: HashMap<String, String>,
     #[serde(default)]
     pub applied_seqs: HashMap<String, u64>,
+    #[serde(default)]
+    pub applied_delivery_ids: Vec<String>,
+    #[serde(default)]
+    pub superseded_delivery_ids: Vec<String>,
+    #[serde(default)]
+    pub pending_apply_ack: Option<PendingApplyAck>,
     #[serde(default)]
     pub pending_revert_ack: Option<PendingRevertAck>,
 }
@@ -113,6 +137,8 @@ struct PendingSyncItem {
     #[serde(default)]
     pending_updated_at: Option<String>,
     #[serde(default)]
+    delivery_id: Option<String>,
+    #[serde(default)]
     temp_wallpaper_id: Option<String>,
     #[serde(default)]
     temp_wallpaper_version: Option<u64>,
@@ -120,6 +146,10 @@ struct PendingSyncItem {
     original_asset_id: Option<String>,
     #[serde(default)]
     original_wallpaper_version: Option<u64>,
+    #[serde(default)]
+    duration_ms: Option<u64>,
+    #[serde(default)]
+    expires_at: Option<String>,
 }
 
 fn now_epoch_ms() -> u64 {
@@ -127,6 +157,28 @@ fn now_epoch_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+fn format_utc_rfc3339_ms(epoch_ms: u64) -> String {
+    let total_secs = (epoch_ms / 1000) as i64;
+    let millis = epoch_ms % 1000;
+    let days = total_secs.div_euclid(86_400);
+    let secs_of_day = total_secs.rem_euclid(86_400);
+    let hour = secs_of_day / 3600;
+    let min = (secs_of_day % 3600) / 60;
+    let sec = secs_of_day % 60;
+    // Howard Hinnant civil-from-days algorithm (UTC Gregorian calendar)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}.{millis:03}Z")
 }
 
 fn agent_state_path() -> PathBuf {
@@ -140,20 +192,93 @@ fn agent_assets_dir() -> PathBuf {
 }
 
 pub fn load_agent_state() -> SyncAgentState {
-    match fs::read_to_string(agent_state_path()) {
-        Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
-        Err(_) => SyncAgentState::default(),
+    let path = agent_state_path();
+    for attempt in 0..5 {
+        match fs::read_to_string(&path) {
+            Ok(raw) => match serde_json::from_str(&raw) {
+                Ok(st) => return st,
+                Err(_) if attempt < 4 => {
+                    thread::sleep(Duration::from_millis(20 * (attempt + 1) as u64));
+                }
+                Err(_) => return SyncAgentState::default(),
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return SyncAgentState::default();
+            }
+            Err(_) if attempt < 4 => {
+                thread::sleep(Duration::from_millis(20 * (attempt + 1) as u64));
+            }
+            Err(_) => return SyncAgentState::default(),
+        }
     }
+    SyncAgentState::default()
+}
+
+pub fn persist_pending_revert_ack(ack: PendingRevertAck) {
+    let mut st = load_agent_state();
+    st.pending_revert_ack = Some(ack);
+    save_agent_state(&st);
 }
 
 pub fn save_agent_state(state: &SyncAgentState) {
     let path = agent_state_path();
-    let tmp = path.with_extension("json.tmp");
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_file_name(format!(
+        "sync_agent_state.{}.{}.tmp",
+        std::process::id(),
+        nanos
+    ));
     if let Ok(json) = serde_json::to_string_pretty(state) {
         if fs::write(&tmp, json).is_ok() {
-            let _ = fs::rename(&tmp, &path);
+            let mut renamed = false;
+            for attempt in 0..5 {
+                if fs::rename(&tmp, &path).is_ok() {
+                    renamed = true;
+                    break;
+                }
+                if attempt < 4 {
+                    thread::sleep(Duration::from_millis(20 * (attempt + 1) as u64));
+                }
+            }
+            if !renamed {
+                let _ = fs::remove_file(&tmp);
+            }
         }
     }
+}
+
+/// W-03 + WIN-C1 + Self-Audit H5: Clears ALL per-account config, sync markers, original/applied
+/// wallpaper paths, and cached `agent_assets/` files under `sync_apply_mutex_name()` during logout
+/// so Account B on the same Windows PC NEVER inherits Account A's private images or device ID.
+pub fn reset_agent_state_for_logout() {
+    let _lock = WindowsNamedMutexGuard::acquire(sync_apply_mutex_name(), 15_000).ok();
+    let mut cfg = load_config();
+    cfg.active_temp_wallpaper = None;
+    cfg.device_id = None;
+    cfg.auto_apply_pane_id = None;
+    cfg.auto_apply_enabled = false;
+    cfg.original_wallpaper_path = None;
+    cfg.last_applied_wallpaper_path = None;
+    let _ = save_config(&cfg);
+    let assets_dir = agent_assets_dir();
+    if let Ok(entries) = fs::read_dir(&assets_dir) {
+        for entry in entries.flatten() {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    let mut st = load_agent_state();
+    st.ws_connected = false;
+    st.applied_markers.clear();
+    st.applied_seqs.clear();
+    st.applied_delivery_ids.clear();
+    st.superseded_delivery_ids.clear();
+    st.pending_apply_ack = None;
+    st.pending_revert_ack = None;
+    st.last_error = None;
+    save_agent_state(&st);
 }
 
 pub fn build_sync_marker(seq: u64, pending_updated_at: Option<&str>) -> String {
@@ -161,6 +286,58 @@ pub fn build_sync_marker(seq: u64, pending_updated_at: Option<&str>) -> String {
         Some(ts) => format!("{seq}:{ts}"),
         None => seq.to_string(),
     }
+}
+
+pub fn has_applied_delivery_id(delivery_id: Option<&str>, state: &SyncAgentState) -> bool {
+    match delivery_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => state.applied_delivery_ids.iter().any(|existing| existing == id),
+        None => false,
+    }
+}
+
+pub fn record_applied_delivery_id(delivery_id: Option<&str>, state: &mut SyncAgentState) {
+    let Some(id) = delivery_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    state.applied_delivery_ids.retain(|existing| existing != id);
+    state.applied_delivery_ids.push(id.to_string());
+    if state.applied_delivery_ids.len() > 50 {
+        let excess = state.applied_delivery_ids.len() - 50;
+        state.applied_delivery_ids.drain(0..excess);
+    }
+}
+
+pub fn has_superseded_delivery_id(delivery_id: Option<&str>, state: &SyncAgentState) -> bool {
+    match delivery_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => state.superseded_delivery_ids.iter().any(|existing| existing == id),
+        None => false,
+    }
+}
+
+pub fn record_superseded_delivery_id(delivery_id: Option<&str>, state: &mut SyncAgentState) {
+    let Some(id) = delivery_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    state.superseded_delivery_ids.retain(|existing| existing != id);
+    state.superseded_delivery_ids.push(id.to_string());
+    if state.superseded_delivery_ids.len() > 50 {
+        let excess = state.superseded_delivery_ids.len() - 50;
+        state.superseded_delivery_ids.drain(0..excess);
+    }
+}
+
+pub fn is_delivery_expired(expires_at: Option<&str>, now_ms: u64) -> bool {
+    let Some(iso) = expires_at.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    match parse_iso_utc_epoch_ms(iso) {
+        Some(exp_ms) => exp_ms <= now_ms,
+        None => false,
+    }
+}
+
+pub fn build_register_device_ws_frame(device_id: &str) -> String {
+    serde_json::json!({ "type": "register_device", "deviceId": device_id }).to_string()
 }
 
 pub fn is_same_send_already_applied(
@@ -185,16 +362,10 @@ pub fn is_same_send_already_applied(
     false
 }
 
-/// Checks via Win32 named mutex whether the single-instance background sync agent is alive.
+/// Read-only probe checking via Win32 `OpenMutexW` whether the single-instance background
+/// sync agent is alive without ever creating or hijacking mutex ownership.
 pub fn is_sync_agent_running() -> bool {
-    match WindowsNamedMutexGuard::try_acquire_single_instance(sync_agent_mutex_name()) {
-        Ok(None) => true,
-        Ok(Some(guard)) => {
-            drop(guard);
-            false
-        }
-        Err(_) => false,
-    }
+    WindowsNamedMutexGuard::is_named_mutex_present(sync_agent_mutex_name())
 }
 
 pub fn get_sync_agent_status() -> WindowsSyncAgentStatus {
@@ -292,10 +463,32 @@ fn agent_authed_request(
     http_request(method, &url, Some(&next_access), json_body, 20_000)
 }
 
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+fn days_in_month(year: i64, month: i64) -> Option<i64> {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => Some(31),
+        4 | 6 | 9 | 11 => Some(30),
+        2 => Some(if is_leap_year(year) { 29 } else { 28 }),
+        _ => None,
+    }
+}
+
 fn parse_iso_utc_epoch_ms(iso: &str) -> Option<u64> {
-    // Minimal RFC3339 UTC parser: YYYY-MM-DDTHH:MM:SS(.sss)?Z
+    // Strict RFC3339 parser supporting Z/z, ±HH:MM offsets, and 1..9 fractional digits
     let s = iso.trim();
-    if !s.ends_with('Z') || s.len() < 20 {
+    let bytes = s.as_bytes();
+    if bytes.len() < 20 {
+        return None;
+    }
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !(bytes[10] == b'T' || bytes[10] == b't')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
         return None;
     }
     let year: i64 = s.get(0..4)?.parse().ok()?;
@@ -304,17 +497,52 @@ fn parse_iso_utc_epoch_ms(iso: &str) -> Option<u64> {
     let hour: i64 = s.get(11..13)?.parse().ok()?;
     let min: i64 = s.get(14..16)?.parse().ok()?;
     let sec: i64 = s.get(17..19)?.parse().ok()?;
-    let ms: i64 = if s.as_bytes().get(19) == Some(&b'.') {
-        let frac = &s[20..s.len() - 1];
+
+    let max_day = days_in_month(year, month)?;
+    if !(1..=max_day).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&min)
+        || !(0..=59).contains(&sec)
+    {
+        return None;
+    }
+
+    let mut pos = 19usize;
+    let ms: i64 = if bytes.get(pos) == Some(&b'.') {
+        pos += 1;
+        let frac_start = pos;
+        while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+            pos += 1;
+        }
+        let frac = &s[frac_start..pos];
+        if frac.is_empty() || frac.len() > 9 {
+            return None;
+        }
         match frac.len() {
             1 => frac.parse::<i64>().ok()? * 100,
             2 => frac.parse::<i64>().ok()? * 10,
-            n if n >= 3 => frac[0..3].parse::<i64>().ok()?,
-            _ => 0,
+            _ => frac[0..3].parse::<i64>().ok()?,
         }
     } else {
         0
     };
+
+    let tz = s.get(pos..)?;
+    let offset_secs: i64 = if tz == "Z" || tz == "z" {
+        0
+    } else if tz.len() == 6 && (tz.starts_with('+') || tz.starts_with('-')) && tz.as_bytes()[3] == b':'
+    {
+        let sign: i64 = if tz.starts_with('+') { 1 } else { -1 };
+        let oh: i64 = tz.get(1..3)?.parse().ok()?;
+        let om: i64 = tz.get(4..6)?.parse().ok()?;
+        if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
+            return None;
+        }
+        sign * (oh * 3600 + om * 60)
+    } else {
+        return None;
+    };
+
     // Howard Hinnant civil-from-days algorithm
     let y = year - if month <= 2 { 1 } else { 0 };
     let era = if y >= 0 { y } else { y - 399 } / 400;
@@ -323,11 +551,11 @@ fn parse_iso_utc_epoch_ms(iso: &str) -> Option<u64> {
     let doy = (153 * m_adj + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days_since_epoch = era * 146097 + doe - 719468;
-    let secs = days_since_epoch * 86400 + hour * 3600 + min * 60 + sec;
+    let secs = days_since_epoch * 86400 + hour * 3600 + min * 60 + sec - offset_secs;
     if secs < 0 {
         return None;
     }
-    Some((secs as u64) * 1000 + (ms.max(0) as u64))
+    Some((secs as u64) * 1000 + (ms as u64))
 }
 
 fn is_valid_local_image(path: &Path) -> bool {
@@ -358,21 +586,39 @@ fn detect_ext(bytes: &[u8]) -> &'static str {
 fn capture_verified_windows_original(
     server_url: &str,
     original_asset_id: Option<&str>,
+    monitor_id: Option<&str>,
+    existing_original_path: Option<&str>,
 ) -> Result<String, String> {
-    if let Ok(Some(current_os_path)) = get_current_wallpaper() {
-        let src = PathBuf::from(&current_os_path);
-        if is_valid_local_image(&src) {
-            if let Ok(bytes) = fs::read(&src) {
-                let ext = detect_ext(&bytes);
-                let dest = originals_dir().join(format!("original-locked-{}.{ext}", now_epoch_ms()));
-                if fs::write(&dest, &bytes).is_ok() && is_valid_local_image(&dest) {
-                    return Ok(dest.to_string_lossy().into_owned());
-                }
+    // W-05: Refuse copying a Pane-rendered wallpaper inside `wallpapers_dir()`, and use
+    // `backup_original_wallpaper_verified` (with TranscodedWallpaper + per-monitor fallback).
+    let wall_dir_lower = wallpapers_dir().to_string_lossy().to_lowercase();
+    let current_wall = monitor_id
+        .and_then(|mid| crate::platform::windows::get_monitor_wallpaper(mid).ok().flatten())
+        .or_else(|| get_current_wallpaper().ok().flatten());
+    let current_is_pane_rendered = current_wall
+        .as_deref()
+        .map(|p| p.to_lowercase().starts_with(&wall_dir_lower))
+        .unwrap_or(false);
+
+    if !current_is_pane_rendered {
+        if let Ok(verified) = crate::platform::windows::backup_original_wallpaper_verified(
+            current_wall.as_deref(),
+            monitor_id,
+        ) {
+            if is_valid_local_image(Path::new(&verified)) {
+                return Ok(verified);
             }
         }
     }
 
-    // Fallback: download server-stored shared original wallpaper if available
+    // Fallback 1: existing locally persisted verified original wallpaper
+    if let Some(existing) = existing_original_path.map(str::trim).filter(|s| !s.is_empty()) {
+        if is_valid_local_image(Path::new(existing)) {
+            return Ok(existing.to_string());
+        }
+    }
+
+    // Fallback 2: download server-stored shared original wallpaper if available
     if let Some(asset_id) = original_asset_id.map(str::trim).filter(|s| !s.is_empty()) {
         let path = format!("/api/assets/{asset_id}");
         if let Ok(resp) = agent_authed_request("GET", server_url, &path, None) {
@@ -488,9 +734,73 @@ fn flush_pending_revert_ack(server_url: &str) {
     .to_string();
     let path = format!("/api/temporary-wallpapers/{}/confirm-reverted", ack.temp_wallpaper_id);
     if let Ok(resp) = agent_authed_request("POST", server_url, &path, Some(&body)) {
-        if (200..300).contains(&resp.status) || resp.status == 404 || resp.status == 409 {
+        if (200..300).contains(&resp.status)
+            || resp.status == 404
+            || resp.status == 409
+            || resp.status == 410
+        {
             st.pending_revert_ack = None;
             save_agent_state(&st);
+        }
+    }
+}
+
+fn flush_pending_apply_ack_locked(server_url: &str, device_id: &str) {
+    let mut st = load_agent_state();
+    let Some(ack) = st.pending_apply_ack.clone() else {
+        return;
+    };
+    let mut ack_obj = serde_json::json!({
+        "paneId": ack.pane_id,
+        "appliedSeq": ack.applied_seq,
+        "status": "synced",
+    });
+    if let Some(ref ts) = ack.sync_marker {
+        if !ts.is_empty() {
+            ack_obj["syncMarker"] = Value::String(ts.clone());
+        }
+    }
+    if let Some(ref tid) = ack.temp_wallpaper_id {
+        ack_obj["tempWallpaperId"] = Value::String(tid.clone());
+        ack_obj["homeApplied"] = Value::Bool(ack.home_applied);
+        ack_obj["lockApplied"] = Value::Bool(ack.lock_applied);
+        if let Some(ref applied_iso) = ack.applied_at {
+            if !applied_iso.is_empty() {
+                ack_obj["appliedAt"] = Value::String(applied_iso.clone());
+            }
+        }
+    }
+    let path = format!("/api/devices/{device_id}/sync-ack");
+    if let Ok(resp) = agent_authed_request("POST", server_url, &path, Some(&ack_obj.to_string())) {
+        if (200..300).contains(&resp.status)
+            || resp.status == 400
+            || resp.status == 404
+            || resp.status == 409
+            || resp.status == 410
+        {
+            st.pending_apply_ack = None;
+            save_agent_state(&st);
+            if (200..300).contains(&resp.status) {
+                if let Some(ref tid) = ack.temp_wallpaper_id {
+                    if let Ok(parsed) = serde_json::from_slice::<Value>(&resp.body) {
+                        if let Some(iso) = parsed
+                            .get("temporaryWallpaper")
+                            .and_then(|tw| tw.get("revertAt"))
+                            .and_then(|v| v.as_str())
+                        {
+                            if let Some(ms) = parse_iso_utc_epoch_ms(iso) {
+                                let mut cfg = load_config();
+                                if let Some(ref mut active) = cfg.active_temp_wallpaper {
+                                    if active.id == *tid {
+                                        active.revert_at_epoch_ms = ms;
+                                        let _ = save_config(&cfg);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -515,6 +825,39 @@ fn run_temp_revert_check() {
     let fit = cfg.wallpaper_fit;
     let monitor_id = cfg.monitor_id.clone();
 
+    // Parity with Android: query Windows 10/11 IDesktopWallpaper (detecting Settings image
+    // changes, Solid Color, and per-monitor changes) — never overwrite a manual wallpaper!
+    let expected_applied = active
+        .applied_local_path
+        .as_deref()
+        .or(cfg.last_applied_wallpaper_path.as_deref());
+    let observed_walls = crate::platform::windows::get_active_desktop_wallpapers(monitor_id.as_deref())
+        .unwrap_or_default();
+    if did_user_manually_change_desktop_wallpaper_for_paths(expected_applied, &observed_walls) {
+        cfg.active_temp_wallpaper = None;
+        let _ = save_config(&cfg);
+        let mut st = load_agent_state();
+        st.pending_revert_ack = Some(PendingRevertAck {
+            temp_wallpaper_id: active.id.clone(),
+            reverted: true,
+            home_restored: false,
+            lock_restored: false,
+            error_message: Some(
+                "Kept your manually changed desktop wallpaper instead of overwriting it.".into(),
+            ),
+        });
+        save_agent_state(&st);
+        drop(_guard);
+        if let Some(server_url) = resolve_agent_server_url() {
+            flush_pending_revert_ack(&server_url);
+        }
+        return;
+    }
+
+    let orig_exists = orig_path
+        .as_deref()
+        .map(|p| PathBuf::from(p).exists())
+        .unwrap_or(false);
     let (reverted, err_msg) = match orig_path {
         Some(path_str) if PathBuf::from(&path_str).exists() => {
             match apply_wallpaper_file(&PathBuf::from(&path_str), monitor_id.as_deref(), fit) {
@@ -528,8 +871,12 @@ fn run_temp_revert_check() {
         ),
     };
 
-    cfg.active_temp_wallpaper = None;
-    let _ = save_config(&cfg);
+    // D-08: Only clear active_temp_wallpaper if revert succeeded OR backup file does not exist;
+    // keep active state on transient Win32 errors so the watchdog retries automatically!
+    if reverted || !orig_exists {
+        cfg.active_temp_wallpaper = None;
+        let _ = save_config(&cfg);
+    }
 
     let mut st = load_agent_state();
     st.pending_revert_ack = Some(PendingRevertAck {
@@ -568,12 +915,44 @@ fn run_temp_revert_check() {
 /// natively (no WebView2), preserves original wallpaper backups (Rules 1–10), applies the
 /// wallpaper via Win32, and confirms delivery via `/sync-ack`.
 pub fn sync_pending_surfaces_once(server_url: &str, device_id: &str) -> Result<usize, String> {
+    sync_pending_surfaces_internal(server_url, device_id, true)
+}
+
+/// Same sync pipeline invoked from the GUI process without overwriting `--sync-agent`'s `agent_pid`.
+pub fn sync_pending_surfaces_from_gui(server_url: &str, device_id: &str) -> Result<usize, String> {
+    sync_pending_surfaces_internal(server_url, device_id, false)
+}
+
+fn sync_pending_surfaces_internal(
+    server_url: &str,
+    device_id: &str,
+    record_agent_pid: bool,
+) -> Result<usize, String> {
+    let mut total_applied = 0usize;
+    for pass in 0..2 {
+        let applied_pass = sync_pending_surfaces_pass(server_url, device_id, record_agent_pid)?;
+        total_applied += applied_pass;
+        // Post-run re-check when a wallpaper was applied so a second send arriving mid-download is never missed
+        if applied_pass == 0 || pass == 1 {
+            break;
+        }
+    }
+    Ok(total_applied)
+}
+
+fn sync_pending_surfaces_pass(
+    server_url: &str,
+    device_id: &str,
+    record_agent_pid: bool,
+) -> Result<usize, String> {
+    let start_auth_gen = load_tokens_from_path(&default_token_vault_path()).auth_generation;
     let _apply_lock = WindowsNamedMutexGuard::acquire(sync_apply_mutex_name(), 30_000)?;
 
-    // Flush any queued offline revert confirmation first
+    // Flush any queued offline revert or apply confirmation first
     drop(_apply_lock);
     flush_pending_revert_ack(server_url);
     let _apply_lock = WindowsNamedMutexGuard::acquire(sync_apply_mutex_name(), 30_000)?;
+    flush_pending_apply_ack_locked(server_url, device_id);
 
     let pending_path = format!("/api/devices/{device_id}/pending-sync");
     let resp = agent_authed_request("GET", server_url, &pending_path, None)?;
@@ -593,7 +972,9 @@ pub fn sync_pending_surfaces_once(server_url: &str, device_id: &str) -> Result<u
         .unwrap_or_default();
 
     let mut st = load_agent_state();
-    st.agent_pid = std::process::id();
+    if record_agent_pid {
+        st.agent_pid = std::process::id();
+    }
     st.heartbeat_epoch_ms = now_epoch_ms();
     st.last_sync_at_ms = st.heartbeat_epoch_ms;
 
@@ -606,13 +987,55 @@ pub fn sync_pending_surfaces_once(server_url: &str, device_id: &str) -> Result<u
         }
         let marker = build_sync_marker(item.current_seq, item.pending_updated_at.as_deref());
 
-        // Deduplication: if this exact send was already applied locally, confirm ack without re-applying!
-        if is_same_send_already_applied(
-            &item.pane_id,
-            item.current_seq,
-            item.pending_updated_at.as_deref(),
-            &st,
-        ) {
+        // D-08/D-14/D-15: Never apply already-expired or previously-superseded deliveries,
+        // and notify server with status="superseded" (NEVER status="synced")!
+        let delivery_expired = is_delivery_expired(item.expires_at.as_deref(), now_epoch_ms());
+        let delivery_superseded =
+            has_superseded_delivery_id(item.delivery_id.as_deref(), &st)
+                || has_superseded_delivery_id(item.temp_wallpaper_id.as_deref(), &st);
+        if delivery_expired || delivery_superseded {
+            record_superseded_delivery_id(
+                item.delivery_id
+                    .as_deref()
+                    .or(item.temp_wallpaper_id.as_deref()),
+                &mut st,
+            );
+            let mut sup_ack = serde_json::json!({
+                "paneId": item.pane_id,
+                "appliedSeq": item.current_seq,
+                "status": "superseded",
+                "syncMarker": item.pending_updated_at,
+                "errorMessage": if delivery_expired {
+                    "Delivery expired before apply"
+                } else {
+                    "Superseded by newer wallpaper in sync batch"
+                },
+            });
+            if let Some(ref tid) = item.temp_wallpaper_id {
+                sup_ack["tempWallpaperId"] = Value::String(tid.clone());
+            }
+            let _ = agent_authed_request(
+                "POST",
+                server_url,
+                &format!("/api/devices/{device_id}/sync-ack"),
+                Some(&sup_ack.to_string()),
+            );
+            continue;
+        }
+
+        // Deduplication: if this exact deliveryId or send marker was already applied locally,
+        // confirm ack without re-applying!
+        let delivery_already_applied =
+            has_applied_delivery_id(item.delivery_id.as_deref(), &st)
+                || has_applied_delivery_id(item.temp_wallpaper_id.as_deref(), &st);
+        if delivery_already_applied
+            || is_same_send_already_applied(
+                &item.pane_id,
+                item.current_seq,
+                item.pending_updated_at.as_deref(),
+                &st,
+            )
+        {
             let ack = serde_json::json!({
                 "paneId": item.pane_id,
                 "appliedSeq": item.current_seq,
@@ -632,34 +1055,49 @@ pub fn sync_pending_surfaces_once(server_url: &str, device_id: &str) -> Result<u
             continue;
         }
 
-        // If a newer wallpaper already applied earlier in this batch, acknowledge superseded older items
+        // D-06/D-08/D-15: If a newer wallpaper already applied earlier in this batch, record
+        // strictly in superseded_delivery_ids (NEVER applied_delivery_ids/applied_markers) and
+        // send explicit `superseded` status with `tempWallpaperId` so server never starts a timer.
         if wallpaper_applied_this_run {
-            st.applied_markers.insert(item.pane_id.clone(), marker);
-            st.applied_seqs.insert(item.pane_id.clone(), item.current_seq);
-            let ack = serde_json::json!({
+            record_superseded_delivery_id(
+                item.delivery_id
+                    .as_deref()
+                    .or(item.temp_wallpaper_id.as_deref()),
+                &mut st,
+            );
+            let mut ack = serde_json::json!({
                 "paneId": item.pane_id,
                 "appliedSeq": item.current_seq,
-                "status": "synced",
+                "status": "superseded",
                 "syncMarker": item.pending_updated_at,
-            })
-            .to_string();
+                "errorMessage": "Superseded by newer wallpaper in sync batch",
+            });
+            if let Some(ref tid) = item.temp_wallpaper_id {
+                ack["tempWallpaperId"] = Value::String(tid.clone());
+            }
             let _ = agent_authed_request(
                 "POST",
                 server_url,
                 &format!("/api/devices/{device_id}/sync-ack"),
-                Some(&ack),
+                Some(&ack.to_string()),
             );
             continue;
         }
 
-        // 1. Fetch canonical SurfaceRenderDocument
+        // 1. Fetch canonical SurfaceRenderDocument and UNWRAP `{ "surface": ... }` envelope (R-01 / W-01!)
         let surf_path = format!("/api/panes/{}/surface?target=desktop_wallpaper", item.pane_id);
         let surf_resp = agent_authed_request("GET", server_url, &surf_path, None)?;
         if !(200..300).contains(&surf_resp.status) {
+            // Do NOT fall through and apply an OLDER wallpaper from items[1..] when the newest
+            // item transiently failed! Abort this pass so the next sync retries the newest item.
+            if surf_resp.status == 429 || surf_resp.status >= 500 {
+                break;
+            }
             continue;
         }
-        let doc: Value = serde_json::from_slice(&surf_resp.body)
+        let doc_root: Value = serde_json::from_slice(&surf_resp.body)
             .map_err(|e| format!("Malformed surface JSON: {e}"))?;
+        let doc = doc_root.get("surface").cloned().unwrap_or(doc_root);
         let doc_seq = doc
             .get("seq")
             .and_then(|v| v.as_u64())
@@ -694,6 +1132,8 @@ pub fn sync_pending_surfaces_once(server_url: &str, device_id: &str) -> Result<u
                     match capture_verified_windows_original(
                         server_url,
                         item.original_asset_id.as_deref(),
+                        cfg.monitor_id.as_deref(),
+                        cfg.original_wallpaper_path.as_deref(),
                     ) {
                         Ok(captured) => {
                             cfg.original_wallpaper_path = Some(captured.clone());
@@ -701,21 +1141,23 @@ pub fn sync_pending_surfaces_once(server_url: &str, device_id: &str) -> Result<u
                             let _ = save_config(&cfg);
                         }
                         Err(err_msg) => {
-                            let err_ack = serde_json::json!({
+                            let mut err_ack = serde_json::json!({
                                 "paneId": item.pane_id,
                                 "appliedSeq": st.applied_seqs.get(&item.pane_id).copied().unwrap_or(0),
-                                "status": "error",
+                                "status": "missing_original",
                                 "errorMessage": err_msg,
                                 "tempWallpaperId": item.temp_wallpaper_id,
                                 "homeApplied": false,
                                 "lockApplied": false,
-                            })
-                            .to_string();
+                            });
+                            if let Some(ref ts) = item.pending_updated_at {
+                                err_ack["syncMarker"] = Value::String(ts.clone());
+                            }
                             let _ = agent_authed_request(
                                 "POST",
                                 server_url,
                                 &format!("/api/devices/{device_id}/sync-ack"),
-                                Some(&err_ack),
+                                Some(&err_ack.to_string()),
                             );
                             st.last_error = Some(err_msg);
                             continue;
@@ -724,21 +1166,23 @@ pub fn sync_pending_surfaces_once(server_url: &str, device_id: &str) -> Result<u
                 }
                 OriginalBackupPlan::AbortMissingLockedOriginal => {
                     let err_msg = "Refused temporary wallpaper apply: locked original backup is missing (Rule 8).".to_string();
-                    let err_ack = serde_json::json!({
+                    let mut err_ack = serde_json::json!({
                         "paneId": item.pane_id,
                         "appliedSeq": st.applied_seqs.get(&item.pane_id).copied().unwrap_or(0),
-                        "status": "error",
+                        "status": "missing_original",
                         "errorMessage": err_msg,
                         "tempWallpaperId": item.temp_wallpaper_id,
                         "homeApplied": false,
                         "lockApplied": false,
-                    })
-                    .to_string();
+                    });
+                    if let Some(ref ts) = item.pending_updated_at {
+                        err_ack["syncMarker"] = Value::String(ts.clone());
+                    }
                     let _ = agent_authed_request(
                         "POST",
                         server_url,
                         &format!("/api/devices/{device_id}/sync-ack"),
-                        Some(&err_ack),
+                        Some(&err_ack.to_string()),
                     );
                     st.last_error = Some(err_msg);
                     continue;
@@ -747,7 +1191,12 @@ pub fn sync_pending_surfaces_once(server_url: &str, device_id: &str) -> Result<u
         } else if !has_active_temp && !locked_valid {
             // Permanent friend Pane with no original saved yet: capture real Windows wallpaper ONCE
             // so Settings -> Restore can always return to it!
-            if let Ok(captured) = capture_verified_windows_original(server_url, None) {
+            if let Ok(captured) = capture_verified_windows_original(
+                server_url,
+                None,
+                cfg.monitor_id.as_deref(),
+                cfg.original_wallpaper_path.as_deref(),
+            ) {
                 cfg.original_wallpaper_path = Some(captured);
                 let _ = save_config(&cfg);
             }
@@ -770,11 +1219,13 @@ pub fn sync_pending_surfaces_once(server_url: &str, device_id: &str) -> Result<u
             .get("background")
             .and_then(|b| b.get("assetId"))
             .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
         {
             if !assets.contains_key(bg_aid) {
-                if let Ok(img) = fetch_asset_rgba_cached(server_url, bg_aid) {
-                    assets.insert(bg_aid.to_string(), img);
-                }
+                // D-12: If the background photo asset fails to download/decode, abort and retry
+                // instead of rendering a blank wallpaper and reporting synced!
+                let img = fetch_asset_rgba_cached(server_url, bg_aid)?;
+                assets.insert(bg_aid.to_string(), img);
             }
         }
 
@@ -791,7 +1242,14 @@ pub fn sync_pending_surfaces_once(server_url: &str, device_id: &str) -> Result<u
             now_epoch_ms()
         ));
         encode_rgba_to_png(&rendered, &png_path)?;
-        prune_old_wallpapers(&safe_pane, &png_path);
+
+        // Auth-generation CAS guard: if logout or account switch happened while downloading/rendering,
+        // abort BEFORE applying the wallpaper or touching native_config.json / sync_agent_state.json!
+        let cur_auth = load_tokens_from_path(&default_token_vault_path());
+        if cur_auth.tokens.is_none() || cur_auth.auth_generation != start_auth_gen {
+            let _ = fs::remove_file(&png_path);
+            return Ok(applied_count);
+        }
 
         // 5. Apply desktop wallpaper via Win32 IDesktopWallpaper / SystemParametersInfoW
         let apply_res =
@@ -799,73 +1257,38 @@ pub fn sync_pending_surfaces_once(server_url: &str, device_id: &str) -> Result<u
         if !apply_res.applied {
             continue;
         }
+        // Only prune older PNGs AFTER Win32 apply succeeds so `last_applied_wallpaper_path` stays valid on error!
+        prune_old_wallpapers(&safe_pane, &png_path);
 
         wallpaper_applied_this_run = true;
         applied_count += 1;
 
+        let post_apply_auth = load_tokens_from_path(&default_token_vault_path());
+        if post_apply_auth.tokens.is_none() || post_apply_auth.auth_generation != start_auth_gen {
+            return Ok(applied_count);
+        }
         cfg.last_applied_wallpaper_path = Some(apply_res.path.clone());
         let _ = save_config(&cfg);
 
         st.applied_markers.insert(item.pane_id.clone(), marker);
         st.applied_seqs.insert(item.pane_id.clone(), doc_seq);
+        record_applied_delivery_id(
+            item.delivery_id
+                .as_deref()
+                .or(item.temp_wallpaper_id.as_deref()),
+            &mut st,
+        );
         st.last_error = None;
         save_agent_state(&st);
 
-        // 6. Confirm delivery to server via `/sync-ack`
-        let mut ack_obj = serde_json::json!({
-            "paneId": item.pane_id,
-            "appliedSeq": doc_seq,
-            "status": "synced",
-        });
-        if let Some(ref ts) = item.pending_updated_at {
-            ack_obj["syncMarker"] = Value::String(ts.clone());
-        }
+        // 6. Persist local offline-safe revert deadline IMMEDIATELY after OS apply succeeds
+        // (BEFORE network /sync-ack) honoring `item.duration_ms` (24h in prod, or test TTL).
+        let effective_duration_ms = item.duration_ms.unwrap_or(86_400_000).max(10_000);
         if let Some(ref tid) = item.temp_wallpaper_id {
-            ack_obj["tempWallpaperId"] = Value::String(tid.clone());
-            ack_obj["homeApplied"] = Value::Bool(true);
-            ack_obj["lockApplied"] = Value::Bool(false);
-        }
-        let ack_resp = agent_authed_request(
-            "POST",
-            server_url,
-            &format!("/api/devices/{device_id}/sync-ack"),
-            Some(&ack_obj.to_string()),
-        );
-
-        // 7. Persist authoritative 24-hour revert deadline for temporary Panes
-        if let Some(ref tid) = item.temp_wallpaper_id {
-            let mut revert_ms = now_epoch_ms() + 86_400_000;
-            let mut orig_asset = item.original_asset_id.clone();
-            let mut orig_ver = item.original_wallpaper_version.unwrap_or(0);
-            let mut temp_ver = item.temp_wallpaper_version.unwrap_or(1);
-            if let Ok(ref ar) = ack_resp {
-                if (200..300).contains(&ar.status) {
-                    if let Ok(parsed) = serde_json::from_slice::<Value>(&ar.body) {
-                        if let Some(tw) = parsed.get("temporaryWallpaper") {
-                            if let Some(iso) = tw.get("revertAt").and_then(|v| v.as_str()) {
-                                if let Some(ms) = parse_iso_utc_epoch_ms(iso) {
-                                    revert_ms = ms;
-                                }
-                            }
-                            if let Some(v) = tw.get("version").and_then(|v| v.as_u64()) {
-                                temp_ver = v;
-                            }
-                            if let Some(oa) = tw.get("originalAssetId").and_then(|v| v.as_str()) {
-                                orig_asset = Some(oa.to_string());
-                            }
-                            if let Some(ov) =
-                                tw.get("originalWallpaperVersion").and_then(|v| v.as_u64())
-                            {
-                                orig_ver = ov;
-                            }
-                        }
-                    }
-                }
-            }
-            let mut cfg_latest = load_config();
-            cfg_latest.active_temp_wallpaper = Some(NativeActiveTempWallpaper {
+            let mut cfg_local = load_config();
+            cfg_local.active_temp_wallpaper = Some(NativeActiveTempWallpaper {
                 id: tid.clone(),
-                version: temp_ver,
+                version: item.temp_wallpaper_version.unwrap_or(1),
                 pane_id: item.pane_id.clone(),
                 pane_title: if item.pane_title.is_empty() {
                     "Shared Pane".into()
@@ -877,13 +1300,82 @@ pub fn sync_pending_surfaces_once(server_url: &str, device_id: &str) -> Result<u
                 } else {
                     item.grantee_display_name.clone()
                 },
-                revert_at_epoch_ms: revert_ms,
+                revert_at_epoch_ms: now_epoch_ms() + effective_duration_ms,
                 original_local_path: verified_original_path.clone(),
-                original_asset_id: orig_asset,
-                original_wallpaper_version: orig_ver,
+                applied_local_path: Some(apply_res.path.clone()),
+                original_asset_id: item.original_asset_id.clone(),
+                original_wallpaper_version: item.original_wallpaper_version.unwrap_or(0),
                 kept_permanent: false,
             });
-            let _ = save_config(&cfg_latest);
+            let _ = save_config(&cfg_local);
+        }
+
+        // 7. Confirm delivery to server via `/sync-ack` (or persist durable pending_apply_ack if offline)
+        let applied_at_iso = format_utc_rfc3339_ms(now_epoch_ms());
+        let pending_ack = PendingApplyAck {
+            pane_id: item.pane_id.clone(),
+            applied_seq: doc_seq,
+            sync_marker: item.pending_updated_at.clone(),
+            temp_wallpaper_id: item.temp_wallpaper_id.clone(),
+            home_applied: true,
+            lock_applied: false,
+            applied_at: Some(applied_at_iso.clone()),
+        };
+        let mut ack_obj = serde_json::json!({
+            "paneId": pending_ack.pane_id,
+            "appliedSeq": pending_ack.applied_seq,
+            "status": "synced",
+        });
+        if let Some(ref ts) = pending_ack.sync_marker {
+            ack_obj["syncMarker"] = Value::String(ts.clone());
+        }
+        if let Some(ref tid) = pending_ack.temp_wallpaper_id {
+            ack_obj["tempWallpaperId"] = Value::String(tid.clone());
+            ack_obj["homeApplied"] = Value::Bool(true);
+            ack_obj["lockApplied"] = Value::Bool(false);
+            ack_obj["appliedAt"] = Value::String(applied_at_iso);
+        }
+        let ack_resp = agent_authed_request(
+            "POST",
+            server_url,
+            &format!("/api/devices/{device_id}/sync-ack"),
+            Some(&ack_obj.to_string()),
+        );
+
+        let ack_succeeded = matches!(ack_resp, Ok(ref ar) if (200..300).contains(&ar.status));
+        if !ack_succeeded {
+            st.pending_apply_ack = Some(pending_ack);
+            save_agent_state(&st);
+        } else {
+            st.pending_apply_ack = None;
+            save_agent_state(&st);
+            // Reconcile authoritative server revert deadline when /sync-ack succeeds
+            if let (Some(ref tid), Ok(ref ar)) = (&item.temp_wallpaper_id, &ack_resp) {
+                if let Ok(parsed) = serde_json::from_slice::<Value>(&ar.body) {
+                    if let Some(tw) = parsed.get("temporaryWallpaper") {
+                        let mut cfg_latest = load_config();
+                        if let Some(ref mut active) = cfg_latest.active_temp_wallpaper {
+                            if active.id == *tid {
+                                if let Some(iso) = tw.get("revertAt").and_then(|v| v.as_str()) {
+                                    if let Some(ms) = parse_iso_utc_epoch_ms(iso) {
+                                        active.revert_at_epoch_ms = ms;
+                                    }
+                                }
+                                if let Some(v) = tw.get("version").and_then(|v| v.as_u64()) {
+                                    active.version = v;
+                                }
+                                if let Some(oa) = tw.get("originalAssetId").and_then(|v| v.as_str()) {
+                                    active.original_asset_id = Some(oa.to_string());
+                                }
+                                if let Some(ov) = tw.get("originalWallpaperVersion").and_then(|v| v.as_u64()) {
+                                    active.original_wallpaper_version = ov;
+                                }
+                                let _ = save_config(&cfg_latest);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // 8. Native WinRT Toast notification
@@ -929,7 +1421,25 @@ fn handle_ws_message(text: &str, server_url: &str, device_id: &str) {
             if let Some(tw) = msg.get("temporaryWallpaper") {
                 let status = tw.get("status").and_then(|v| v.as_str()).unwrap_or("");
                 let tid = tw.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                if matches!(status, "kept_permanent" | "reverted" | "superseded" | "declined")
+                if status == "expired_pending_revert" && !tid.is_empty() {
+                    // WIN-H6 + Self-Audit C1 FIX: Mark `revert_at_epoch_ms = 1` (NEVER `0`, which
+                    // `should_trigger_local_revert` treats as disabled!) so immediate revert runs
+                    // AND any transient Win32 failure is retried automatically by the 20s watchdog.
+                    let mut should_revert = false;
+                    if let Ok(_lock) = WindowsNamedMutexGuard::acquire(sync_apply_mutex_name(), 5_000) {
+                        let mut cfg = load_config();
+                        if let Some(ref mut active) = cfg.active_temp_wallpaper {
+                            if active.id == tid {
+                                active.revert_at_epoch_ms = 1;
+                                let _ = save_config(&cfg);
+                                should_revert = true;
+                            }
+                        }
+                    }
+                    if should_revert {
+                        run_temp_revert_check();
+                    }
+                } else if matches!(status, "kept_permanent" | "reverted" | "superseded" | "declined")
                     && !tid.is_empty()
                 {
                     if let Ok(_lock) = WindowsNamedMutexGuard::acquire(sync_apply_mutex_name(), 5_000)
@@ -941,6 +1451,26 @@ fn handle_ws_message(text: &str, server_url: &str, device_id: &str) {
                             .map(|a| a.id.as_str())
                             == Some(tid)
                         {
+                            // W-05 / Rule 6: On cross-device `kept_permanent`, promote the kept
+                            // wallpaper into `originals_dir()` so future temp sends revert to it!
+                            if status == "kept_permanent" {
+                                if let Some(ref kept_src) = cfg.last_applied_wallpaper_path {
+                                    let src_p = PathBuf::from(kept_src);
+                                    if is_valid_local_image(&src_p) {
+                                        if let Ok(bytes) = fs::read(&src_p) {
+                                            let ext = detect_ext(&bytes);
+                                            let dest = originals_dir()
+                                                .join(format!("original-kept-{}.{ext}", now_epoch_ms()));
+                                            if fs::write(&dest, &bytes).is_ok()
+                                                && is_valid_local_image(&dest)
+                                            {
+                                                cfg.original_wallpaper_path =
+                                                    Some(dest.to_string_lossy().into_owned());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             cfg.active_temp_wallpaper = None;
                             let _ = save_config(&cfg);
                         }
@@ -994,10 +1524,14 @@ pub fn run_sync_agent_forever() -> Result<(), String> {
     let mut backoff_secs: u64 = 1;
 
     loop {
+        // Flush any queued offline logout revocations even while logged out or after Account B login
+        let _ = flush_pending_logout_revocations(&default_token_vault_path());
+
         let cfg = load_config();
         let server_url = resolve_agent_server_url();
         let device_id = cfg.device_id.clone().filter(|s| !s.trim().is_empty());
         let tokens_loaded = load_tokens_from_path(&default_token_vault_path());
+        let ws_auth_generation = tokens_loaded.auth_generation;
 
         let (Some(srv), Some(dev_id), Some(_tokens)) =
             (server_url, device_id, tokens_loaded.tokens)
@@ -1062,9 +1596,7 @@ pub fn run_sync_agent_forever() -> Result<(), String> {
             Ok(ws_raw) => {
                 backoff_secs = 1;
                 let ws = Arc::new(ws_raw);
-                let _ = ws.send_text(
-                    &serde_json::json!({ "type": "bind_device", "deviceId": dev_id }).to_string(),
-                );
+                let _ = ws.send_text(&build_register_device_ws_frame(&dev_id));
 
                 {
                     let mut st = load_agent_state();
@@ -1087,14 +1619,13 @@ pub fn run_sync_agent_forever() -> Result<(), String> {
                             break;
                         }
                         elapsed_s += 1;
-                        // If user signed out, close socket cleanly right away
-                        if elapsed_s % 5 == 0
-                            && load_tokens_from_path(&default_token_vault_path())
-                                .tokens
-                                .is_none()
-                        {
-                            ping_ws.close();
-                            break;
+                        // If user signed out or switched accounts (auth_generation changed), close socket cleanly right away
+                        if elapsed_s % 5 == 0 {
+                            let check = load_tokens_from_path(&default_token_vault_path());
+                            if check.tokens.is_none() || check.auth_generation != ws_auth_generation {
+                                ping_ws.close();
+                                break;
+                            }
                         }
                         if elapsed_s % 20 == 0 {
                             if ping_ws.send_text(r#"{"type":"ping"}"#).is_err() {
@@ -1198,5 +1729,40 @@ mod tests {
             assert_eq!(sync_agent_mutex_name(), "Local\\PaneSyncAgentMutex_Test");
             assert_eq!(sync_apply_mutex_name(), "Local\\PaneSyncApplyMutex_Test");
         }
+    }
+
+    #[test]
+    fn uses_register_device_ws_protocol_skips_expired_and_deduplicates_delivery_ids() {
+        // D-08: Must emit canonical `register_device` WS frame accepted by server schema
+        let frame = build_register_device_ws_frame("dev-win-99");
+        let parsed: Value = serde_json::from_str(&frame).expect("valid json");
+        assert_eq!(parsed["type"], "register_device");
+        assert_eq!(parsed["deviceId"], "dev-win-99");
+
+        // Delivery expiry check
+        let now_ms = parse_iso_utc_epoch_ms("2026-12-22T12:00:00.000Z").unwrap();
+        assert!(is_delivery_expired(Some("2026-12-22T11:59:59.000Z"), now_ms));
+        assert!(is_delivery_expired(Some("2026-12-22T12:00:00.000Z"), now_ms));
+        assert!(!is_delivery_expired(Some("2026-12-22T12:02:00.000Z"), now_ms));
+        assert!(!is_delivery_expired(None, now_ms));
+
+        // Strict RFC3339 parser (offsets, fractional precision, leap years & invalid date rejection)
+        let utc_ms = parse_iso_utc_epoch_ms("2026-12-22T12:00:00.123456Z").unwrap();
+        let plus2_ms = parse_iso_utc_epoch_ms("2026-12-22T14:00:00.123+02:00").unwrap();
+        assert_eq!(utc_ms, plus2_ms);
+        assert!(parse_iso_utc_epoch_ms("2026-02-29T12:00:00Z").is_none()); // 2026 not leap year
+        assert!(parse_iso_utc_epoch_ms("2028-02-29T12:00:00Z").is_some()); // 2028 leap year
+        assert!(parse_iso_utc_epoch_ms("2026-13-45T99:99:99Z").is_none());
+
+        // Delivery ID deduplication vs superseded ring buffers stay strictly separated (D-15)
+        let mut st = SyncAgentState::default();
+        assert!(!has_applied_delivery_id(Some("del-abc-1"), &st));
+        record_applied_delivery_id(Some("del-abc-1"), &mut st);
+        assert!(has_applied_delivery_id(Some("del-abc-1"), &st));
+        assert!(!has_superseded_delivery_id(Some("del-abc-1"), &st));
+
+        record_superseded_delivery_id(Some("del-old-shadowed"), &mut st);
+        assert!(has_superseded_delivery_id(Some("del-old-shadowed"), &st));
+        assert!(!has_applied_delivery_id(Some("del-old-shadowed"), &st));
     }
 }

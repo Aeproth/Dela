@@ -13,12 +13,12 @@ if (parsed.port === '4000' || (!parsed.port && parsed.hostname === '127.0.0.1'))
 }
 
 const outPath = process.env.PANE_TEST_ACCOUNTS_FILE || '';
-const TEST_PASSWORD = process.env.PANE_TEST_DEFAULT_PASSWORD || 'PaneTestLocal123!';
+const TEST_PASSWORD = process.env.PANE_TEST_DEFAULT_PASSWORD || 'test123';
 
 const ACCOUNTS = [
-  { username: 'test_android', email: 'test_android@pane.local', displayName: 'Test Android (OnePlus)' },
-  { username: 'test_windows', email: 'test_windows@pane.local', displayName: 'Test Windows (PC)' },
-  { username: 'test_delete', email: 'test_delete@pane.local', displayName: 'Test Disposable Account' },
+  { username: 'mobil', email: 'test_android@pane.local', displayName: 'Mobil' },
+  { username: 'windows', email: 'test_windows@pane.local', displayName: 'Windows' },
+  { username: 'test_delete', email: 'test_delete@pane.local', displayName: 'Test Disposable Account', password: process.env.PANE_TEST_DELETE_PASSWORD || 'PaneTestLocal123!' },
 ];
 
 async function reqJson(method, urlPath, { token, body } = {}) {
@@ -41,12 +41,19 @@ async function reqJson(method, urlPath, { token, body } = {}) {
 }
 
 async function ensureUser(acct) {
+  const effectivePassword = acct.password || TEST_PASSWORD;
+  const loginFirst = await reqJson('POST', '/api/auth/login', {
+    body: { identifier: acct.username, password: effectivePassword },
+  });
+  if (loginFirst.status === 200) {
+    return { ...loginFirst.json, created: false };
+  }
   const reg = await reqJson('POST', '/api/auth/register', {
     body: {
       username: acct.username,
       email: acct.email,
       displayName: acct.displayName,
-      password: TEST_PASSWORD,
+      password: effectivePassword,
       acceptTerms: true,
     },
   });
@@ -54,13 +61,7 @@ async function ensureUser(acct) {
     return { ...reg.json, created: true };
   }
   if (reg.status === 409) {
-    const login = await reqJson('POST', '/api/auth/login', {
-      body: { identifier: acct.username, password: TEST_PASSWORD },
-    });
-    if (login.status !== 200) {
-      throw new Error(`Failed signing in existing test account ${acct.username}: HTTP ${login.status}`);
-    }
-    return { ...login.json, created: false };
+    throw new Error(`Failed signing in existing test account ${acct.username}: HTTP ${loginFirst.status}`);
   }
   throw new Error(`Failed registering ${acct.username}: HTTP ${reg.status} ${JSON.stringify(reg.json)}`);
 }
@@ -100,8 +101,8 @@ async function main() {
     users[acct.username] = await ensureUser(acct);
   }
 
-  const androidUser = users.test_android;
-  const winUser = users.test_windows;
+  const androidUser = users.mobil;
+  const winUser = users.windows;
   const delUser = users.test_delete;
 
   await ensureFriends(androidUser, winUser);

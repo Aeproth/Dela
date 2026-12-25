@@ -12,6 +12,7 @@ import type {
   SharedWallpaperRecord,
 } from '@pane/shared';
 import { api } from '../../lib/api.js';
+import { backgroundSync } from '../../lib/background-sync.js';
 import { getExistingLocalDeviceId } from '../../lib/device.js';
 import {
   applyOriginalWallpaperLocally,
@@ -45,6 +46,7 @@ export function MySharedWallpaperCard({
   const [restoring, setRestoring] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pendingTarget, setPendingTarget] = useState<'both' | 'home' | 'lock'>('both');
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const previewUrl = useAuthenticatedImage(shared?.assetUrl ?? null);
@@ -79,18 +81,21 @@ export function MySharedWallpaperCard({
     file: File,
     sourceLabel: 'imported' | 'personal_canvas' | 'permanent_pane' = 'imported',
     autoApplyToDevice = true,
+    target: 'both' | 'home' | 'lock' = 'both',
   ) {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
       const asset = await api.uploadAsset(file, 'wallpaper');
-      const res = await api.upsertMySharedWallpaper({
-        assetId: asset.id,
-        sharingEnabled: shared ? shared.sharingEnabled : true,
-        sourceLabel,
-      });
-      setShared(res.sharedWallpaper);
+      if (target !== 'lock' || !shared) {
+        const res = await api.upsertMySharedWallpaper({
+          assetId: asset.id,
+          sharingEnabled: shared ? shared.sharingEnabled : true,
+          sourceLabel,
+        });
+        setShared(res.sharedWallpaper);
+      }
 
       if (autoApplyToDevice && isNative) {
         try {
@@ -98,15 +103,25 @@ export function MySharedWallpaperCard({
             assetId: asset.id,
             blob: file,
             os: capabilities?.os,
-            target: 'both',
+            target,
           });
           if (outcome.applied) {
             if (capabilities?.os === 'android') {
-              setNotice(
-                outcome.lockApplied
-                  ? 'Wallpaper updated on Home & Lock screen.'
-                  : 'Home screen wallpaper updated (Lock screen restricted by OS).',
-              );
+              if (target === 'home') {
+                setNotice('Home screen original wallpaper updated.');
+              } else if (target === 'lock') {
+                setNotice(
+                  outcome.lockApplied
+                    ? 'Lock screen original wallpaper updated.'
+                    : 'Saved Lock screen original backup (OS restricted direct apply).',
+                );
+              } else {
+                setNotice(
+                  outcome.lockApplied
+                    ? 'Wallpaper updated on Home & Lock screen.'
+                    : 'Home screen wallpaper updated (Lock screen restricted by OS).',
+                );
+              }
             } else {
               setNotice('Wallpaper updated.');
             }
@@ -136,8 +151,15 @@ export function MySharedWallpaperCard({
   async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    await uploadAndSaveWallpaper(file, 'imported', true);
+    const selectedTarget = pendingTarget;
+    setPendingTarget('both');
+    await uploadAndSaveWallpaper(file, 'imported', true, selectedTarget);
     if (inputRef.current) inputRef.current.value = '';
+  }
+
+  function openPickerForTarget(target: 'both' | 'home' | 'lock') {
+    setPendingTarget(target);
+    inputRef.current?.click();
   }
 
   async function handleImportDesktopWallpaper() {
@@ -228,22 +250,33 @@ export function MySharedWallpaperCard({
       }
 
       // Desktop (Windows/macOS/Linux) OS restoration from verified saved original backup
-      const outcome = await restoreOriginalWallpaper();
-      if (!outcome.applied) {
-        setError('The operating system did not confirm wallpaper restoration.');
-        return;
-      }
-
       if (activeTemp?.id) {
-        await clearActiveTempWallpaper(activeTemp.id, false, false).catch(() => {});
-        if (typeof api.confirmTemporaryWallpaperReverted === 'function') {
-          await api
-            .confirmTemporaryWallpaperReverted(activeTemp.id, {
-              reverted: true,
-              homeRestored: true,
-              lockRestored: false,
-            })
-            .catch(() => {});
+        backgroundSync.markTempRevertStarted(activeTemp.id);
+      }
+      let desktopRestored = false;
+      try {
+        const outcome = await restoreOriginalWallpaper(false);
+        if (!outcome.applied) {
+          setError('The operating system did not confirm wallpaper restoration.');
+          return;
+        }
+        desktopRestored = true;
+
+        if (activeTemp?.id) {
+          await clearActiveTempWallpaper(activeTemp.id, false, false).catch(() => {});
+          if (typeof api.confirmTemporaryWallpaperReverted === 'function') {
+            await api
+              .confirmTemporaryWallpaperReverted(activeTemp.id, {
+                reverted: true,
+                homeRestored: true,
+                lockRestored: false,
+              })
+              .catch(() => {});
+          }
+        }
+      } finally {
+        if (activeTemp?.id) {
+          backgroundSync.markTempRevertFinished(activeTemp.id, desktopRestored);
         }
       }
 
@@ -346,11 +379,46 @@ export function MySharedWallpaperCard({
               type="button"
               className="pane-button pane-button--primary"
               disabled={controlsDisabled}
-              onClick={() => inputRef.current?.click()}
+              onClick={() => openPickerForTarget('both')}
             >
               <Upload size={15} /> {busy ? 'Applying…' : 'Change Wallpaper'}
             </button>
           </div>
+
+          {isAndroidNative && (
+            <div className="featured-wallpaper-card__actions">
+              <button
+                type="button"
+                className="pane-button pane-button--secondary minimal-sm-btn"
+                disabled={controlsDisabled}
+                onClick={() => openPickerForTarget('home')}
+              >
+                Home Original
+              </button>
+              <button
+                type="button"
+                className="pane-button pane-button--secondary minimal-sm-btn"
+                disabled={controlsDisabled}
+                onClick={() => openPickerForTarget('lock')}
+              >
+                Lock Original
+              </button>
+            </div>
+          )}
+
+          {isAndroidNative && (
+            <p
+              style={{
+                margin: 0,
+                fontSize: 12,
+                color: 'var(--text-secondary)',
+                lineHeight: 1.4,
+              }}
+            >
+              Android cannot read system wallpapers automatically. Live wallpapers,
+              launcher crop, and manufacturer effects may not restore identically.
+            </p>
+          )}
 
           {(shared || isDesktopNative) && (
             <div className="featured-wallpaper-card__actions">

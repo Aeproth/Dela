@@ -105,6 +105,7 @@ import {
   getPlatformCapabilities,
   isTauriRuntime,
   refreshAndroidStickyWidget,
+  saveImageToGalleryOrPictures,
 } from '../../lib/platform.js';
 import { realtimeClient } from '../../lib/realtime.js';
 import {
@@ -255,6 +256,7 @@ export function PaneStudioView({
   const [exporting, setExporting] = useState(false);
   const [applyingWall, setApplyingWall] = useState(false);
   const [sendingPane, setSendingPane] = useState(false);
+  const sendingPaneRef = useRef(false);
   const [sendStatus, setSendStatus] = useState<{
     tone: 'success' | 'info' | 'error';
     text: string;
@@ -992,7 +994,16 @@ export function PaneStudioView({
             : typeof (err as { status?: unknown })?.status === 'number'
               ? (err as { status: number }).status
               : null;
-        if (status !== null && status >= 400 && status < 500) {
+        // Only drop permanently invalid client ops (400/403/404/413/422) — NEVER discard
+        // unsent user strokes on transient 401/408/429 failures!
+        if (
+          status !== null &&
+          (status === 400 ||
+            status === 403 ||
+            status === 404 ||
+            status === 413 ||
+            status === 422)
+        ) {
           acknowledgePendingOps(
             paneId,
             inputs.map((i) => i.clientOpId),
@@ -1131,11 +1142,60 @@ export function PaneStudioView({
   function cancelActiveSinglePointerInteraction() {
     const active = interactionRef.current;
     interactionRef.current = null;
-    if (active?.mode === 'draw') {
+    if (!active) return;
+    if (active.mode === 'draw') {
       setPreviewObj(null);
       realtimeClient.sendLiveStroke(paneId, null);
-    } else if (active?.mode === 'shape') {
+    } else if (active.mode === 'shape') {
       setPreviewObj(null);
+    } else if (active.mode === 'move') {
+      // Revert optimistic local drag so a 2-finger pinch interrupting a move never diverges
+      // Studio's visual canvas from the server/recipient state.
+      setCanvasState((prev) => {
+        const obj = prev.objects[active.objectId];
+        if (!obj) return prev;
+        return {
+          ...prev,
+          objects: {
+            ...prev.objects,
+            [active.objectId]: { ...obj, x: active.origX, y: active.origY },
+          },
+        };
+      });
+    } else if (active.mode === 'resize') {
+      setCanvasState((prev) => {
+        const obj = prev.objects[active.objectId];
+        if (!obj) return prev;
+        const reverted: CanvasObject =
+          active.boxKind === 'shape' || active.boxKind === 'centered_box'
+            ? ({
+                ...obj,
+                x: active.origX,
+                y: active.origY,
+                width: active.origWidth,
+                height: active.origHeight,
+              } as CanvasObject)
+            : ({ ...obj, scale: active.origScale } as CanvasObject);
+        return {
+          ...prev,
+          objects: {
+            ...prev.objects,
+            [active.objectId]: reverted,
+          },
+        };
+      });
+    } else if (active.mode === 'rotate') {
+      setCanvasState((prev) => {
+        const obj = prev.objects[active.objectId];
+        if (!obj) return prev;
+        return {
+          ...prev,
+          objects: {
+            ...prev.objects,
+            [active.objectId]: { ...obj, rotation: active.origRotation },
+          },
+        };
+      });
     }
   }
 
@@ -1472,9 +1532,22 @@ export function PaneStudioView({
 
       let patch: Partial<CanvasObject>;
       if (active.boxKind === 'shape') {
+        // FE-13: Keep shape center fixed during resize and clamp within schema [-2, 2] bounds
+        const rawW = active.origWidth * factor;
+        const rawH = active.origHeight * factor;
+        const clampedW = Number(Math.max(-1.8, Math.min(1.8, rawW)).toFixed(4));
+        const clampedH = Number(Math.max(-1.8, Math.min(1.8, rawH)).toFixed(4));
+        const nextX = Number(
+          Math.max(-1.5, Math.min(1.5, active.cx - clampedW / 2)).toFixed(4),
+        );
+        const nextY = Number(
+          Math.max(-1.5, Math.min(1.5, active.cy - clampedH / 2)).toFixed(4),
+        );
         patch = {
-          width: Number((active.origWidth * factor).toFixed(4)),
-          height: Number((active.origHeight * factor).toFixed(4)),
+          x: nextX,
+          y: nextY,
+          width: clampedW,
+          height: clampedH,
         };
       } else if (active.boxKind === 'centered_box') {
         const nextW = Number(
@@ -1634,7 +1707,12 @@ export function PaneStudioView({
     if (active.mode === 'resize' && active.lastPatch) {
       const prevPatch: Partial<CanvasObject> =
         active.boxKind === 'shape'
-          ? { width: active.origWidth, height: active.origHeight }
+          ? {
+              x: active.origX,
+              y: active.origY,
+              width: active.origWidth,
+              height: active.origHeight,
+            }
           : active.boxKind === 'centered_box'
             ? {
                 x: active.origX,
@@ -1812,7 +1890,10 @@ export function PaneStudioView({
     if (!existing || existing.deleted) return;
     const prevPatch: Record<string, unknown> = {};
     for (const key of Object.keys(patch)) {
-      prevPatch[key] = (existing as unknown as Record<string, unknown>)[key];
+      // FE-05: Serialize absent nullable fields (e.g. `filter`) as `null` instead of `undefined`
+      // so JSON.stringify preserves the key when sending Undo ops back to the server.
+      const prevVal = (existing as unknown as Record<string, unknown>)[key];
+      prevPatch[key] = prevVal === undefined ? null : prevVal;
     }
     const op: CanvasOp = {
       opId: makeId(),
@@ -1919,20 +2000,27 @@ export function PaneStudioView({
     }
   }
 
-  function handleConfirmText(draft: TextDraft) {
-    if (!canEdit) return;
+  function commitTextDraftToCanvas(draft: TextDraft): {
+    nextState: CanvasState;
+    commitPromise: Promise<void>;
+  } | null {
+    if (!canEdit) return null;
+    const trimmed = draft.content.trim();
+    if (!trimmed) return null;
+    const normalizedDraft: TextDraft = { ...draft, content: trimmed };
+
     if (editingTextId) {
       const existing = canvasState.objects[editingTextId];
       if (existing && existing.type === 'text') {
         const nextPatch: Partial<TextObject> = {
-          content: draft.content,
-          color: draft.color,
-          backgroundColor: draft.backgroundColor,
-          fontFamily: draft.fontFamily,
-          fontSize: draft.fontSize,
-          align: draft.align,
-          x: draft.x ?? existing.x,
-          y: draft.y ?? existing.y,
+          content: normalizedDraft.content,
+          color: normalizedDraft.color,
+          backgroundColor: normalizedDraft.backgroundColor,
+          fontFamily: normalizedDraft.fontFamily,
+          fontSize: normalizedDraft.fontSize,
+          align: normalizedDraft.align,
+          x: normalizedDraft.x ?? existing.x,
+          y: normalizedDraft.y ?? existing.y,
         };
         const prevPatch: Partial<TextObject> = {
           content: existing.content,
@@ -1962,24 +2050,26 @@ export function PaneStudioView({
             nextPatch,
           }),
         );
-        void commitOps([op]);
+        closeTextEditor();
+        const nextState = applyCanvasOp(canvasState, op);
+        return { nextState, commitPromise: commitOps([op]) };
       }
       closeTextEditor();
-      return;
+      return null;
     }
 
     const obj: TextObject = {
       id: makeId(),
       type: 'text',
       authorId: userId,
-      content: draft.content,
-      color: draft.color,
-      backgroundColor: draft.backgroundColor,
-      fontFamily: draft.fontFamily,
-      fontSize: draft.fontSize,
-      align: draft.align,
-      x: draft.x ?? 0.5,
-      y: draft.y ?? 0.45,
+      content: normalizedDraft.content,
+      color: normalizedDraft.color,
+      backgroundColor: normalizedDraft.backgroundColor,
+      fontFamily: normalizedDraft.fontFamily,
+      fontSize: normalizedDraft.fontSize,
+      align: normalizedDraft.align,
+      x: normalizedDraft.x ?? 0.5,
+      y: normalizedDraft.y ?? 0.45,
       scale: 1,
       rotation: 0,
       deleted: false,
@@ -1998,7 +2088,12 @@ export function PaneStudioView({
     setTool('select');
     setSelectedId(obj.id);
     closeTextEditor();
-    void commitOps([op]);
+    const nextState = applyCanvasOp(canvasState, op);
+    return { nextState, commitPromise: commitOps([op]) };
+  }
+
+  function handleConfirmText(draft: TextDraft) {
+    commitTextDraftToCanvas(draft);
   }
 
   function placeEmojiOrSticker(kind: 'emoji' | 'sticker', value: string) {
@@ -2117,7 +2212,20 @@ export function PaneStudioView({
     const prevCrop = canvasState.backgroundCrop;
     const prevBgColor = canvasState.backgroundColor ?? null;
     const prevFilter = canvasState.backgroundFilter ?? null;
-    const op: CanvasOp = {
+    // FE-04: Clear leftover edits from the previous photo with a single undoable replace action
+    const clearedIds = getVisibleCanvasObjects(canvasState).map((o) => o.id);
+    const now = new Date().toISOString();
+    const ops: CanvasOp[] = clearedIds.map((objId) => ({
+      opId: makeId(),
+      paneId,
+      actorId: userId,
+      clientOpId: makeId(),
+      opType: 'delete_object',
+      targetObjectId: objId,
+      payload: {},
+      createdAt: now,
+    }));
+    ops.push({
       opId: makeId(),
       paneId,
       actorId: userId,
@@ -2130,22 +2238,37 @@ export function PaneStudioView({
         backgroundColor: null,
         backgroundFilter: null,
       },
-      createdAt: new Date().toISOString(),
-    };
+      createdAt: now,
+    });
     setHistory((h) =>
-      pushUndoAction(h, {
-        kind: 'set_background',
-        prevBackgroundAssetId: prevBgId,
-        prevBackgroundCrop: prevCrop,
-        prevBackgroundColor: prevBgColor,
-        prevBackgroundFilter: prevFilter,
-        nextBackgroundAssetId: sharedAssetId,
-        nextBackgroundCrop: null,
-        nextBackgroundColor: null,
-        nextBackgroundFilter: null,
-      }),
+      pushUndoAction(
+        h,
+        clearedIds.length > 0
+          ? {
+              kind: 'replace_with_fresh_photo',
+              clearedObjectIds: clearedIds,
+              prevBackgroundAssetId: prevBgId,
+              prevBackgroundCrop: prevCrop,
+              prevBackgroundColor: prevBgColor,
+              prevBackgroundFilter: prevFilter,
+              nextBackgroundAssetId: sharedAssetId,
+            }
+          : {
+              kind: 'set_background',
+              prevBackgroundAssetId: prevBgId,
+              prevBackgroundCrop: prevCrop,
+              prevBackgroundColor: prevBgColor,
+              prevBackgroundFilter: prevFilter,
+              nextBackgroundAssetId: sharedAssetId,
+              nextBackgroundCrop: null,
+              nextBackgroundColor: null,
+              nextBackgroundFilter: null,
+            },
+      ),
     );
-    void commitOps([op]);
+    setSelectedId(null);
+    setPreviewObj(null);
+    void commitOps(ops);
   }
 
   function handleApplyCrop(crop: BackgroundCrop | null) {
@@ -2266,17 +2389,39 @@ export function PaneStudioView({
 
     const currentObj = visible[idx]!;
     const neighborObj = visible[targetIdx]!;
-    const currentZ = typeof currentObj.zIndex === 'number' ? currentObj.zIndex : idx;
-    const neighborZ =
-      typeof neighborObj.zIndex === 'number' ? neighborObj.zIndex : targetIdx;
+    // FE-02: Compute effective zIndex from full `objectOrder` (NOT filtered `visible` index),
+    // and ensure prevPatch always holds a concrete integer (never `undefined` dropped by JSON)
+    // so Forward/Back & Undo stay 100% consistent after erasing/deleting objects!
+    const effectiveZ = (obj: CanvasObject): number => {
+      if (typeof obj.zIndex === 'number') return obj.zIndex;
+      const ord = canvasState.objectOrder.indexOf(obj.id);
+      return ord >= 0 ? ord : 0;
+    };
+    const currentZ = effectiveZ(currentObj);
+    const neighborZ = effectiveZ(neighborObj);
     const nextZ =
       direction === 'forward'
         ? Math.max(currentZ + 1, neighborZ + 1)
         : Math.min(currentZ - 1, neighborZ - 1);
 
-    const prevPatch: Partial<CanvasObject> = { zIndex: currentObj.zIndex };
+    const prevPatch: Partial<CanvasObject> = { zIndex: currentZ };
     const nextPatch: Partial<CanvasObject> = { zIndex: nextZ };
-    const op: CanvasOp = {
+    const now = new Date().toISOString();
+    const ops: CanvasOp[] = [];
+    // If neighbor has no explicit zIndex yet, anchor it explicitly so its relative order never drifts
+    if (typeof neighborObj.zIndex !== 'number') {
+      ops.push({
+        opId: makeId(),
+        paneId,
+        actorId: userId,
+        clientOpId: makeId(),
+        opType: 'update_object',
+        targetObjectId: neighborObj.id,
+        payload: { patch: { zIndex: neighborZ } },
+        createdAt: now,
+      });
+    }
+    ops.push({
       opId: makeId(),
       paneId,
       actorId: userId,
@@ -2284,8 +2429,8 @@ export function PaneStudioView({
       opType: 'update_object',
       targetObjectId: currentObj.id,
       payload: { patch: nextPatch },
-      createdAt: new Date().toISOString(),
-    };
+      createdAt: now,
+    });
     setHistory((h) =>
       pushUndoAction(h, {
         kind: 'update_object',
@@ -2294,7 +2439,7 @@ export function PaneStudioView({
         nextPatch,
       }),
     );
-    void commitOps([op]);
+    void commitOps(ops);
   }
 
   function handleSetBlankBackgroundColor(nextColor: '#000000' | '#ffffff') {
@@ -2350,7 +2495,9 @@ export function PaneStudioView({
       canvasState.backgroundFilter && !isDefaultImageFilter(canvasState.backgroundFilter),
     );
     const hadCrop = Boolean(canvasState.backgroundCrop);
-    if (visibleIds.length === 0 && !hadFilter && !hadCrop) {
+    // FE-12: Only emit set_background when collaborator has wallpaper permission (`canEditWall`)
+    const resetBackground = canEditWall && (hadFilter || hadCrop);
+    if (visibleIds.length === 0 && !resetBackground) {
       setShowClearAllConfirm(false);
       return;
     }
@@ -2367,7 +2514,7 @@ export function PaneStudioView({
       createdAt: now,
     }));
 
-    if (hadFilter || hadCrop) {
+    if (resetBackground) {
       ops.push({
         opId: makeId(),
         paneId,
@@ -2386,14 +2533,22 @@ export function PaneStudioView({
     }
 
     setHistory((h) =>
-      pushUndoAction(h, {
-        kind: 'clear_all_edits',
-        objectIds: visibleIds,
-        backgroundAssetId: canvasState.backgroundAssetId,
-        prevBackgroundCrop: canvasState.backgroundCrop,
-        prevBackgroundFilter: canvasState.backgroundFilter ?? null,
-        prevBackgroundColor: canvasState.backgroundColor ?? null,
-      }),
+      pushUndoAction(
+        h,
+        resetBackground
+          ? {
+              kind: 'clear_all_edits',
+              objectIds: visibleIds,
+              backgroundAssetId: canvasState.backgroundAssetId,
+              prevBackgroundCrop: canvasState.backgroundCrop,
+              prevBackgroundFilter: canvasState.backgroundFilter ?? null,
+              prevBackgroundColor: canvasState.backgroundColor ?? null,
+            }
+          : {
+              kind: 'clear_objects',
+              objectIds: visibleIds,
+            },
+      ),
     );
     setSelectedId(null);
     setPreviewObj(null);
@@ -2445,26 +2600,39 @@ export function PaneStudioView({
     }
   }
 
+  async function flushPendingOpsForPane(targetPaneId: string) {
+    const queued = pruneInvalidPendingOps(targetPaneId);
+    if (queued.length > 0) {
+      for (let i = 0; i < queued.length; i += 50) {
+        const chunk = queued.slice(i, i + 50);
+        const res = await api.appendOps(targetPaneId, chunk);
+        acknowledgePendingOps(
+          targetPaneId,
+          chunk.map((q) => q.clientOpId),
+        );
+        lastSeqRef.current = Math.max(lastSeqRef.current, res.currentSeq);
+      }
+    }
+  }
+
   async function sendPaneToRecipient(targetRecipient: PublicUserProfile) {
-    if (!pane) return;
+    if (!pane || sendingPaneRef.current) return;
+    sendingPaneRef.current = true;
     setSendingPane(true);
     setBanner(null);
     setWallNotice(null);
     setSendStatus(null);
     try {
-      // Flush any valid locally queued offline drawing ops in chunks <= 50 before sending
-      const queued = pruneInvalidPendingOps(pane.id);
-      if (queued.length > 0) {
-        for (let i = 0; i < queued.length; i += 50) {
-          const chunk = queued.slice(i, i + 50);
-          const res = await api.appendOps(pane.id, chunk);
-          acknowledgePendingOps(
-            pane.id,
-            chunk.map((q) => q.clientOpId),
-          );
-          lastSeqRef.current = Math.max(lastSeqRef.current, res.currentSeq);
+      // Auto-commit any in-progress live text caption so users who tap "Skicka Pane"
+      // directly after typing never send a blank/missing caption.
+      if (showTextModal && liveTextDraft && liveTextDraft.content.trim().length > 0) {
+        const committed = commitTextDraftToCanvas(liveTextDraft);
+        if (committed) {
+          await committed.commitPromise;
         }
       }
+      // Flush any valid locally queued offline drawing ops in chunks <= 50 before sending
+      await flushPendingOpsForPane(pane.id);
 
       const result = await api.sendPane(pane.id, targetRecipient.id);
       setSendStatus(formatSendPaneStatus(result));
@@ -2475,6 +2643,7 @@ export function PaneStudioView({
         text: err instanceof Error ? err.message : 'Failed to send Pane',
       });
     } finally {
+      sendingPaneRef.current = false;
       setSendingPane(false);
     }
   }
@@ -2491,13 +2660,24 @@ export function PaneStudioView({
     setWallNotice(null);
     setSendStatus(null);
     try {
+      let effectiveCanvasState = canvasState;
+      if (showTextModal && liveTextDraft && liveTextDraft.content.trim().length > 0) {
+        const committed = commitTextDraftToCanvas(liveTextDraft);
+        if (committed) {
+          effectiveCanvasState = committed.nextState;
+          await committed.commitPromise;
+        }
+      }
       const caps = await getPlatformCapabilities();
       if (caps.os === 'android') {
+        // FE-09: Flush unsynced local ops BEFORE fetching server surface for Android wallpaper!
+        await flushPendingOpsForPane(pane.id);
         const wallSurface = await api.getPaneSurface(pane.id, 'android_wallpaper');
         const res = await applyAndroidWallpaperSurface({
           paneId: pane.id,
           target: 'both',
           surface: wallSurface,
+          isPermanentOriginal: isPersonalPane,
         });
         const widgetSurface = await api
           .getPaneSurface(pane.id, 'android_sticky_widget')
@@ -2514,7 +2694,7 @@ export function PaneStudioView({
 
       const cfg = await getNativeConfig();
       const blob = await exportCanvasToPngBlob(
-        canvasState,
+        effectiveCanvasState,
         pane.aspectRatio,
         bgImageEl,
         assetImages,
@@ -2522,7 +2702,7 @@ export function PaneStudioView({
       const res = await applyDesktopWallpaper({
         pngBlob: blob,
         paneId: pane.id,
-        seq: Math.max(canvasState.lastSeq, pane.currentSeq),
+        seq: Math.max(effectiveCanvasState.lastSeq, pane.currentSeq),
         monitorId: cfg.monitorId,
         fit: cfg.wallpaperFit,
       });
@@ -2538,26 +2718,40 @@ export function PaneStudioView({
     if (!pane) return;
     setExporting(true);
     setBanner(null);
+    setWallNotice(null);
     try {
+      let effectiveCanvasState = canvasState;
+      if (showTextModal && liveTextDraft && liveTextDraft.content.trim().length > 0) {
+        const committed = commitTextDraftToCanvas(liveTextDraft);
+        if (committed) {
+          effectiveCanvasState = committed.nextState;
+          await committed.commitPromise;
+        }
+      }
       const blob = await exportCanvasToPngBlob(
-        canvasState,
+        effectiveCanvasState,
         pane.aspectRatio,
         bgImageEl,
         assetImages,
       );
-      const url = URL.createObjectURL(blob);
       const safeName =
         pane.title
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '-')
           .replace(/^-|-$/g, '') || 'pane';
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = `${safeName}.png`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      // FE-01: Use native gallery/Pictures save on Android (MediaStore) and Windows Tauri,
+      // falling back to browser download on web, with clear user feedback.
+      const saved = await saveImageToGalleryOrPictures({
+        blob,
+        fileName: `${safeName}.png`,
+        os: capabilities?.os,
+      });
+      const destLabel =
+        saved.path ??
+        (saved.method === 'android-mediastore'
+          ? 'Gallery (Pictures/Pane)'
+          : saved.fileName ?? 'Downloads');
+      setWallNotice(`Saved HD PNG to ${destLabel}.`);
     } catch (err) {
       setBanner(err instanceof Error ? err.message : 'PNG export failed');
     } finally {

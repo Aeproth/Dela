@@ -398,7 +398,9 @@ object PaneCanvasRenderer {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
             colorFilter = buildColorMatrixFilter(filter)
         }
-        val fisheyeStrength = filter?.fisheye ?: 0f
+        val fisheyeStrength = filter?.let {
+            if (it.preset == "fisheye" && it.fisheye <= 0.005f) 0.65f else it.fisheye
+        } ?: 0f
         if (fisheyeStrength > 0.005f) {
             val cropped = if (sx == 0 && sy == 0 && sw == image.width && sh == image.height) {
                 image
@@ -417,13 +419,19 @@ object PaneCanvasRenderer {
     }
 
     private fun typefaceFor(family: String, bold: Boolean = true): Typeface {
+        val style = when {
+            family == "handwritten" && bold -> Typeface.BOLD_ITALIC
+            family == "handwritten" -> Typeface.ITALIC
+            bold -> Typeface.BOLD
+            else -> Typeface.NORMAL
+        }
         val base = when (family) {
             "serif" -> Typeface.SERIF
             "mono" -> Typeface.MONOSPACE
-            "handwritten" -> Typeface.create("cursive", if (bold) Typeface.BOLD else Typeface.NORMAL)
+            "handwritten" -> Typeface.create("cursive", style)
             else -> Typeface.SANS_SERIF
         }
-        return Typeface.create(base, if (bold) Typeface.BOLD else Typeface.NORMAL)
+        return Typeface.create(base, style)
     }
 
     private fun buildSmoothPath(points: List<NormalizedPoint>, width: Float, height: Float): Path {
@@ -656,7 +664,8 @@ object PaneCanvasRenderer {
             }
         }
 
-        val lines = text.content.split('\n')
+        val maxWrapWidth = max(fontPx * 2f, (width * 0.86f) / max(0.25f, text.scale))
+        val lines = wrapTextLines(text.content, maxWrapWidth) { segment -> textPaint.measureText(segment) }
         val lineHeight = fontPx * 1.28f
         val maxWidth = max(fontPx, lines.maxOfOrNull { textPaint.measureText(it) } ?: fontPx)
         val totalHeight = lines.size * lineHeight
@@ -693,6 +702,62 @@ object PaneCanvasRenderer {
         }
 
         canvas.restore()
+    }
+
+    /**
+     * Word-wraps text matching Web Studio's `canvas-renderer.ts` (`width * 0.86`) so long captions
+     * never clip off the left/right edges of Android wallpapers.
+     */
+    internal fun wrapTextLines(
+        content: String,
+        maxWidthPx: Float,
+        measure: (String) -> Float,
+    ): List<String> {
+        val safeMax = max(16f, maxWidthPx)
+        val result = mutableListOf<String>()
+        val paragraphs = content.split('\n')
+        for (para in paragraphs) {
+            if (para.isEmpty()) {
+                result.add("")
+                continue
+            }
+            val words = para.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (words.isEmpty()) {
+                result.add("")
+                continue
+            }
+            var current = ""
+            for (word in words) {
+                val candidate = if (current.isEmpty()) word else "$current $word"
+                if (measure(candidate) <= safeMax) {
+                    current = candidate
+                } else {
+                    if (current.isNotEmpty()) {
+                        result.add(current)
+                        current = ""
+                    }
+                    if (measure(word) <= safeMax) {
+                        current = word
+                    } else {
+                        var chunk = ""
+                        for (ch in word) {
+                            val nextChunk = chunk + ch
+                            if (chunk.isNotEmpty() && measure(nextChunk) > safeMax) {
+                                result.add(chunk)
+                                chunk = ch.toString()
+                            } else {
+                                chunk = nextChunk
+                            }
+                        }
+                        current = chunk
+                    }
+                }
+            }
+            if (current.isNotEmpty()) {
+                result.add(current)
+            }
+        }
+        return if (result.isEmpty()) listOf("") else result
     }
 
     private fun drawEmoji(

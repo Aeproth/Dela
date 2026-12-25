@@ -33,11 +33,27 @@ object PaneWallpaperStateLock {
  */
 class PaneTrustStore(
     context: Context,
-    tokenCipher: PaneTokenCipher = AndroidKeystoreTokenCipher(),
+    tokenCipher: PaneTokenCipher = AndroidKeystoreTokenCipher(
+        isDeviceUnlockedProvider = { isDeviceUnlocked(context.applicationContext) },
+    ),
 ) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val tokenVault = PaneTokenVault(SharedPrefsSyncKeyValueStore(prefs), tokenCipher)
+    private val authPrefs = appContext.getSharedPreferences(AUTH_VAULT_PREFS_NAME, Context.MODE_PRIVATE)
+    private val tokenVault = PaneTokenVault(
+        kv = SharedPrefsSyncKeyValueStore(authPrefs),
+        cipher = tokenCipher,
+        singleBundleEnvelope = true,
+    )
+    private val legacyPrefsVault = PaneTokenVault(
+        kv = SharedPrefsSyncKeyValueStore(prefs),
+        cipher = tokenCipher,
+        singleBundleEnvelope = false,
+    )
+    private val pendingLogoutQueue = PanePendingLogoutQueue(
+        kv = SharedPrefsSyncKeyValueStore(authPrefs),
+        cipher = tokenCipher,
+    )
 
     private val cacheRoot = File(appContext.filesDir, "pane_cache").apply { mkdirs() }
     private val assetsDir = File(cacheRoot, "assets").apply { mkdirs() }
@@ -46,6 +62,9 @@ class PaneTrustStore(
 
     companion object {
         private const val PREFS_NAME = "pane_native_sync_store"
+        private const val AUTH_VAULT_PREFS_NAME = "pane_auth_vault_v1"
+        private const val KEY_AUTH_GENERATION = "auth_generation"
+        private val authGenerationLock = Any()
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_USER_ID = "user_id"
@@ -70,39 +89,51 @@ class PaneTrustStore(
         private const val KEY_LATEST_ORIGINAL_ASSET_ID = "latest_original_asset_id"
         private const val KEY_FCM_DEPRIORITIZED_COUNT = "fcm_deprioritized_count"
         private const val KEY_FCM_LAST_DEPRIORITIZED_AT = "fcm_last_deprioritized_at"
+        private const val KEY_APPLIED_DELIVERY_IDS_JSON = "applied_delivery_ids_json"
+        private const val KEY_SUPERSEDED_DELIVERY_IDS_JSON = "superseded_delivery_ids_json"
+        private const val KEY_SYNC_RECHECK_REQUESTED = "sync_recheck_requested"
+        private const val KEY_DEBUG_LAN_LOCKOUT = "debug_lan_lockout"
+        private const val KEY_CORRUPT_RETRY_MAP = "corrupt_retry_map"
+        private const val KEY_WAITING_FOR_ORIGINAL = "waiting_for_original"
+        private const val MAX_APPLIED_DELIVERY_IDS = 50
         private const val MAX_ASSET_BYTES = 20 * 1024 * 1024 // 20 MB cap
         private const val MAX_CACHED_ASSETS = 60
         private const val STREAM_BUFFER_BYTES = 16 * 1024
+
+        /**
+         * Direct Boot safety check: returns `false` ONLY when Android confirms the user's
+         * Credential Encrypted (CE) storage has not been unlocked yet after reboot.
+         */
+        fun isDeviceUnlocked(context: Context): Boolean {
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.N) return true
+            return runCatching {
+                val um = context.applicationContext.getSystemService(Context.USER_SERVICE) as? android.os.UserManager
+                um?.isUserUnlocked ?: true
+            }.getOrDefault(true)
+        }
     }
 
-    fun saveSession(
+    fun getAuthGeneration(): Long = synchronized(authGenerationLock) {
+        authPrefs.getLong(KEY_AUTH_GENERATION, 0L)
+    }
+
+    fun bumpAuthGeneration(): Long = synchronized(authGenerationLock) {
+        val next = authPrefs.getLong(KEY_AUTH_GENERATION, 0L) + 1L
+        authPrefs.edit().putLong(KEY_AUTH_GENERATION, next).commit()
+        next
+    }
+
+    /**
+     * Persists ONLY non-token sync metadata (`serverUrl`, `deviceId`, `userId`, `debounceMs`).
+     * Never writes or clears Keystore auth tokens — token ownership stays exclusively inside
+     * `saveSecureTokensOnly`, `updateTokensIfGenerationMatches`, `clearTokensOnly`, and `clearSession`.
+     */
+    fun saveSessionMetadata(
         serverUrl: String,
         deviceId: String,
-        accessToken: String?,
-        refreshToken: String?,
         userId: String?,
         debounceMs: Long?,
-        allowOverwriteWorkerRotated: Boolean = false,
-    ) {
-        val existingUserId = getUserId()
-        val existingAccess = getAccessToken()
-        val existingRefresh = getRefreshToken()
-        val preserveWorkerRotatedTokens = PanePolicy.shouldPreserveWorkerRotatedTokens(
-            incomingAccessToken = accessToken,
-            incomingRefreshToken = refreshToken,
-            incomingUserId = userId,
-            existingUserId = existingUserId,
-            existingAccessToken = existingAccess,
-            existingRefreshToken = existingRefresh,
-            wasRotatedByWorker = wasTokensRotatedByWorker(),
-            allowOverwriteWorkerRotated = allowOverwriteWorkerRotated,
-        )
-
-        if (accessToken == null) {
-            tokenVault.clearTokens()
-        } else if (!preserveWorkerRotatedTokens) {
-            tokenVault.saveTokens(accessToken, refreshToken)
-        }
+    ) = synchronized(authGenerationLock) {
         val editor = prefs.edit()
         if (serverUrl.isNotBlank()) editor.putString(KEY_SERVER_URL, serverUrl.trim().trimEnd('/'))
         val trimmedDeviceId = deviceId.trim()
@@ -115,52 +146,309 @@ class PaneTrustStore(
         ) {
             editor.putString(KEY_DEVICE_ID, trimmedDeviceId)
         }
-        if (!preserveWorkerRotatedTokens) {
-            editor.putBoolean(KEY_TOKENS_ROTATED_BY_WORKER, false)
+        if (!userId.isNullOrBlank()) {
+            editor.putString(KEY_USER_ID, userId)
         }
-        if (userId == null) editor.remove(KEY_USER_ID) else editor.putString(KEY_USER_ID, userId)
         if (debounceMs != null) {
             editor.putLong(KEY_DEBOUNCE_MS, PanePolicy.clampDebounceMs(debounceMs))
         }
-        editor.apply()
+        editor.commit()
+    }
+
+    fun setOrClearServerUrl(serverUrl: String?) = synchronized(authGenerationLock) {
+        val cleaned = serverUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
+        val editor = prefs.edit()
+        if (cleaned == null) {
+            editor.remove(KEY_SERVER_URL)
+        } else {
+            editor.putString(KEY_SERVER_URL, cleaned)
+        }
+        editor.commit()
+    }
+
+    /**
+     * Pins refresh/logout requests strictly to the session's stored `serverUrl` origin so a
+     * compromised or stale WebView caller can NEVER redirect Keystore-held `refreshToken`
+     * to a foreign/attacker HTTPS server.
+     */
+    fun resolvePinnedSessionServerUrl(candidateOverride: String?): String? = synchronized(authGenerationLock) {
+        PanePolicy.resolvePinnedSessionServerUrl(
+            storedServerUrl = getServerUrl(),
+            candidateOverride = candidateOverride,
+        )
+    }
+
+    fun saveSession(
+        serverUrl: String,
+        deviceId: String,
+        accessToken: String?,
+        refreshToken: String?,
+        userId: String?,
+        debounceMs: Long?,
+        allowOverwriteWorkerRotated: Boolean = false,
+    ) {
+        // Decoupled in Phase B Stage 1: configureSyncSession no longer mutates or wipes tokens;
+        // metadata updates never race with background token rotations.
+        val _unusedAccess = accessToken
+        val _unusedRefresh = refreshToken
+        val _unusedOverwrite = allowOverwriteWorkerRotated
+        saveSessionMetadata(serverUrl, deviceId, userId, debounceMs)
     }
 
     fun clearWorkerRotatedFlag() {
-        prefs.edit().putBoolean(KEY_TOKENS_ROTATED_BY_WORKER, false).apply()
+        prefs.edit().putBoolean(KEY_TOKENS_ROTATED_BY_WORKER, false).commit()
     }
 
-    fun saveSecureTokensOnly(accessToken: String, refreshToken: String): Boolean {
-        val ok = tokenVault.saveTokens(accessToken, refreshToken)
-        prefs.edit().putBoolean(KEY_TOKENS_ROTATED_BY_WORKER, false).apply()
-        return ok
+    fun saveSecureTokensOnly(
+        accessToken: String,
+        refreshToken: String,
+        userId: String? = null,
+    ): Boolean = synchronized(authGenerationLock) {
+        // Persist encrypted tokens with the candidate generation FIRST, and commit the bumped
+        // generation counter ONLY after Keystore encryption succeeds!
+        val nextGen = authPrefs.getLong(KEY_AUTH_GENERATION, 0L) + 1L
+        val ok = tokenVault.saveTokens(
+            accessToken = accessToken,
+            refreshToken = refreshToken,
+            generation = nextGen,
+            userId = userId ?: getUserId(),
+        )
+        if (ok) {
+            authPrefs.edit().putLong(KEY_AUTH_GENERATION, nextGen).commit()
+            legacyPrefsVault.clearTokens()
+            prefs.edit().putBoolean(KEY_TOKENS_ROTATED_BY_WORKER, false).commit()
+        }
+        ok
     }
 
-    fun loadSecureTokensDetailed(): VaultLoadResult = tokenVault.loadTokens()
+    fun loadSecureTokensDetailed(): VaultLoadResult = synchronized(authGenerationLock) {
+        val primary = tokenVault.loadTokens()
+        if (primary.tokens != null || primary.corrupted || primary.temporarilyUnavailable) {
+            return@synchronized primary
+        }
+        // Seamless one-time migration from legacy `pane_native_sync_store` into dedicated `pane_auth_vault_v1`
+        val legacy = legacyPrefsVault.loadTokens()
+        if (legacy.tokens != null) {
+            val gen = getAuthGeneration()
+            return@synchronized try {
+                tokenVault.saveTokens(
+                    accessToken = legacy.tokens.accessToken,
+                    refreshToken = legacy.tokens.refreshToken,
+                    generation = gen,
+                    userId = getUserId(),
+                )
+                val verified = tokenVault.loadTokens()
+                if (verified.tokens != null && verified.tokens.accessToken == legacy.tokens.accessToken) {
+                    legacyPrefsVault.clearTokens()
+                    verified.copy(migratedFromLegacy = true)
+                } else {
+                    legacy
+                }
+            } catch (err: TokenCryptoException) {
+                VaultLoadResult(
+                    tokens = null,
+                    corrupted = err.isPermanentCorruption,
+                    temporarilyUnavailable = !err.isPermanentCorruption,
+                    error = err.message ?: "Failed migrating encrypted tokens to dedicated vault",
+                )
+            }
+        }
+        legacy
+    }
 
-    fun clearTokensOnly() {
+    fun clearTokensOnly() = synchronized(authGenerationLock) {
+        bumpAuthGeneration()
         tokenVault.clearTokens()
-        prefs.edit().putBoolean(KEY_TOKENS_ROTATED_BY_WORKER, false).apply()
+        legacyPrefsVault.clearTokens()
+        prefs.edit().putBoolean(KEY_TOKENS_ROTATED_BY_WORKER, false).commit()
     }
 
-    fun updateTokens(accessToken: String, refreshToken: String) {
-        tokenVault.saveTokens(accessToken, refreshToken)
+    /**
+     * Atomically persists rotated tokens ONLY if `authGeneration` has not changed since the
+     * refresh started (prevents an in-flight refresh from reviving tokens after logout or account switch).
+     */
+    fun updateTokensIfGenerationMatches(
+        expectedGeneration: Long,
+        accessToken: String,
+        refreshToken: String,
+    ): Boolean = synchronized(authGenerationLock) {
+        if (getAuthGeneration() != expectedGeneration) {
+            return@synchronized false
+        }
+        val ok = tokenVault.saveTokens(
+            accessToken = accessToken,
+            refreshToken = refreshToken,
+            generation = expectedGeneration,
+            userId = getUserId(),
+        )
+        if (ok) {
+            legacyPrefsVault.clearTokens()
+            prefs.edit()
+                .putBoolean(KEY_TOKENS_ROTATED_BY_WORKER, true)
+                .commit()
+        }
+        ok
+    }
+
+    fun clearTokensIfGenerationMatches(expectedGeneration: Long): Boolean = synchronized(authGenerationLock) {
+        if (getAuthGeneration() != expectedGeneration) {
+            return@synchronized false
+        }
+        bumpAuthGeneration()
+        tokenVault.clearTokens()
+        legacyPrefsVault.clearTokens()
+        prefs.edit().putBoolean(KEY_TOKENS_ROTATED_BY_WORKER, false).commit()
+        true
+    }
+
+    fun updateTokens(accessToken: String, refreshToken: String) = synchronized(authGenerationLock) {
+        val gen = getAuthGeneration()
+        tokenVault.saveTokens(
+            accessToken = accessToken,
+            refreshToken = refreshToken,
+            generation = gen,
+            userId = getUserId(),
+        )
+        legacyPrefsVault.clearTokens()
         prefs.edit()
             .putBoolean(KEY_TOKENS_ROTATED_BY_WORKER, true)
-            .apply()
+            .commit()
     }
 
     fun wasTokensRotatedByWorker(): Boolean = prefs.getBoolean(KEY_TOKENS_ROTATED_BY_WORKER, false)
 
-    fun clearSession() {
+    fun clearSession() = synchronized(authGenerationLock) {
+        bumpAuthGeneration()
         tokenVault.clearTokens()
+        legacyPrefsVault.clearTokens()
+        // A-03: Purge cached widget surface and per-account sync keys on logout so the Home
+        // Screen Sticky Board widget never leaks the signed-out user's private content.
+        runCatching { File(surfacesDir, "widget_latest.json").delete() }
         prefs.edit()
             .putBoolean(KEY_TOKENS_ROTATED_BY_WORKER, false)
             .remove(KEY_USER_ID)
             .remove(KEY_TRUST_GRANTS_JSON)
             .remove(KEY_FCM_TOKEN_SYNCED_KEY)
+            .remove(KEY_LAST_APPLIED_SEQ_MAP)
             .remove(KEY_LAST_APPLIED_SYNC_MARKER_MAP)
+            .remove(KEY_LAST_WALLPAPER_PANE_ID)
+            .remove(KEY_LAST_WALLPAPER_SEQ)
+            .remove(KEY_ACTIVE_WIDGET_PANE_ID)
+            .remove(KEY_LATEST_ORIGINAL_ASSET_ID)
+            .remove(KEY_APPLIED_DELIVERY_IDS_JSON)
+            .remove(KEY_SUPERSEDED_DELIVERY_IDS_JSON)
+            .remove(KEY_SYNC_RECHECK_REQUESTED)
+            .remove(KEY_CORRUPT_RETRY_MAP)
+            .remove(KEY_WAITING_FOR_ORIGINAL)
             .putBoolean(KEY_LAN_SERVICE_ENABLED, false)
-            .apply()
+            .commit()
+    }
+
+    fun clearPerAccountPostLockState() = synchronized(authGenerationLock) {
+        runCatching { File(surfacesDir, "widget_latest.json").delete() }
+        clearActiveTempWallpaper()
+        clearPendingApplyAck()
+        clearPendingRevertAck()
+        prefs.edit()
+            .remove(KEY_TRUST_GRANTS_JSON)
+            .remove(KEY_APPLIED_DELIVERY_IDS_JSON)
+            .remove(KEY_SUPERSEDED_DELIVERY_IDS_JSON)
+            .remove(KEY_LAST_APPLIED_SEQ_MAP)
+            .remove(KEY_LAST_APPLIED_SYNC_MARKER_MAP)
+            .remove(KEY_ACTIVE_WIDGET_PANE_ID)
+            .commit()
+    }
+
+    fun markTempRecentlyReverted(tempId: String) {
+        val cleaned = tempId.trim()
+        if (cleaned.isEmpty()) return
+        prefs.edit()
+            .putString("last_reverted_temp_id", cleaned)
+            .putLong("last_reverted_temp_at_ms", System.currentTimeMillis())
+            .commit()
+    }
+
+    fun wasTempRecentlyReverted(tempId: String, windowMs: Long = 15_000L): Boolean {
+        val cleaned = tempId.trim()
+        if (cleaned.isEmpty()) return false
+        val savedId = prefs.getString("last_reverted_temp_id", null) ?: return false
+        val savedAt = prefs.getLong("last_reverted_temp_at_ms", 0L)
+        return savedId == cleaned && (System.currentTimeMillis() - savedAt) in 0L..windowMs
+    }
+
+    fun getLatestOriginalVersion(): Long = prefs.getLong("latest_original_version", 0L)
+
+    fun setLatestOriginalVersion(version: Long) {
+        if (version > 0L) {
+            prefs.edit().putLong("latest_original_version", version).commit()
+        }
+    }
+
+    data class CapturedLogoutState(
+        val authGeneration: Long,
+        val queuedEntryId: String?,
+        val capturedAccessToken: String?,
+    )
+
+    /**
+     * Atomically captures the current native session's tokens (so server revocation succeeds even
+     * when the short-lived accessToken is expired or the phone is offline), persists an encrypted
+     * `PendingLogoutEntry` in a separate queue, bumps `authGeneration`, and immediately wipes the
+     * active Keystore vault & session state so the logged-out session can NEVER be revived.
+     */
+    fun captureAndClearForLogout(
+        serverUrlOverride: String? = null,
+        deviceIdOverride: String? = null,
+        allDevices: Boolean = false,
+    ): CapturedLogoutState = synchronized(authGenerationLock) {
+        val loaded = loadSecureTokensDetailed()
+        val activeTokens = loaded.tokens
+        // Pin logout URL strictly to the stored session origin so WebView cannot redirect
+        // Keystore refreshToken to a foreign HTTPS host.
+        val resolvedUrl = resolvePinnedSessionServerUrl(serverUrlOverride)
+        val resolvedDeviceId = deviceIdOverride?.trim()?.takeIf { it.length >= 8 }
+            ?: getDeviceId()
+
+        var queuedEntryId: String? = null
+        val refreshTok = activeTokens?.refreshToken?.trim()?.takeIf { it.isNotBlank() }
+        if (refreshTok != null && !resolvedUrl.isNullOrBlank() && PanePolicy.isAllowedServerUrl(resolvedUrl)) {
+            val id = "and-logout-${UUID.randomUUID()}"
+            val entry = PendingLogoutEntry(
+                id = id,
+                serverUrl = resolvedUrl,
+                refreshToken = refreshTok,
+                deviceId = resolvedDeviceId,
+                allDevices = allDevices,
+                createdAtMs = System.currentTimeMillis(),
+            )
+            if (pendingLogoutQueue.enqueue(entry)) {
+                queuedEntryId = id
+            }
+        }
+
+        clearSession()
+        clearActiveTempWallpaper()
+        clearPendingApplyAck()
+        clearPendingRevertAck()
+        CapturedLogoutState(
+            authGeneration = getAuthGeneration(),
+            queuedEntryId = queuedEntryId,
+            capturedAccessToken = activeTokens?.accessToken?.trim()?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    fun hasPendingLogoutEntries(): Boolean = synchronized(authGenerationLock) {
+        pendingLogoutQueue.hasPending()
+    }
+    fun listPendingLogoutEntries(): List<PendingLogoutEntry> = synchronized(authGenerationLock) {
+        pendingLogoutQueue.listEntries()
+    }
+    @Throws(TokenTemporarilyUnavailableException::class)
+    fun listPendingLogoutEntriesStrict(): List<PendingLogoutEntry> = synchronized(authGenerationLock) {
+        pendingLogoutQueue.listEntriesStrict()
+    }
+    fun removePendingLogoutEntries(ids: Collection<String>): Boolean = synchronized(authGenerationLock) {
+        pendingLogoutQueue.removeByIds(ids)
     }
 
     fun getFcmToken(): String? = prefs.getString(KEY_FCM_TOKEN, null)?.takeIf { it.length >= 8 }
@@ -210,10 +498,19 @@ class PaneTrustStore(
      * Returns a stable app-scoped Android device ID that survives WebView cache resets
      * and APK reinstalls, preventing duplicate ghost device registrations on the server.
      */
-    fun getOrCreateStableDeviceId(preferredId: String? = null): String {
+    fun getOrCreateStableDeviceId(
+        preferredId: String? = null,
+        forceReplace: Boolean = false,
+    ): String {
         val existing = getDeviceId()
-        if (!existing.isNullOrBlank() && existing.startsWith("dev-and-") && existing.length >= 12) {
+        if (!forceReplace && !existing.isNullOrBlank() && existing.startsWith("dev-and-") && existing.length >= 12) {
             return existing
+        }
+        if (forceReplace) {
+            val cleanedPreferred = preferredId?.trim()?.takeIf { it.startsWith("dev-and-") && it.length >= 12 }
+            val rotated = cleanedPreferred ?: "dev-and-${UUID.randomUUID()}"
+            prefs.edit().putString(KEY_DEVICE_ID, rotated).commit()
+            return rotated
         }
         val androidId = runCatching {
             Settings.Secure.getString(appContext.contentResolver, Settings.Secure.ANDROID_ID)
@@ -230,14 +527,14 @@ class PaneTrustStore(
             !preferredId.isNullOrBlank() && preferredId.trim().length >= 8 -> preferredId.trim()
             else -> "dev-and-${UUID.randomUUID()}"
         }
-        prefs.edit().putString(KEY_DEVICE_ID, derived).apply()
+        prefs.edit().putString(KEY_DEVICE_ID, derived).commit()
         return derived
     }
 
     fun getUserId(): String? = prefs.getString(KEY_USER_ID, null)?.takeIf { it.isNotBlank() }
 
     fun getAccessToken(): String? {
-        val result = tokenVault.loadTokens()
+        val result = loadSecureTokensDetailed()
         if ((result.corrupted || result.temporarilyUnavailable) && !result.error.isNullOrBlank()) {
             recordSyncError("Secure token storage error: ${result.error}")
         }
@@ -245,7 +542,7 @@ class PaneTrustStore(
     }
 
     fun getRefreshToken(): String? {
-        val result = tokenVault.loadTokens()
+        val result = loadSecureTokensDetailed()
         if ((result.corrupted || result.temporarilyUnavailable) && !result.error.isNullOrBlank()) {
             recordSyncError("Secure token storage error: ${result.error}")
         }
@@ -270,6 +567,75 @@ class PaneTrustStore(
     fun setLanUserOptOut(optedOut: Boolean) {
         prefs.edit().putBoolean(KEY_LAN_USER_OPT_OUT, optedOut).apply()
     }
+
+    /**
+     * Persisted re-check flag used with `ExistingWorkPolicy.KEEP`: if an FCM/WS wakeup arrives
+     * while a sync worker is mid-flight, the running worker re-fetches `/pending-sync` before exiting
+     * so pushes are never dropped and active wallpaper applies are never cancelled mid-stream.
+     */
+    fun markSyncRecheckRequested() {
+        prefs.edit().putBoolean(KEY_SYNC_RECHECK_REQUESTED, true).commit()
+    }
+
+    fun consumeSyncRecheckRequested(): Boolean {
+        val requested = prefs.getBoolean(KEY_SYNC_RECHECK_REQUESTED, false)
+        if (requested) {
+            prefs.edit().putBoolean(KEY_SYNC_RECHECK_REQUESTED, false).commit()
+        }
+        return requested
+    }
+
+    /**
+     * Debug/test-only LAN lockout switch so pure FCM background delivery tests can prove
+     * `PaneLanSyncService` stays completely stopped. Always false in release builds.
+     */
+    fun isDebugLanLockoutEnabled(): Boolean =
+        PanePolicy.isTestOrDebugBuild && prefs.getBoolean(KEY_DEBUG_LAN_LOCKOUT, false)
+
+    fun setDebugLanLockoutEnabled(enabled: Boolean) {
+        if (!PanePolicy.isTestOrDebugBuild) return
+        prefs.edit().putBoolean(KEY_DEBUG_LAN_LOCKOUT, enabled).commit()
+    }
+
+    fun incrementCorruptRetryCount(key: String): Int {
+        val clean = key.trim().take(120)
+        if (clean.isEmpty()) return 1
+        val obj = try {
+            JSONObject(prefs.getString(KEY_CORRUPT_RETRY_MAP, "{}") ?: "{}")
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val next = obj.optInt(clean, 0) + 1
+        obj.put(clean, next)
+        prefs.edit().putString(KEY_CORRUPT_RETRY_MAP, obj.toString()).commit()
+        return next
+    }
+
+    fun clearCorruptRetryCount(key: String) {
+        val clean = key.trim().take(120)
+        if (clean.isEmpty()) return
+        val raw = prefs.getString(KEY_CORRUPT_RETRY_MAP, null) ?: return
+        val obj = try {
+            JSONObject(raw)
+        } catch (_: Exception) {
+            return
+        }
+        if (obj.has(clean)) {
+            obj.remove(clean)
+            prefs.edit().putString(KEY_CORRUPT_RETRY_MAP, obj.toString()).commit()
+        }
+    }
+
+    fun evictAsset(assetId: String) {
+        if (assetId.isBlank()) return
+        runCatching { assetFile(assetId).delete() }
+    }
+
+    fun markWaitingForOriginal(waiting: Boolean) {
+        prefs.edit().putBoolean(KEY_WAITING_FOR_ORIGINAL, waiting).commit()
+    }
+
+    fun isWaitingForOriginal(): Boolean = prefs.getBoolean(KEY_WAITING_FOR_ORIGINAL, false)
 
     fun saveTrustGrantsJson(rawJson: String) {
         prefs.edit().putString(KEY_TRUST_GRANTS_JSON, rawJson).apply()
@@ -355,6 +721,58 @@ class PaneTrustStore(
         editor.commit()
     }
 
+    fun hasAppliedDeliveryId(deliveryId: String?): Boolean =
+        hasIdInRingBuffer(KEY_APPLIED_DELIVERY_IDS_JSON, deliveryId)
+
+    fun recordAppliedDeliveryId(deliveryId: String?) =
+        recordIdInRingBuffer(KEY_APPLIED_DELIVERY_IDS_JSON, deliveryId)
+
+    fun hasSupersededDeliveryId(deliveryId: String?): Boolean =
+        hasIdInRingBuffer(KEY_SUPERSEDED_DELIVERY_IDS_JSON, deliveryId)
+
+    fun recordSupersededDeliveryId(deliveryId: String?) =
+        recordIdInRingBuffer(KEY_SUPERSEDED_DELIVERY_IDS_JSON, deliveryId)
+
+    private fun hasIdInRingBuffer(key: String, deliveryId: String?): Boolean {
+        val clean = deliveryId?.trim().orEmpty()
+        if (clean.isEmpty()) return false
+        val raw = prefs.getString(key, null) ?: return false
+        return try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                if (arr.optString(i) == clean) return true
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun recordIdInRingBuffer(key: String, deliveryId: String?) {
+        val clean = deliveryId?.trim().orEmpty()
+        if (clean.isEmpty()) return
+        val existing = mutableListOf<String>()
+        val raw = prefs.getString(key, null)
+        if (!raw.isNullOrBlank()) {
+            runCatching {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotEmpty() && v != clean) existing.add(v)
+                }
+            }
+        }
+        existing.add(clean)
+        val trimmed = if (existing.size > MAX_APPLIED_DELIVERY_IDS) {
+            existing.takeLast(MAX_APPLIED_DELIVERY_IDS)
+        } else {
+            existing
+        }
+        val out = JSONArray()
+        trimmed.forEach { out.put(it) }
+        prefs.edit().putString(key, out.toString()).commit()
+    }
+
     fun recordFcmDeprioritized() {
         val nextCount = prefs.getInt(KEY_FCM_DEPRIORITIZED_COUNT, 0) + 1
         prefs.edit()
@@ -383,8 +801,8 @@ class PaneTrustStore(
 
     fun saveWidgetSurfaceJson(paneId: String, surfaceJson: String) {
         val file = File(surfacesDir, "widget_latest.json")
-        file.writeText(surfaceJson, Charsets.UTF_8)
-        prefs.edit().putString(KEY_ACTIVE_WIDGET_PANE_ID, paneId).apply()
+        writeBytesAtomically(file, surfaceJson.toByteArray(Charsets.UTF_8))
+        prefs.edit().putString(KEY_ACTIVE_WIDGET_PANE_ID, paneId).commit()
     }
 
     fun loadWidgetSurfaceJson(): String? {
@@ -416,9 +834,20 @@ class PaneTrustStore(
         }
     }
 
+    private fun validateImageBytesDecodable(bytes: ByteArray): Boolean {
+        if (bytes.size < 16 || bytes.size > MAX_ASSET_BYTES) return false
+        if (!hasValidImageMagicBytes(bytes)) return false
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            bounds.outWidth > 0 && bounds.outHeight > 0
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun saveNamedOriginalBytes(fileName: String, bytes: ByteArray): File? {
-        if (bytes.size < 16 || bytes.size > MAX_ASSET_BYTES) return null
-        if (!hasValidImageMagicBytes(bytes)) return null
+        if (!validateImageBytesDecodable(bytes)) return null
         val target = File(originalsDir, fileName)
         return if (writeBytesAtomically(target, bytes)) target else null
     }
@@ -434,19 +863,66 @@ class PaneTrustStore(
     }
 
     fun saveOriginalWallpaperBytes(assetId: String, bytes: ByteArray): Boolean {
-        if (bytes.size < 16 || bytes.size > MAX_ASSET_BYTES) return false
-        if (!hasValidImageMagicBytes(bytes)) return false
+        if (!validateImageBytesDecodable(bytes)) return false
         if (!writeBytesAtomically(originalWallpaperFile(assetId), bytes)) return false
         prefs.edit().putString(KEY_LATEST_ORIGINAL_ASSET_ID, assetId).commit()
         return true
     }
 
-    fun saveOriginalWallpaperFromStream(assetId: String, input: InputStream): Boolean {
-        if (!writeImageStreamAtomically(originalWallpaperFile(assetId), input, minBytes = 16)) {
+    fun saveOriginalWallpaperFromStream(assetId: String, input: InputStream): Boolean =
+        saveOriginalWallpaperFromStreamVerified(assetId, input)
+
+    fun saveOriginalWallpaperFromStreamVerified(
+        assetId: String,
+        input: InputStream,
+        expectedContentLength: Long = -1L,
+        expectedSha256: String? = null,
+        updateLatestPointer: Boolean = true,
+    ): Boolean {
+        if (
+            !writeImageStreamAtomically(
+                target = originalWallpaperFile(assetId),
+                input = input,
+                minBytes = 16,
+                expectedContentLength = expectedContentLength,
+                expectedSha256 = expectedSha256,
+            )
+        ) {
             return false
         }
-        prefs.edit().putString(KEY_LATEST_ORIGINAL_ASSET_ID, assetId).commit()
+        if (updateLatestPointer) {
+            prefs.edit().putString(KEY_LATEST_ORIGINAL_ASSET_ID, assetId).commit()
+        }
         return true
+    }
+
+    fun setLatestOriginalAssetId(assetId: String) {
+        if (assetId.isNotBlank()) {
+            prefs.edit().putString(KEY_LATEST_ORIGINAL_ASSET_ID, assetId).commit()
+        }
+    }
+
+    fun enqueueOrphanedLogoutRevocation(
+        serverUrl: String,
+        refreshToken: String,
+        deviceId: String? = getDeviceId(),
+        allDevices: Boolean = false,
+    ) {
+        val srv = serverUrl.trim().trimEnd('/')
+        val rt = refreshToken.trim()
+        if (srv.isEmpty() || rt.isEmpty()) return
+        runCatching {
+            pendingLogoutQueue.enqueue(
+                PendingLogoutEntry(
+                    id = "logout-orphan-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}",
+                    serverUrl = srv,
+                    refreshToken = rt,
+                    deviceId = deviceId?.trim()?.takeIf { it.length in 8..80 },
+                    allDevices = allDevices,
+                    createdAtMs = System.currentTimeMillis(),
+                ),
+            )
+        }
     }
 
     /**
@@ -482,11 +958,15 @@ class PaneTrustStore(
      * wallpaper snapshot to become the new local permanent original backup so future 24h sends
      * restore THIS kept wallpaper instead of the old pre-keep original.
      */
-    fun promoteLastAppliedTempToOriginal(newOriginalAssetId: String? = null): Boolean {
+    fun promoteLastAppliedTempToOriginal(
+        newOriginalAssetId: String? = null,
+        homeApplied: Boolean = true,
+        lockApplied: Boolean = true,
+    ): Boolean {
         val src = lastAppliedTempFile()
         if (!hasValidOriginalFile(src.absolutePath)) return false
-        val homeOk = copyFileAtomically(src, permanentLocalHomeOriginalFile())
-        val lockOk = copyFileAtomically(src, permanentLocalLockOriginalFile())
+        val homeOk = if (homeApplied) copyFileAtomically(src, permanentLocalHomeOriginalFile()) else true
+        val lockOk = if (lockApplied) copyFileAtomically(src, permanentLocalLockOriginalFile()) else true
         if (!homeOk || !lockOk) return false
         if (!newOriginalAssetId.isNullOrBlank()) {
             if (copyFileAtomically(src, originalWallpaperFile(newOriginalAssetId))) {
@@ -516,6 +996,11 @@ class PaneTrustStore(
             put("homeApplied", state.homeApplied)
             put("lockApplied", state.lockApplied)
             put("lastAppliedTempPath", state.lastAppliedTempPath ?: JSONObject.NULL)
+            put("appliedHomeWallpaperId", state.appliedHomeWallpaperId ?: JSONObject.NULL)
+            put("appliedLockWallpaperId", state.appliedLockWallpaperId ?: JSONObject.NULL)
+            put("deliveryId", state.deliveryId ?: JSONObject.NULL)
+            put("appliedAtEpochMs", state.appliedAtEpochMs)
+            put("durationMs", state.durationMs)
         }
         prefs.edit().putString(KEY_ACTIVE_TEMP_WALLPAPER_JSON, obj.toString()).commit()
     }
@@ -528,6 +1013,8 @@ class PaneTrustStore(
             if (id.isEmpty()) return null
             fun optNullStr(k: String): String? =
                 if (obj.has(k) && !obj.isNull(k)) obj.optString(k, "").ifBlank { null } else null
+            fun optNullInt(k: String): Int? =
+                if (obj.has(k) && !obj.isNull(k)) obj.optInt(k, 0).takeIf { it > 0 } else null
             ActiveTempWallpaperState(
                 id = id,
                 version = obj.optLong("version", 0L),
@@ -544,6 +1031,11 @@ class PaneTrustStore(
                 homeApplied = obj.optBoolean("homeApplied", true),
                 lockApplied = obj.optBoolean("lockApplied", true),
                 lastAppliedTempPath = optNullStr("lastAppliedTempPath"),
+                appliedHomeWallpaperId = optNullInt("appliedHomeWallpaperId"),
+                appliedLockWallpaperId = optNullInt("appliedLockWallpaperId"),
+                deliveryId = optNullStr("deliveryId"),
+                appliedAtEpochMs = obj.optLong("appliedAtEpochMs", 0L),
+                durationMs = obj.optLong("durationMs", 86_400_000L),
             )
         } catch (_: Exception) {
             null
@@ -584,6 +1076,7 @@ class PaneTrustStore(
             put("tempWallpaperId", ack.tempWallpaperId ?: JSONObject.NULL)
             put("homeApplied", ack.homeApplied)
             put("lockApplied", ack.lockApplied)
+            put("appliedAtIso", ack.appliedAtIso ?: JSONObject.NULL)
         }
         prefs.edit().putString(KEY_PENDING_APPLY_ACK_JSON, obj.toString()).commit()
     }
@@ -599,6 +1092,11 @@ class PaneTrustStore(
             } else {
                 null
             }
+            val appliedAtIso = if (obj.has("appliedAtIso") && !obj.isNull("appliedAtIso")) {
+                obj.optString("appliedAtIso", "").ifBlank { null }
+            } else {
+                null
+            }
             PendingApplyAck(
                 paneId = paneId,
                 appliedSeq = obj.optLong("appliedSeq", 0L),
@@ -606,6 +1104,7 @@ class PaneTrustStore(
                 tempWallpaperId = tempId,
                 homeApplied = obj.optBoolean("homeApplied", true),
                 lockApplied = obj.optBoolean("lockApplied", false),
+                appliedAtIso = appliedAtIso,
             )
         } catch (_: Exception) {
             null
@@ -659,12 +1158,30 @@ class PaneTrustStore(
 
     /**
      * Streams an image directly from an HTTP InputStream to a temp file, validating image
-     * magic bytes and the 20 MB cap without buffering the whole image in RAM, then atomically
-     * renames into place.
+     * magic bytes, Content-Length, SHA-256 digest, BitmapFactory decodability, and the 20 MB cap
+     * without buffering the whole image in RAM, then atomically renames into place.
      */
-    fun saveAssetFromStream(assetId: String, input: InputStream): Boolean {
+    fun saveAssetFromStream(assetId: String, input: InputStream): Boolean =
+        saveAssetFromStreamVerified(assetId, input)
+
+    fun saveAssetFromStreamVerified(
+        assetId: String,
+        input: InputStream,
+        expectedContentLength: Long = -1L,
+        expectedSha256: String? = null,
+    ): Boolean {
         val target = assetFile(assetId)
-        if (!writeImageStreamAtomically(target, input, minBytes = 8)) return false
+        if (
+            !writeImageStreamAtomically(
+                target = target,
+                input = input,
+                minBytes = 8,
+                expectedContentLength = expectedContentLength,
+                expectedSha256 = expectedSha256,
+            )
+        ) {
+            return false
+        }
         pruneAssetCache()
         return true
     }
@@ -690,8 +1207,22 @@ class PaneTrustStore(
                 return false
             }
             true
+        } catch (io: java.io.IOException) {
+            runCatching { tmp.delete() }
+            // Propagate mid-stream network/IO drops so callers retry instead of misclassifying as corrupt!
+            throw io
         } catch (_: Exception) {
             runCatching { tmp.delete() }
+            false
+        }
+    }
+
+    private fun verifyImageDecodeBounds(file: File): Boolean {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            bounds.outWidth > 0 && bounds.outHeight > 0
+        } catch (_: Throwable) {
             false
         }
     }
@@ -700,6 +1231,9 @@ class PaneTrustStore(
         target: File,
         input: InputStream,
         minBytes: Int,
+        expectedContentLength: Long = -1L,
+        expectedSha256: String? = null,
+        verifyDecodeBounds: Boolean = true,
     ): Boolean {
         val parent = target.parentFile ?: return false
         parent.mkdirs()
@@ -709,6 +1243,7 @@ class PaneTrustStore(
             var headerFilled = 0
             var totalBytes = 0L
             val buf = ByteArray(STREAM_BUFFER_BYTES)
+            val digest = MessageDigest.getInstance("SHA-256")
 
             FileOutputStream(tmp).use { fos ->
                 while (true) {
@@ -723,13 +1258,30 @@ class PaneTrustStore(
                         System.arraycopy(buf, 0, header, headerFilled, copyLen)
                         headerFilled += copyLen
                     }
+                    digest.update(buf, 0, read)
                     fos.write(buf, 0, read)
                 }
                 fos.flush()
                 runCatching { fos.fd.sync() }
             }
 
+            val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
             if (totalBytes < minBytes || headerFilled < 4 || PanePolicy.detectImageFormat(header, headerFilled) == null) {
+                runCatching { tmp.delete() }
+                return false
+            }
+            if (
+                !PanePolicy.verifyStreamDigestAndLength(
+                    actualBytes = totalBytes,
+                    expectedContentLength = expectedContentLength,
+                    actualSha256Hex = actualSha256,
+                    expectedSha256Hex = expectedSha256,
+                )
+            ) {
+                runCatching { tmp.delete() }
+                return false
+            }
+            if (verifyDecodeBounds && !verifyImageDecodeBounds(tmp)) {
                 runCatching { tmp.delete() }
                 return false
             }
@@ -744,6 +1296,10 @@ class PaneTrustStore(
                 return false
             }
             true
+        } catch (io: java.io.IOException) {
+            runCatching { tmp.delete() }
+            // Propagate mid-stream network/IO drops so callers retry instead of misclassifying as corrupt!
+            throw io
         } catch (_: Exception) {
             runCatching { tmp.delete() }
             false
@@ -751,8 +1307,8 @@ class PaneTrustStore(
     }
 
     /**
-     * Decodes a cached image asset safely with `inSampleSize` downsampling so high-resolution
-     * phone photos never cause an OutOfMemoryError inside background workers or AppWidgetProvider.
+     * Decodes a cached image asset safely with strict power-of-two `inSampleSize` downsampling
+     * and an OOM retry fallback so high-resolution phone photos never crash background workers.
      */
     fun decodeAssetBitmap(assetId: String, maxDimensionPx: Int): Bitmap? {
         val file = assetFile(assetId)
@@ -762,16 +1318,24 @@ class PaneTrustStore(
             BitmapFactory.decodeFile(file.absolutePath, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
-            var sample = 1
-            val largest = max(bounds.outWidth, bounds.outHeight)
-            while (largest / (sample * 2) >= maxDimensionPx) {
-                sample *= 2
-            }
+            val sample = PanePolicy.computeStrictDecodeInSampleSize(
+                srcWidth = bounds.outWidth,
+                srcHeight = bounds.outHeight,
+                maxDimensionPx = maxDimensionPx,
+            )
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = sample
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            BitmapFactory.decodeFile(file.absolutePath, opts)
+            try {
+                BitmapFactory.decodeFile(file.absolutePath, opts)
+            } catch (_: OutOfMemoryError) {
+                val retryOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sample * 2
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                runCatching { BitmapFactory.decodeFile(file.absolutePath, retryOpts) }.getOrNull()
+            }
         } catch (_: Exception) {
             null
         }

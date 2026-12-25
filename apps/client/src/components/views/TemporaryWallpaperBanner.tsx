@@ -19,12 +19,14 @@ import {
 } from '../../lib/background-sync.js';
 import {
   clearActiveTempWallpaper,
+  getWindowsSyncAgentStatus,
   isTauriRuntime,
   keepAndroidTempPermanent,
   restoreOriginalWallpaper,
   revertAndroidTempNow,
   saveImageToGalleryOrPictures,
   triggerAndroidSyncNow,
+  triggerWindowsSyncNow,
 } from '../../lib/platform.js';
 
 interface TemporaryWallpaperBannerProps {
@@ -190,14 +192,20 @@ export function TemporaryWallpaperBanner({
   async function handleRestoreOriginalNow(rec: TemporaryWallpaperRecord) {
     setBusyId(rec.id);
     setFeedback(null);
+    backgroundSync.markTempRevertStarted(rec.id);
+    let revertSucceeded = false;
     try {
-      await api.revertTemporaryWallpaperNow(rec.id);
       if (isAndroidNative) {
+        // Run native restore FIRST (respectManualWallpaperChange = false) BEFORE notifying
+        // the server's /revert-now endpoint so server WS `expired_pending_revert` NEVER races
+        // PaneLanSyncService with `respectManualWallpaperChange = true`.
         const res = await revertAndroidTempNow({
           tempWallpaperId: rec.id,
           originalAssetId: rec.originalAssetId,
           target: 'both',
         });
+        revertSucceeded = Boolean(res.reverted);
+        await api.revertTemporaryWallpaperNow(rec.id).catch(() => {});
         await api
           .confirmTemporaryWallpaperReverted(rec.id, {
             reverted: res.reverted,
@@ -216,15 +224,19 @@ export function TemporaryWallpaperBanner({
         });
       } else if (isTauriRuntime()) {
         try {
-          await restoreOriginalWallpaper();
+          // Run native Windows restore FIRST (preserveManualChange = false) BEFORE /revert-now
+          // so `--sync-agent` never races it with a manual-change-skipping WS check!
+          const res = await restoreOriginalWallpaper(false);
           await clearActiveTempWallpaper(rec.id, false, false).catch(() => {});
+          await api.revertTemporaryWallpaperNow(rec.id).catch(() => {});
           await api
             .confirmTemporaryWallpaperReverted(rec.id, {
-              reverted: true,
-              homeRestored: true,
+              reverted: Boolean(res?.applied ?? true),
+              homeRestored: Boolean(res?.applied ?? true),
               lockRestored: false,
             })
             .catch(() => {});
+          revertSucceeded = Boolean(res?.applied ?? true);
           setFeedback({
             tone: 'success',
             text: 'Original wallpaper restored.',
@@ -234,6 +246,7 @@ export function TemporaryWallpaperBanner({
             restoreErr,
             'Could not restore original wallpaper.',
           );
+          await api.revertTemporaryWallpaperNow(rec.id).catch(() => {});
           await api
             .confirmTemporaryWallpaperReverted(rec.id, {
               reverted: false,
@@ -245,6 +258,7 @@ export function TemporaryWallpaperBanner({
           setFeedback({ tone: 'error', text: msg });
         }
       } else {
+        await api.revertTemporaryWallpaperNow(rec.id);
         setFeedback({
           tone: 'info',
           text: 'Restore requested for your device.',
@@ -258,6 +272,7 @@ export function TemporaryWallpaperBanner({
         text: formatErr(err, 'Failed to restore wallpaper.'),
       });
     } finally {
+      backgroundSync.markTempRevertFinished(rec.id, revertSucceeded);
       setBusyId(null);
     }
   }
@@ -287,16 +302,47 @@ export function TemporaryWallpaperBanner({
     setFeedback(null);
     try {
       if (isAndroidNative) {
-        await triggerAndroidSyncNow(rec.paneId);
+        const res = await triggerAndroidSyncNow(rec.paneId);
+        if (res && res.supported && res.scheduled === false) {
+          setFeedback({
+            tone: 'error',
+            text: 'Could not schedule wallpaper sync right now.',
+          });
+          return;
+        }
       } else if (isTauriRuntime()) {
-        await backgroundSync.applyPaneNow(rec.paneId, false, {
-          force: true,
-          tempWallpaperId: rec.id,
-          tempWallpaperVersion: rec.version,
-          originalAssetId: rec.originalAssetId,
-          originalWallpaperVersion: rec.originalWallpaperVersion,
-          senderDisplayName: rec.sender.displayName,
-        });
+        const agentStatus = await getWindowsSyncAgentStatus().catch(() => ({
+          supported: false,
+          running: false,
+        }));
+        if (agentStatus.supported && agentStatus.running) {
+          const syncRes = await triggerWindowsSyncNow();
+          if (!syncRes.synced) {
+            setFeedback({
+              tone: 'error',
+              text: 'Background sync agent could not apply the wallpaper right now.',
+            });
+            onChanged();
+            return;
+          }
+        } else {
+          const ok = await backgroundSync.applyPaneNow(rec.paneId, false, {
+            force: true,
+            tempWallpaperId: rec.id,
+            tempWallpaperVersion: rec.version,
+            originalAssetId: rec.originalAssetId,
+            originalWallpaperVersion: rec.originalWallpaperVersion,
+            senderDisplayName: rec.sender.displayName,
+          });
+          if (!ok) {
+            setFeedback({
+              tone: 'error',
+              text: 'Could not apply wallpaper. Check your saved original wallpaper backup and try again.',
+            });
+            onChanged();
+            return;
+          }
+        }
       }
       setFeedback({
         tone: 'info',

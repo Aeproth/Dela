@@ -7,23 +7,23 @@ import {
   api,
   ApiError,
   getApiBaseUrl,
-  loadStoredTokens,
-  onTokensChanged,
 } from './lib/api.js';
 import { AuthProvider, useAuth } from './lib/auth-context.js';
 import { backgroundSync } from './lib/background-sync.js';
 import {
   buildLocalDeviceRegistrationPayload,
+  detectDevicePlatform,
   getExistingLocalDeviceId,
-  getOrCreateLocalDeviceId,
-  rotateLocalDeviceId,
+  rotateStableLocalDeviceId,
   syncStableLocalDeviceId,
 } from './lib/device.js';
 import {
+  clearLatestOverlayNote,
   configureAndroidSync,
   ensureWindowsSyncAgent,
   getAndroidFcmStatus,
   getPlatformCapabilities,
+  hideStickyOverlay,
   isTauriRuntime,
   setAndroidSystemBarTheme,
   syncAndroidTrustGrants,
@@ -70,37 +70,32 @@ function PaneAppContent() {
   // Listen for "Open Pane" requests emitted by the floating desktop Sticky Note overlay
   useEffect(() => {
     if (!isTauriRuntime()) return;
+    let cancelled = false;
     let unlisten: (() => void) | undefined;
     void import('@tauri-apps/api/event').then(async ({ listen }) => {
-      unlisten = await listen<string>('pane:open-pane', (ev) => {
+      if (cancelled) return;
+      const fn = await listen<string>('pane:open-pane', (ev) => {
         if (ev.payload) {
           setRequestedPaneId(ev.payload);
         }
       });
+      if (cancelled) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
     });
     return () => {
+      cancelled = true;
       unlisten?.();
     };
   }, []);
 
-  // Keep Kotlin PaneTrustStore aligned whenever WebView rotates tokens, and adopt worker-rotated tokens on foreground resume
+  // Adopt worker-rotated access tokens on foreground resume without pushing tokens back from WebView
   useEffect(() => {
     if (!capabilities || capabilities.os !== 'android' || !isTauriRuntime()) {
       return;
     }
-
-    const unsubTokens = onTokensChanged((tokens) => {
-      const existingDeviceId = getExistingLocalDeviceId();
-      if (!existingDeviceId) return;
-      void configureAndroidSync({
-        serverUrl: getApiBaseUrl(),
-        deviceId: existingDeviceId,
-        accessToken: tokens?.accessToken ?? null,
-        refreshToken: tokens?.refreshToken ?? null,
-        userId: tokens ? (user?.id ?? null) : null,
-        debounceMs: 2500,
-      }).catch(() => {});
-    });
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
@@ -117,7 +112,6 @@ function PaneAppContent() {
     document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
-      unsubTokens();
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [capabilities, user]);
@@ -131,16 +125,18 @@ function PaneAppContent() {
     }
 
     if (!user) {
+      setRequestedPaneId(null);
       backgroundSync.stop();
       realtimeClient.disconnect();
-      if (capabilities.os === 'android' && isTauriRuntime()) {
-        void configureAndroidSync({
-          serverUrl: getApiBaseUrl(),
-          deviceId: getOrCreateLocalDeviceId(),
-          accessToken: null,
-          refreshToken: null,
-          userId: null,
-        }).catch(() => {});
+      // NEVER wipe Android native Keystore/WorkManager here! During app startup (`loading=true`)
+      // or transient offline/429/5xx states `user` is null even though the user is signed in.
+      // Explicit logout / account deletion in auth-context.tsx handles native Android cleanup.
+      if (capabilities.os !== 'android' && isTauriRuntime()) {
+        void clearLatestOverlayNote().catch(() => {});
+        void hideStickyOverlay().catch(() => {});
+        void import('@tauri-apps/api/event')
+          .then(({ emit }) => emit('pane:sticky-overlay-reset', {}))
+          .catch(() => {});
       }
       return unsubStatus;
     }
@@ -168,12 +164,25 @@ function PaneAppContent() {
           );
         } catch (regErr) {
           // If a shared test phone/PC previously bound its deviceId to another account (HTTP 403),
-          // allocate a clean deviceId for the current account and retry immediately.
+          // allocate a clean deviceId in BOTH WebView and native storage and retry immediately.
           if (regErr instanceof ApiError && regErr.status === 403) {
-            rotateLocalDeviceId();
+            const rotatedId = await rotateStableLocalDeviceId(detectDevicePlatform(capabilities));
+            if (cancelled) return false;
             reg = await api.registerDeviceWithCapabilities(
               buildLocalDeviceRegistrationPayload(capabilities, pushOverride),
             );
+            if (cancelled) return false;
+            if (capabilities.os === 'android' && isTauriRuntime() && user) {
+              // Immediately propagate the rotated deviceId into Android native sync metadata so
+              // background workers & future refreshes never read the pre-rotation deviceId.
+              await configureAndroidSync({
+                serverUrl: getApiBaseUrl(),
+                deviceId: rotatedId,
+                userId: user.id,
+                debounceMs: 2500,
+                serverFcmConfigured: Boolean(reg.pushCapabilities?.fcmConfigured),
+              }).catch(() => {});
+            }
           } else {
             throw regErr;
           }
@@ -235,12 +244,10 @@ function PaneAppContent() {
       }
       if (capabilities.os === 'android' && isTauriRuntime()) {
         await adoptAndroidWorkerTokensIfNeeded().catch(() => false);
-        const tokens = loadStoredTokens();
+        // Metadata-only sync configuration: tokens stay exclusively owned by native Keystore.
         await configureAndroidSync({
           serverUrl: getApiBaseUrl(),
           deviceId: effectiveDeviceId,
-          accessToken: tokens?.accessToken ?? null,
-          refreshToken: tokens?.refreshToken ?? null,
           userId: user.id,
           debounceMs: 2500,
           serverFcmConfigured: lastServerFcmConfigured,

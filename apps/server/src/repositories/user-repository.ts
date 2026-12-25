@@ -30,6 +30,7 @@ export interface DeletedAccountCleanupInfo {
   }>;
   sharedPaneIds: string[];
   ownedPaneCollaborators: Array<{ paneId: string; userId: string }>;
+  friendIds: string[];
 }
 
 export function toUserProfile(row: UserRow): UserProfile {
@@ -183,6 +184,7 @@ export class UserRepository {
           revokedGrants: [],
           sharedPaneIds: [],
           ownedPaneCollaborators: [],
+          friendIds: [],
         };
       }
 
@@ -202,6 +204,15 @@ export class UserRepository {
         owner_user_id: string;
         grantee_user_id: string;
       }>;
+
+      // 1b. Collect all friends/requesters so online peers immediately remove this user from their UI
+      const friendPeerRows = this.db.sqlite
+        .prepare(
+          `SELECT CASE WHEN requester_id = ? THEN addressee_id ELSE requester_id END AS peer_id
+           FROM friendships
+           WHERE requester_id = ? OR addressee_id = ?`,
+        )
+        .all(userId, userId, userId) as unknown as Array<{ peer_id: string }>;
 
       // 2. Collect shared panes this user participates in (not owned) and collaborators on panes this user owns
       const sharedPaneRows = this.db.sqlite
@@ -245,7 +256,8 @@ export class UserRepository {
       this.db.sqlite
         .prepare(
           `UPDATE canvas_ops
-           SET actor_id = (SELECT p.owner_id FROM panes p WHERE p.id = canvas_ops.pane_id)
+           SET actor_id = (SELECT p.owner_id FROM panes p WHERE p.id = canvas_ops.pane_id),
+               client_op_id = client_op_id || ':del:' || op_id
            WHERE actor_id = ?`,
         )
         .run(userId);
@@ -285,11 +297,42 @@ export class UserRepository {
       this.db.sqlite
         .prepare('DELETE FROM user_shared_wallpapers WHERE user_id = ?')
         .run(userId);
+      // C-03: Delete all temporary wallpapers belonging to this user as recipient AND unapplied
+      // pending rows they sent, while anonymizing (`sender_user_id = NULL`) any active 24h
+      // temporary wallpapers still displayed on surviving recipients' devices so their auto-revert
+      // continues working seamlessly without retaining deleted user PII.
+      // Clear pending device_sync_state rows created by this deleted sender on surviving multi-member panes
+      const pendingSentPanes = this.db.sqlite
+        .prepare(
+          `SELECT DISTINCT device_id, pane_id
+           FROM temporary_wallpapers
+           WHERE sender_user_id = ? AND status = 'pending' AND pane_id IS NOT NULL`,
+        )
+        .all(userId) as unknown as Array<{ device_id: string; pane_id: string }>;
+      for (const row of pendingSentPanes) {
+        this.db.sqlite
+          .prepare(
+            `UPDATE device_sync_state
+             SET status = 'synced', updated_at = ?
+             WHERE device_id = ? AND pane_id = ? AND status = 'pending'`,
+          )
+          .run(now, row.device_id, row.pane_id);
+      }
+
       this.db.sqlite
         .prepare(
-          'DELETE FROM temporary_wallpapers WHERE sender_user_id = ? OR recipient_user_id = ?',
+          `DELETE FROM temporary_wallpapers
+           WHERE recipient_user_id = ?
+              OR (sender_user_id = ? AND status = 'pending')`,
         )
         .run(userId, userId);
+      this.db.sqlite
+        .prepare(
+          `UPDATE temporary_wallpapers
+           SET sender_user_id = NULL
+           WHERE sender_user_id = ?`,
+        )
+        .run(userId);
 
       // 6. Inspect all assets owned by this user AFTER personal panes & sticky notes are removed.
       //    - Private avatars are ALWAYS deleted.
@@ -407,6 +450,7 @@ export class UserRepository {
           paneId: r.pane_id,
           userId: r.user_id,
         })),
+        friendIds: Array.from(new Set(friendPeerRows.map((r) => r.peer_id))),
       };
     });
   }

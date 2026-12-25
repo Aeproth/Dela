@@ -19,6 +19,9 @@ import WidgetKit
 /// - Auth tokens and private image URLs are NEVER passed inside APNs payloads; this extension
 ///   fetches the surface and background asset over authenticated HTTPS using the device's own
 ///   shared Keychain credentials (`PaneSharedKeychain`).
+/// - After committing the image to App Group storage, sends a short-timeout best-effort
+///   `/sync-ack` so the server records authoritative `appliedAt`/`revertAt` (or persists
+///   `PanePendingApplyAck` in App Group for main-app retry if offline/timed out).
 ///
 /// Build/Runtime Verification: Requires macOS + Xcode 16+ + Apple Developer signing and an
 /// iOS Notification Service Extension target configured with App Group `group.com.pane.app`.
@@ -57,8 +60,9 @@ public final class PaneNotificationServiceExtension: UNNotificationServiceExtens
         let paneId = (paneDict["paneId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let deliveryId = (paneDict["deliveryId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let sessionId = (paneDict["sessionId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let seq = (paneDict["seq"] as? NSNumber)?.intValue ?? 0
         let durationMs = (paneDict["durationMs"] as? NSNumber)?.doubleValue ?? 86_400_000.0
-        let expiresAtIso = paneDict["expiresAt"] as? String
+        let deliveryExpiresAtIso = paneDict["expiresAt"] as? String
 
         guard !paneId.isEmpty, !deliveryId.isEmpty else {
             finishDelivery(with: mutableContent)
@@ -66,18 +70,17 @@ public final class PaneNotificationServiceExtension: UNNotificationServiceExtens
         }
 
         let now = Date()
-        let expiresAt: Date
-        if let parsed = PaneAppGroupStore.parseIso8601Date(expiresAtIso) {
-            if parsed <= now {
-                // Delivery already expired before reaching this device — skip safely.
-                finishDelivery(with: mutableContent)
-                return
-            }
-            expiresAt = parsed
-        } else {
-            let clampedSeconds = max(10.0, min(86_400.0, durationMs / 1000.0))
-            expiresAt = now.addingTimeInterval(clampedSeconds)
+        // Drop deliveries whose queue expiration deadline has already passed
+        if let parsedDeliveryExpiry = PaneAppGroupStore.parseIso8601Date(deliveryExpiresAtIso),
+           parsedDeliveryExpiry <= now {
+            finishDelivery(with: mutableContent)
+            return
         }
+
+        // Display revert timer starts from application time (`now + durationMs`), NEVER from
+        // the 7-day offline queue expiration timestamp; reconciled if `/sync-ack` returns `revertAt`.
+        let clampedSeconds = max(10.0, min(86_400.0, durationMs / 1000.0))
+        let displayExpiresAt = now.addingTimeInterval(clampedSeconds)
 
         // Idempotent duplicate protection: never re-download or overwrite state for same deliveryId
         if PaneAppGroupStore.shared.hasAlreadyApplied(deliveryId: deliveryId) {
@@ -95,10 +98,11 @@ public final class PaneNotificationServiceExtension: UNNotificationServiceExtens
         fetchAndApplyUpdate(
             creds: creds,
             paneId: paneId,
+            seq: seq,
             deliveryId: deliveryId,
             sessionId: sessionId,
             senderName: senderLabel,
-            expiresAt: expiresAt,
+            displayExpiresAt: displayExpiresAt,
             content: mutableContent
         )
     }
@@ -122,10 +126,11 @@ public final class PaneNotificationServiceExtension: UNNotificationServiceExtens
     private func fetchAndApplyUpdate(
         creds: PaneSharedCredentials,
         paneId: String,
+        seq: Int,
         deliveryId: String,
         sessionId: String?,
         senderName: String,
-        expiresAt: Date,
+        displayExpiresAt: Date,
         content: UNMutableNotificationContent
     ) {
         let baseUrl = creds.serverUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -156,16 +161,18 @@ public final class PaneNotificationServiceExtension: UNNotificationServiceExtens
                 return
             }
 
+            let resolvedSeq = max(seq, Self.extractSurfaceSeq(from: data))
             self.downloadAndCommitAsset(
                 session: session,
+                creds: creds,
                 baseUrl: baseUrl,
-                accessToken: creds.accessToken,
                 assetId: assetId,
                 paneId: paneId,
+                seq: resolvedSeq,
                 deliveryId: deliveryId,
                 sessionId: sessionId,
                 senderName: senderName,
-                expiresAt: expiresAt,
+                displayExpiresAt: displayExpiresAt,
                 content: content
             )
         }
@@ -176,14 +183,15 @@ public final class PaneNotificationServiceExtension: UNNotificationServiceExtens
 
     private func downloadAndCommitAsset(
         session: URLSession,
+        creds: PaneSharedCredentials,
         baseUrl: String,
-        accessToken: String,
         assetId: String,
         paneId: String,
+        seq: Int,
         deliveryId: String,
         sessionId: String?,
         senderName: String,
-        expiresAt: Date,
+        displayExpiresAt: Date,
         content: UNMutableNotificationContent
     ) {
         guard let encodedAssetId = assetId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
@@ -194,7 +202,7 @@ public final class PaneNotificationServiceExtension: UNNotificationServiceExtens
 
         var assetReq = URLRequest(url: assetUrl)
         assetReq.httpMethod = "GET"
-        assetReq.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        assetReq.setValue("Bearer \(creds.accessToken)", forHTTPHeaderField: "Authorization")
 
         // Stream directly to a temporary file on disk (never buffering a 4K image in extension RAM)
         let downloadTask = session.downloadTask(with: assetReq) { [weak self] tempFileUrl, response, error in
@@ -226,29 +234,106 @@ public final class PaneNotificationServiceExtension: UNNotificationServiceExtens
                 senderName: senderName,
                 title: "Pane",
                 message: "\(senderName) updated your wallpaper",
-                expiresAt: expiresAt
+                expiresAt: displayExpiresAt
             )
 
-            if committed {
-                // Request a WidgetKit timeline refresh (subject to system reload budget).
-                WidgetCenter.shared.reloadAllTimelines()
+            guard committed else {
+                self.finishDelivery(with: content)
+                return
+            }
 
-                // Attach a compact thumbnail preview to the notification banner when possible
-                if let attachUrl = Self.writeNotificationAttachmentTempFile(jpegData: downsampledJpeg, deliveryId: deliveryId),
-                   let attachment = try? UNNotificationAttachment(
-                       identifier: "pane-\(deliveryId)",
-                       url: attachUrl,
-                       options: [UNNotificationAttachmentOptionsTypeHintKey: "public.jpeg"]
-                   ) {
+            // Request a WidgetKit timeline refresh (subject to iOS system reload budget).
+            WidgetCenter.shared.reloadAllTimelines()
+
+            // Attach a compact thumbnail preview to the notification banner cleanly
+            if let attachUrl = Self.writeNotificationAttachmentTempFile(jpegData: downsampledJpeg, deliveryId: deliveryId) {
+                do {
+                    let attachment = try UNNotificationAttachment(
+                        identifier: "pane-\(deliveryId)",
+                        url: attachUrl,
+                        options: [UNNotificationAttachmentOptionsTypeHintKey: "public.jpeg"]
+                    )
                     content.attachments = [attachment]
+                } catch {
+                    // Clean up orphaned temp file if UNNotificationAttachment rejected it
+                    try? FileManager.default.removeItem(at: attachUrl)
                 }
             }
 
-            self.finishDelivery(with: content)
+            // Persist pending apply ack first so if the extension times out or network fails,
+            // the main app flushes `/sync-ack` cleanly upon next open.
+            let pendingAck = PanePendingApplyAck(
+                paneId: paneId,
+                seq: seq,
+                tempWallpaperId: sessionId,
+                deliveryId: deliveryId
+            )
+            PaneAppGroupStore.shared.savePendingApplyAck(pendingAck)
+
+            self.sendBestEffortSyncAck(
+                session: session,
+                creds: creds,
+                baseUrl: baseUrl,
+                ack: pendingAck,
+                content: content
+            )
         }
 
         setActiveNetwork(session: session, task: downloadTask)
         downloadTask.resume()
+    }
+
+    private func sendBestEffortSyncAck(
+        session: URLSession,
+        creds: PaneSharedCredentials,
+        baseUrl: String,
+        ack: PanePendingApplyAck,
+        content: UNMutableNotificationContent
+    ) {
+        guard let encDevice = creds.deviceId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let ackUrl = URL(string: "\(baseUrl)/api/devices/\(encDevice)/sync-ack") else {
+            finishDelivery(with: content)
+            return
+        }
+
+        var body: [String: Any] = [
+            "paneId": ack.paneId,
+            "appliedSeq": ack.seq,
+            "status": "synced",
+            "homeApplied": true,
+            "lockApplied": false
+        ]
+        if let tempId = ack.tempWallpaperId, !tempId.isEmpty {
+            body["tempWallpaperId"] = tempId
+        }
+
+        var req = URLRequest(url: ackUrl)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 4
+        req.setValue("Bearer \(creds.accessToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+
+        let ackTask = session.dataTask(with: req) { [weak self] data, response, _ in
+            guard let self = self else { return }
+            if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+                PaneAppGroupStore.shared.clearPendingApplyAck()
+                if let data = data,
+                   let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let tempObj = root["temporaryWallpaper"] as? [String: Any],
+                   let revertIso = tempObj["revertAt"] as? String,
+                   let serverRevertDate = PaneAppGroupStore.parseIso8601Date(revertIso) {
+                    PaneAppGroupStore.shared.updateActiveSessionExpiry(
+                        deliveryId: ack.deliveryId,
+                        authoritativeExpiresAt: serverRevertDate
+                    )
+                    WidgetCenter.shared.reloadAllTimelines()
+                }
+            }
+            self.finishDelivery(with: content)
+        }
+        setActiveNetwork(session: session, task: ackTask)
+        ackTask.resume()
     }
 
     private func setActiveNetwork(session: URLSession, task: URLSessionTask) {
@@ -304,6 +389,14 @@ public final class PaneNotificationServiceExtension: UNNotificationServiceExtens
         let background = surface["background"] as? [String: Any]
         let assetId = (background?["assetId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         return (assetId?.isEmpty == false) ? assetId : nil
+    }
+
+    private static func extractSurfaceSeq(from surfaceJsonData: Data) -> Int {
+        guard let root = try? JSONSerialization.jsonObject(with: surfaceJsonData) as? [String: Any] else {
+            return 0
+        }
+        let surface = (root["surface"] as? [String: Any]) ?? root
+        return (surface["seq"] as? NSNumber)?.intValue ?? 0
     }
 
     private static func writeNotificationAttachmentTempFile(jpegData: Data, deliveryId: String) -> URL? {

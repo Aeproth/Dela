@@ -117,6 +117,8 @@ export interface SurfaceRenderDocument {
   };
   objects: CanvasObject[];
   referencedAssetIds: string[];
+  /** SHA-256 hex digests keyed by assetId for end-to-end download integrity verification. */
+  assetHashes?: Record<string, string>;
 }
 
 /**
@@ -154,6 +156,7 @@ export function buildSurfaceRenderDocument(params: {
   target: SurfaceRenderTarget;
   seq?: number;
   backgroundFill?: string;
+  assetHashes?: Record<string, string>;
 }): SurfaceRenderDocument {
   const { state, aspectRatio, target } = params;
   const visible = getVisibleCanvasObjects(state);
@@ -181,5 +184,6 @@ export function buildSurfaceRenderDocument(params: {
     },
     objects: visible,
     referencedAssetIds: collectReferencedAssetIds(state, includeBackground),
+    ...(params.assetHashes ? { assetHashes: params.assetHashes } : {}),
   };
 }

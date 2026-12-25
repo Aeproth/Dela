@@ -67,6 +67,10 @@ export function isDefaultImageFilter(
 const FISHEYE_CACHE_MAX = 12;
 const fisheyeCanvasCache = new Map<string, HTMLCanvasElement>();
 
+export function clearFisheyeCanvasCache(): void {
+  fisheyeCanvasCache.clear();
+}
+
 /**
  * Computes a cached true optical convex Fisheye warp of a cropped HTMLImageElement region.
  * Uses the exact same deterministic radial barrel distortion (`applyFisheyeToRgba` from `@pane/shared`)
@@ -479,14 +483,42 @@ export function getObjectBounds(
     }
 
     case 'text': {
-      const lines = obj.content.split('\n');
-      const longest = Math.max(...lines.map((l) => l.length), 1);
-      const charWidth = obj.fontSize * 0.56 * obj.scale;
+      // Match drawTextObject() word wrapping (maxWrapWidth = max(fontPx * 4, (width * 0.86) / max(0.25, scale)))
+      // so selection boxes, resize/rotate handles, and eraser hit-testing align on long captions.
+      const charWidthUnscaled = obj.fontSize * 0.56;
+      const maxWrapUnscaled = Math.max(
+        obj.fontSize * 4,
+        0.86 / Math.max(0.25, obj.scale),
+      );
+      const rawParagraphs = obj.content.split('\n');
+      const wrappedLines: string[] = [];
+      for (const para of rawParagraphs) {
+        if (!para) {
+          wrappedLines.push('');
+          continue;
+        }
+        const words = para.split(/\s+/);
+        let current = '';
+        for (const word of words) {
+          const candidate = current ? `${current} ${word}` : word;
+          if (current && candidate.length * charWidthUnscaled > maxWrapUnscaled) {
+            wrappedLines.push(current);
+            current = word;
+          } else {
+            current = candidate;
+          }
+        }
+        if (current) wrappedLines.push(current);
+      }
+      if (wrappedLines.length === 0) wrappedLines.push('');
+
+      const longest = Math.max(...wrappedLines.map((l) => l.length), 1);
+      const charWidth = charWidthUnscaled * obj.scale;
       const lineHeight = obj.fontSize * 1.32 * obj.scale * aspectRatio;
       const padX = obj.fontSize * 0.6 * obj.scale;
       const padY = obj.fontSize * 0.45 * obj.scale * aspectRatio;
-      const width = Math.max(0.1, longest * charWidth + padX * 2);
-      const height = Math.max(0.06, lines.length * lineHeight + padY * 2);
+      const width = Math.min(0.96, Math.max(0.1, longest * charWidth + padX * 2));
+      const height = Math.max(0.06, wrappedLines.length * lineHeight + padY * 2);
       return {
         cx: obj.x,
         cy: obj.y,
@@ -1021,7 +1053,31 @@ function drawTextObject(
   ctx.textBaseline = 'middle';
   ctx.textAlign = text.align;
 
-  const lines = text.content.split('\n');
+  // FE-06: Word-wrap long text automatically so captions stay inside the canvas and
+  // Left / Center / Right alignment visibly shifts lines cleanly (even on single-paragraph input).
+  const maxWrapWidth = Math.max(fontPx * 4, (width * 0.86) / Math.max(0.25, text.scale));
+  const rawParagraphs = text.content.split('\n');
+  const lines: string[] = [];
+  for (const para of rawParagraphs) {
+    if (!para) {
+      lines.push('');
+      continue;
+    }
+    const words = para.split(/\s+/);
+    let current = '';
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (current && ctx.measureText(candidate).width > maxWrapWidth) {
+        lines.push(current);
+        current = word;
+      } else {
+        current = candidate;
+      }
+    }
+    if (current) lines.push(current);
+  }
+  if (lines.length === 0) lines.push('');
+
   const lineHeight = fontPx * 1.28;
   const maxWidth = Math.max(
     ...lines.map((line) => ctx.measureText(line).width),

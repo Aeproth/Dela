@@ -1,54 +1,92 @@
-# Test Report — Pane (Single-Step Friend Approval, Friend Wallpaper Avatars, Request Badges & Keyboard-Safe Studio Text Editor)
+# Test Report — Pane (Skeptical Full Audit, Phase B Background Delivery & 24h Revert Verification)
 
-Last updated: 2026-12-09  
+Last updated: 2026-12-23  
 Host environment: Windows 11 x64 (`NT 10.0.26300`), Node.js `v26.14.0`, Rust/Cargo `1.100.1` (`aarch64-linux-android` + Windows MSVC), Eclipse Temurin JDK `21.0.13.1 LTS`, Android SDK (`platform-tools`, `platforms;android-37.0`, `build-tools;35.0.0`), Android NDK `27.2.12479018`, Gradle `9.9.2` / AGP `9.5.2` / Kotlin `2.2.10` / Jetpack WorkManager `2.12.0`.
 
 ---
 
-## 1. Automated Verification Summary (2026-12-09 — Post Final Edits)
+## 0A. Skeptical Audit Repair Verification Summary (2026-12-23)
 
-All suites below were executed **after all final code edits**, with production port `4000`, `apps/server/data/` (`pane.db` `2026-12-04 17:53:25`), `target/release/pane-desktop.exe` (`2026-12-06 23:37:50`), running release desktop processes (`PID 3500, 10824, 23560, 27028, 28528, 29516, 33060`), HKCU Run `"Pane"`, Firebase credentials, and the active Cloudflare Tunnel completely untouched.
+Executed after completing Batches 1–4 of skeptical audit defect repairs (Server/DB/GDPR/Push, Android Direct Boot & Sync Races, Windows Rust Vault/WebView2/Renderer, and Client Studio/Auth/Overlay):
 
-| Suite / Verification | Exact Command | Before | After | Failed | Scope Verified |
+| Suite / Verification | Exact Command | Before Repairs | After Repairs | Failed | Verification Type & Scope |
 |---|---|---:|---:|---:|---|
-| **Workspace Build & Leak Check** | `npm.cmd run build` + `build-android-test.ps1 -Offline` | PASS | **PASS** | 0 | Compiled `@pane/shared`, `@pane/server`, Vite `dist/assets/index-D2J7s_78.js` (`643.74 kB`, `0` localhost/tunnel leaks) |
+| **Workspace Build & Leak Check** | `npm.cmd run build` + `DIST_LEAK_MATCHES` scan | PASS | **PASS** | 0 | Compiled `@pane/shared`, `@pane/server`, Vite `dist/assets/index-book8lHE.js` (`660.13 kB`, `DIST_LEAK_MATCHES=0`) |
 | **Workspace Typecheck** | `npm.cmd run typecheck` | PASS | **PASS** | 0 | Strict TypeScript across `@pane/shared`, `@pane/server`, `@pane/client` |
-| **Shared Unit Tests** | `npm.cmd test --workspace=@pane/shared` | 10 | **10** | 0 | 5 files: updated `permissions.test.ts` (no legacy `'pending'` grant status), canvas reducer, undo manager, surface spec, optical Fisheye & 24h countdown |
-| **Server Integration, Security & E2E** | `npm.cmd test --workspace=@pane/server` | 87 | **90** | 0 | 27 files: all 26 prior suites updated to single-step mutual approval + **new `friend-ux-permissions-thumbnails-e2e.test.ts`** (friend request persistence & 409 duplicate guard, immediate mutual sharing across pre-existing & newly registered devices + restarts, legacy `/request` & `/approve` 404, `sharp` 160x160 WebP thumbnail compression + ETag 304 + strict 403 for strangers/pending/unfriended/blocked + live `shared_wallpaper_updated` WS refresh, Pause vs Revoke vs Remove Friend + deterministic queued-update purge, offline reconnect + idempotencyKey deduplication) |
-| **Client Unit & UI Tests** | `npm.cmd test --workspace=@pane/client` | 70 | **74** | 0 | 22 files: all 21 prior suites + **new `friend-avatars-badges-keyboard.test.tsx`** (`computeStudioKeyboardState` unit tests, Studio text editor keyboard open/close preserving font/color/size/alignment/dragged position + `preventDefault` mousedown focus lock, `UserAvatar` 404/decode fallback to deterministic initials, `MinimalHomeView` red request badge + live WS wallpaper avatar refresh, `FriendsView` distinct Pause/Revoke/Remove Friend controls) |
-| **Rust Native Windows Tests** | `cargo test --lib --offline` | 27 | **27** | 0 | All desktop native tests (`windows_http`, `surface_renderer`, `windows_agent`, DPAPI `secure_store`, CSP, isolated `PaneTestSyncAgent` autostart) |
-| **Android Kotlin JVM Tests** | `.\gradlew.bat :app:testUniversalDebugUnitTest --offline --no-daemon` | 30 | **31** | 0 | `PaneAndroidCoreTest`: updated legacy `trust_grant_pending` -> `FcmMessageAction.Ignore` + **new `computeRootContentInsetsPreservesSystemBarsAndLiftsRootAboveImeKeyboard`** |
-| **Live Updated Port-4100 Server Probe** | `GET http://127.0.0.1:4100/api/health` | PASS | **PASS** | 0 | `200 OK`, `database: "connected"`, `fcmConfigured: false`, running freshly built `apps/server/dist/index.js` with migration `009` applied on `C:\Users\levi\.pane-test-env\data\pane.db` |
-| **Production Non-Regression Probe** | `GET http://127.0.0.1:4000/api/health` + release EXE & PIDs | PASS | **PASS** | 0 | `200 OK`, `database: "connected"`, `fcmConfigured: true`; `target/release/pane-desktop.exe` untouched (`2026-12-06 23:37:50`, `13 235 200` B); `apps/server/data/pane.db` untouched (`2026-12-04 17:53:25`); release PIDs & HKCU Run `"Pane"` untouched |
+| **Shared Unit Tests** | `npm.cmd test --workspace=@pane/shared` | 10 | **10** | 0 | 5 files passed |
+| **Server Integration & Security Tests** | `npm.cmd test --workspace=@pane/server` | 108 | **111** | 0 | 33 files passed (+3 new tests in `test/skeptical-audit-repairs.test.ts`: pre-012 rotation lost-response, revoked device 403/token purge, allowWallpaper purge, phantom permanent clear, cross-user thumbnail privacy, GDPR `client_op_id` collision & `friend_removed` WS) |
+| **Client Unit & UI Tests** | `npm.cmd test --workspace=@pane/client` | 81 | **86** | 0 | 25 files passed (+5 new tests in `src/test/skeptical-audit-client-repairs.test.tsx`: native `rotateStableLocalDeviceId`, `authedFetch` logout race & refresh stripping, wrapped `getObjectBounds`, `StickyOverlayWindow` stale cache/error handling, keyboard-safe Size slider) |
+| **Windows Rust Library Tests** | `cargo test --lib --offline` | 28 | **29** | 0 | +1 new test `windows_refresh_includes_device_id_and_preserves_vault_on_http_400`; autostart test isolated to `PaneUnitTestAutostart_Isolated` |
+| **Android Kotlin JVM Tests** | `.\gradlew.bat :app:testUniversalDebugUnitTest --rerun-tasks --offline --no-daemon` | 46 | **47** | 0 | Fresh non-cached run (`49 executed`), +1 new test `classifiesDirectBootAndTransientKeystore2ErrorsWithoutWipingTokensAndWrapsLongCaptions` |
+| **Android Debug Test APK** | `scripts/build-android-test.ps1 -Offline` | PASS | **PASS** | 0 | `143 664 084` B, SHA-256 `153b95fbf3a7bd9798db8eb2bd3089ffdeeecbea96e2998c11df82f783eaaf5e`, 16 KB ELF, `zipalign -P 16`, `apksigner`, `0` prod Firebase strings |
+| **Android R8-Minified Test APK** | `scripts/build-android-test.ps1 -Offline -Minified` | PASS | **PASS** | 0 | `137 351 252` B, SHA-256 `1c27366ced8692d04e1d39b32a99d828f1c74c9887917369dbf38937cf95dd52`, R8 Full Mode, 16 KB ELF, `zipalign -P 16`, `apksigner`, `0` prod Firebase strings |
+| **Windows Test EXE** | `cargo build --features tauri/custom-protocol --offline` | PASS | **PASS** | 0 | `19 055 616` B, SHA-256 `2FE1FFB188B5400B00BFC2EB543135E039D1658AC794D1C4733A9858F5E08797`, isolated WebView2 data directory |
+| **Live Port-4100 Server & Prod Isolation** | `GET http://127.0.0.1:4100/api/health` & `http://192.168.3.2:4100/api/health` | PASS | **PASS** | 0 | `200 OK` on both loopback and LAN, `database: "connected"`, `fcmConfigured: false`, `apnsConfigured: false`; prod DB (`2026-12-04 17:53:25`, `593 920` B) & prod EXE (`2026-12-06 23:37:50`, `13 235 200` B) untouched; `KEYSTORE_FILES_IN_REPO=0`; `DIST_LEAK_MATCHES=0` |
 
-**Automated Unit & Integration Totals:** **232 passed, 0 failed** (up from `224` baseline -> `+8` new regression tests).
+**Grand Total Automated Tests:** **283 passed, 0 failed, 0 skipped**.
+**Warning on Legacy Script:** `scripts/verify-phase4-windows.mjs` still targets `target/release/pane-desktop.exe` and `%LOCALAPPDATA%\Pane` — do **not** run `npm run test:windows` while protecting production!
 
 ---
 
-## 2. Verified Rebuilt Test Artifacts (2026-12-09)
+## 0. Phase B Verification Gate 3 Summary (2026-12-23)
+
+Executed after completing all 3 stages of Phase B (Stage 1 Token Refresh & Vault, Stage 2 FCM/WorkManager/Guardrails/R8, Stage 3 Android 13+ Original Protection & Per-Screen 24h Revert):
+
+| Suite / Verification | Exact Command | Before Phase B | After Phase B | Failed | Verification Type & Scope |
+|---|---|---:|---:|---:|---|
+| **Workspace Build & Leak Check** | `npm.cmd run build` + `build-android-test.ps1 -Offline` & `-Minified` | PASS | **PASS** | 0 | Compiled `@pane/shared`, `@pane/server`, Vite `dist/assets/index-CegHVRvq.js` (`654.69 kB`, `DIST_LEAK_MATCHES=0`) |
+| **Workspace Typecheck** | `npm.cmd run typecheck` | PASS | **PASS** | 0 | Strict TypeScript across `@pane/shared`, `@pane/server`, `@pane/client` |
+| **Shared Unit Tests** | `npm.cmd test --workspace=@pane/shared` | 10 | **10** | 0 | 5 files passed |
+| **Server Integration & Security Tests** | `npm.cmd test --workspace=@pane/server` | 100 | **108** | 0 | 32 files passed (+8 new tests across `phase-b-stage1-token-refresh.test.ts`, `phase-b-stage2-fcm-guardrails.test.ts`, `phase-b-stage3-original-and-revert.test.ts`) |
+| **Client Unit & UI Tests** | `npm.cmd test --workspace=@pane/client` | 77 | **81** | 0 | 24 files passed (+4 new tests in `phase-b-stage1-android-auth.test.tsx`) |
+| **Windows Rust Library Tests** | `cargo test --lib --offline` | 28 | **28** | 0 | Confirmed zero regression in Windows DPAPI vault, renderer, and sync agent |
+| **Android Kotlin JVM Tests** | `.\gradlew.bat :app:compileUniversalDebugKotlin :app:testUniversalDebugUnitTest --offline --no-daemon` | 37 | **46** | 0 | +9 new Phase B tests in `PaneAndroidCoreTest` |
+| **Android Debug Test APK** | `scripts/build-android-test.ps1 -Offline` | PASS | **PASS** | 0 | `143 651 860` B, SHA-256 `4fc4a8a4c8adf59759e01dc9d9d9257faafa9663060106e00fe6b97feefe42d7`, `debuggable=true`, `PaneDebugFcmReceiver` present (absent in `src/main`), 16 KB ELF, `zipalign -P 16`, `apksigner`, zero prod Firebase strings |
+| **Android R8-Minified Test APK** | `scripts/build-android-test.ps1 -Offline -Minified` | N/A | **PASS** | 0 | `137 322 644` B, SHA-256 `fdb6938d2f5e1f12db24f57d7f156f1e9caae6b834e233cc622bb52a87a093ea`, `debuggable=false`, R8 Full Mode (`isMinifyEnabled=true`), 16 KB ELF, `zipalign -P 16`, `apksigner`, `cleartextTrafficPermitted=true`, zero prod Firebase strings |
+| **Windows Test EXE** | `cargo build --features tauri/custom-protocol --offline` | PASS | **PASS** | 0 | `19 031 040` B, SHA-256 `0364e72427c74e9f7a6d8e650d594688698454a696f5a63afe9b3dfdf629c6e3` |
+| **Live Port-4100 Server & Prod Isolation** | `scripts/pane-test-env.ps1 -Action start` & `-Action status` | PASS | **PASS** | 0 | `200 OK` on `127.0.0.1:4100` & `192.168.3.2:4100`, `fcmConfigured: false`, migration `012_background_delivery_hardening` applied; `apps/server/data/pane.db` (`2026-12-04 17:53:25`, `593 920` B) & prod release EXE (`2026-12-06 23:37:50`, `13 235 200` B) untouched |
+
+**Phase B Grand Total Automated Tests:** **273 passed, 0 failed, 0 skipped**.
+**Honest Physical-Device Boundary:** Real OnePlus 9 hardware behavior (Android 14 Doze wakeups, OxygenOS 14 `WallpaperManager.getWallpaperId` / Lock screen behavior, real FCM via a dedicated non-production test Firebase project, and 2-minute / 24-hour reboot revert survival) is **NOT VERIFIED** until executed on the physical device with the rebuilt APKs above.
+
+---
+
+## 1. Automated Verification Summary (2026-12-22 — Prior Full Audit & Repairs)
+
+All suites below were executed **after all final repairs**, with production `apps/server/data/` (`pane.db` `2026-12-04 17:53:25`, `593 920` B), `apps/client/src-tauri/target/release/pane-desktop.exe` (`2026-12-06 23:37:50`, `13 235 200` B), port `4000`, HKCU Run `"Pane"`, production Firebase credentials, and Cloudflare Tunnel completely untouched.
+
+| Suite / Verification | Exact Command | Before Full Audit | After Full Audit | Failed | Verification Type & Scope |
+|---|---|---:|---:|---:|---|
+| **Workspace Build & Leak Check** | `npm.cmd run build` + `build-android-test.ps1 -Offline` | PASS | **PASS** | 0 | **Build verification:** Compiled `@pane/shared`, `@pane/server`, Vite `dist/assets/index-DsDKo4Dd.js` (`649.82 kB`, `DIST_LEAK_MATCHES=0`) |
+| **Workspace Typecheck** | `npm.cmd run typecheck` | PASS | **PASS** | 0 | **Static type check:** Strict TypeScript across `@pane/shared`, `@pane/server`, `@pane/client` |
+| **Shared Unit Tests** | `npm.cmd test --workspace=@pane/shared` | 10 | **10** | 0 | **Automated tests (5 files):** Permissions, canvas reducer, undo manager, surface spec, optical Fisheye & 24h countdown |
+| **Server Integration, Security & E2E** | `npm.cmd test --workspace=@pane/server` | 94 | **100** | 0 | **Automated integration tests (29 files):** Real Fastify + SQLite WAL + real WS tests, including new `full-audit-regressions.test.ts` verifying C-01/H-01 privacy & redaction, C-02/H-04 `allowWallpaper=false` & no personal canvas leak, C-03/H-05 account/pane deletion 24h survival & exact +6h 24h timer reset, H-02/H-03 `/sync-ack` membership/410/stale error guard, H-06 invite re-redemption block, H-07/H-08 expired refresh safety & widget token logout cleanup, and H-09/H-11/M-05 24h vs 7d sticky expiry, cross-device read WS sync & expired temp thumbnail fallback |
+| **Client Unit & UI Tests** | `npm.cmd test --workspace=@pane/client` | 74 | **77** | 0 | **Automated UI/unit tests (23 files):** Includes new `full-audit-client-regressions.test.tsx` verifying FE-01 HD PNG export via `saveImageToGalleryOrPictures`, FE-03 `CropOverlay` rotation/flipX roundtrip, and FE-06 `drawTextObject` word wrapping & Left/Center/Right anchor shift |
+| **Windows Rust Unit Tests** | `cargo test --lib --offline` | 28 | **28** | 0 | **Automated native tests:** Replaced zero-pixel smoke test with real **pixel-value assertions** on server-wrapped `{ "surface": ... }` documents proving R-01 envelope unwrapping, R-02 canonical crop & `flipX`, R-03 top-left `image` origin & curved `ellipse`, R-04 `sepia` filter, and R-08 `rgba()` parsing |
+| **Android Kotlin JVM Tests** | `.\gradlew.bat :app:compileUniversalDebugKotlin :app:testUniversalDebugUnitTest --offline --no-daemon` | 36 | **37** | 0 | **Automated JVM tests (`PaneAndroidCoreTest`):** Includes new `parsesCss8DigitRgbaHexDefaultsFisheyeStrengthAndNormalizesDesktopRestoreTarget` proving R-05 `#RRGGBBAA` alpha parsing, R-07 `preset="fisheye"` default `0.65f`, and A-04 `desktop` restore target normalization |
+| **iOS Swift Audit** | Static code inspection of `apps/client/native-mobile/ios/*.swift` | STATIC ONLY | **STATIC ONLY** | 0 | **Static inspection only (NOT compiled / NOT verified):** No `gen/apple` Xcode project or Tauri iOS host bridge exists; public iOS APIs prohibit automatic system wallpaper replacement |
+| **Live Isolated Port-4100 Server Probe** | `GET http://127.0.0.1:4100/api/health` & `http://192.168.3.2:4100/api/health` | PASS | **PASS** | 0 | **Live isolated runtime check:** `200 OK`, `database: "connected"`, `fcmConfigured: false`, `apnsConfigured: false`, migration `011_audit_hardening` applied on `C:\Users\levi\.pane-test-env\data\pane.db` |
+| **Production Isolation Check** | File timestamps, sizes, repo keystore scan | PASS | **PASS** | 0 | `apps/server/data/pane.db` untouched (`2026-12-04 17:53:25`, `593 920` B); `target/release/pane-desktop.exe` untouched (`2026-12-06 23:37:50`, `13 235 200` B); `KEYSTORE_FILES_IN_REPO=0` |
+
+**Automated Unit & Integration Totals:** **252 passed, 0 failed, 0 skipped**.
+
+---
+
+## 2. Rebuilt Isolated Test Artifacts (2026-12-22)
 
 | Artifact | Path | Size (bytes) | SHA-256 | Verification |
 |---|---|---:|---|---|
-| **Android Test APK (side-by-side)** | `apps/client/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk` | `143 457 612` | `ecdd765c252628375e13706099ed0de66a0a2cfa9e7fef5865bb364c4c96635d` | `com.pane.app.test`, "Pane Test", `windowSoftInputMode=0x00000010` (`adjustResize`), 16 KB ELF (`0x4000`), `zipalign -c -P 16 4` OK, `apksigner verify` OK (`CN=Android Debug`), `0` prod Firebase strings, `0` JS bundle leaks |
-| **Windows Debug Test EXE** | `apps/client/src-tauri/target/debug/pane-desktop.exe` | `18 892 800` | `ede961defbc24dc8d0f1c5c024322eb7f038df90fefd2f2311f954678d4f5643` | Built with `--features tauri/custom-protocol` (embeds latest Vite `dist`), includes independent headless `--sync-agent`, isolated `%LOCALAPPDATA%\PaneTest`, isolated HKCU Run `PaneTestSyncAgent`, defaults to `http://127.0.0.1:4100` |
+| **Android Test APK (side-by-side)** | `apps/client/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk` | `143 506 692` | `9f74d36eb4709cd785fcd344d67fafb075db2e0990e13a46f2ef9cd81a82220b` | `com.pane.app.test`, "Pane Test", 16 KB ELF (`0x4000`), `zipalign -c -P 16` OK, `apksigner verify` OK (`CN=Android Debug`), `0` prod Firebase strings, `0` JS bundle leaks |
+| **Windows Debug Test EXE** | `apps/client/src-tauri/target/debug/pane-desktop.exe` | `19 019 776` | `e7914ef5f539b6f541c760cea797af3a0d52f551a1c3533a0671b58a14f19d24` | Built with `--features tauri/custom-protocol` (embeds latest Vite `dist`), includes repaired `surface_renderer.rs` + `windows_agent.rs`, isolated `%LOCALAPPDATA%\PaneTest`, defaults to `http://127.0.0.1:4100` |
 
 ---
 
-## 3. Honest Disclosure — Physical Hardware Verification Still Required
+## 3. Distinction Between Verification Methods & Required Physical Device QA
 
-Automated tests verified backend E2E, SQLite persistence/migrations, `sharp` WebP thumbnail generation/authorization, WebSocket broadcasts, React UI state, Rust desktop logic, and Android Kotlin inset math — **NOT physical touchscreen/IME rendering or real OS wallpaper application on OnePlus 9 / Windows 11**. Please verify on real hardware:
-
-1. **Friend Requests & Single-Step Mutual Approval (OnePlus 9 + Windows 11):**
-   - Send a friend request between two test accounts on `http://192.168.3.2:4100` / `http://127.0.0.1:4100`.
-   - Confirm red count badge appears on the Friends icon, incoming card shows sender's profile image, display name, and `@username`, and pending request survives closing & reopening the app.
-   - Accept once -> verify friend list updates immediately, badge clears, and sending a Pane works immediately in BOTH directions with **zero** second Allow/Decline prompt.
-2. **Friend Circular Wallpaper Avatars:**
-   - Confirm each accepted friend displays their latest active wallpaper inside the circular avatar on both OnePlus 9 and Windows 11 (and deterministic initials if no wallpaper is set).
-   - Change a friend's wallpaper in Settings -> `My Wallpaper` (or send a temporary Pane) and confirm the friend's circular avatar refreshes automatically without restarting the app.
-3. **Studio Text Editor with Real Android Keyboard (OnePlus 9, OxygenOS 14) & Windows 11:**
-   - Open a friend's Pane -> tap Text tool -> tap `Add text`.
-   - With the OnePlus 9 soft keyboard open, confirm the input (`"Type text…"`), `Done`, `Modern`/`Classic`/`Script`/`Typewriter`, alignment, backdrop pills, color swatches, `Size` slider, AND the photo + live text preview above remain visible and reachable.
-   - Tap font/color/size while typing -> verify keyboard stays open and font, color, size, alignment, and dragged text position are preserved when closing and reopening the keyboard.
-4. **Pause Sharing, Revoke Sharing, Remove Friend & Offline Reconnect:**
-   - Queue a wallpaper while the recipient device is offline -> tap **Pause Sharing** or **Revoke** -> reconnect recipient and confirm queued wallpaper does NOT apply while friendship remains visible.
-   - Resume/Allow sharing -> send again while offline -> reconnect -> confirm automatic single application (no duplicate apply) and persistence across app & device restarts.
+- **Automated tests (252 passed):** Real Fastify/SQLite/WebSocket integration tests, jsdom React/Canvas unit tests, Rust pixel-level renderer tests, and Kotlin JVM policy/parser tests.
+- **Build verification:** Clean TypeScript, Vite, Rust Windows Debug EXE, and 16 KB-aligned signed Android Debug APK builds.
+- **Static code inspection:** iOS Swift skeleton (`apps/client/native-mobile/ios/*.swift`), Android OEM camera/WallpaperManager APIs, Win32 COM calls.
+- **Real physical device testing (NOT YET PERFORMED — required next by Person A & Person B):**
+  1. **Windows 11 GUI & Headless Agent:** Launch `pane-desktop.exe` against `http://127.0.0.1:4100`, close main window to tray, send a cropped/filtered/annotated Pane from Android, verify the rendered desktop wallpaper matches Studio (not black!), verify 24h/short-TTL auto-revert restores the original Windows wallpaper, and test floating Sticky Note overlay + sign-out overlay cleanup.
+  2. **OnePlus 9 (OxygenOS 14) Real Hardware:** Install `app-universal-debug.apk`, point to `http://192.168.3.2:4100`, set `Settings → My Shared Original Wallpaper` with a portrait camera photo (verify EXIF uprighting!), test Send Pane with app open / backgrounded / swiped away / offline reconnect, test 2 sequential temp wallpapers + 24h/short-TTL revert across phone reboot, test Studio HD PNG export to `Pictures/Pane`, Crop + Rotate/Flip, Text editing with soft keyboard open, Camera2 flash toggle & switch lens, Sticky Notes doodle + widget, and Android back button navigation.
+  3. **Cross-Network FCM & iOS:** Local test server has FCM/APNs disabled; real FCM Doze wakeups require a Firebase-configured test build/server, and iOS requires macOS + Xcode + Apple Developer signing + physical iPhone.

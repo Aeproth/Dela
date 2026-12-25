@@ -3,6 +3,9 @@ package com.pane.app
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -271,6 +274,7 @@ data class SurfaceRenderDocument(
     val background: SurfaceBackground,
     val objects: List<SurfaceObject>,
     val referencedAssetIds: List<String>,
+    val assetHashes: Map<String, String> = emptyMap(),
 ) {
     /**
      * Derives the lightweight `android_sticky_widget` projection locally in memory from a single
@@ -341,6 +345,7 @@ data class PendingApplyAck(
     val tempWallpaperId: String? = null,
     val homeApplied: Boolean = true,
     val lockApplied: Boolean = false,
+    val appliedAtIso: String? = null,
 )
 
 enum class WallpaperApplyStrategy {
@@ -364,6 +369,19 @@ data class ActiveTempWallpaperState(
     val homeApplied: Boolean = true,
     val lockApplied: Boolean = true,
     val lastAppliedTempPath: String? = null,
+    val appliedHomeWallpaperId: Int? = null,
+    val appliedLockWallpaperId: Int? = null,
+    val deliveryId: String? = null,
+    val appliedAtEpochMs: Long = 0L,
+    val durationMs: Long = 86_400_000L,
+)
+
+data class PerScreenRevertPlan(
+    val shouldRestoreHome: Boolean,
+    val shouldRestoreLock: Boolean,
+    val homeUserChanged: Boolean,
+    val lockUserChanged: Boolean,
+    val skipAllBecauseUserChanged: Boolean,
 )
 
 data class OriginalBaselineResolution(
@@ -440,13 +458,19 @@ object SurfaceDocumentParser {
         val preset = obj.optString("preset", "none").lowercase().let {
             if (it in setOf("none", "bw", "sepia", "warm", "cool", "fisheye")) it else "none"
         }
+        val defaultFisheye = if (preset == "fisheye") 0.65 else 0.0
+        val fisheyeVal = if (obj.has("fisheye") && !obj.isNull("fisheye")) {
+            obj.optDouble("fisheye", defaultFisheye)
+        } else {
+            defaultFisheye
+        }
         val parsed = ImageFilterSettings(
             preset = preset,
             brightness = obj.optDouble("brightness", 1.0).toFloat().coerceIn(0.5f, 1.5f),
             contrast = obj.optDouble("contrast", 1.0).toFloat().coerceIn(0.5f, 1.5f),
             saturation = obj.optDouble("saturation", 1.0).toFloat().coerceIn(0f, 2f),
             warmth = obj.optDouble("warmth", 0.0).toFloat().coerceIn(-1f, 1f),
-            fisheye = obj.optDouble("fisheye", 0.0).toFloat().coerceIn(0f, 1f),
+            fisheye = fisheyeVal.toFloat().coerceIn(0f, 1f),
         )
         return if (parsed.isIdentity()) null else parsed
     }
@@ -638,6 +662,19 @@ object SurfaceDocumentParser {
             }
         }
 
+        val hashesObj = docObj.optJSONObject("assetHashes")
+        val assetHashes = LinkedHashMap<String, String>()
+        if (hashesObj != null) {
+            val keys = hashesObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = hashesObj.optString(k, "").trim().lowercase()
+                if (k.isNotBlank() && v.isNotBlank()) {
+                    assetHashes[k] = v
+                }
+            }
+        }
+
         return SurfaceRenderDocument(
             specVersion = docObj.optInt("specVersion", SURFACE_RENDER_SPEC_VERSION),
             paneId = docObj.optString("paneId", ""),
@@ -647,6 +684,7 @@ object SurfaceDocumentParser {
             background = background,
             objects = objects,
             referencedAssetIds = refs.toList(),
+            assetHashes = assetHashes,
         )
     }
 
@@ -856,6 +894,94 @@ object PanePolicy {
     }
 
     /**
+     * Orders pending sync entries deterministically by server monotonic sequence (NEVER client clock):
+     * 1. Highest `tempWallpaperVersion` first (strictly monotonic per recipient device on server).
+     * 2. Highest `currentSeq` first (strictly monotonic per pane on server).
+     * 3. Latest `pendingUpdatedAt` ISO string as deterministic tiebreaker.
+     */
+    fun sortPendingSyncEntriesByServerSequence(items: List<PendingSyncEntry>): List<PendingSyncEntry> =
+        items.sortedWith(
+            compareByDescending<PendingSyncEntry> { it.tempWallpaperVersion }
+                .thenByDescending { IsoTimeParser.parseUtcEpochMs(it.pendingUpdatedAt) ?: Long.MIN_VALUE }
+                .thenByDescending { it.pendingUpdatedAt }
+                .thenByDescending { it.currentSeq },
+        )
+
+    fun isPermanentDeliveryHttpError(code: Int): Boolean =
+        code == 403 || code == 404 || code == 410
+
+    fun isTransientHttpError(code: Int): Boolean =
+        code == 408 || code == 429 || code >= 500
+
+    /**
+     * True when a newer wallpaper already applied earlier in this sync batch and this older entry
+     * carries a temporary wallpaper that was NOT applied — must be acknowledged as `superseded`
+     * (NEVER `synced`) even when `allowHomeStickies = true` also refreshed the Sticky Widget.
+     */
+    fun shouldSupersedeShadowedWallpaper(
+        wallpaperAppliedThisRun: Boolean,
+        hasTempWallpaperId: Boolean,
+        allowWallpaper: Boolean,
+    ): Boolean = wallpaperAppliedThisRun && allowWallpaper && hasTempWallpaperId
+
+    /**
+     * Prevents mutating Lock Screen (`FLAG_LOCK`) when a `"both"` apply already failed on Home
+     * Screen (`FLAG_SYSTEM`), avoiding an orphaned Lock temporary wallpaper without a revert timer.
+     */
+    fun shouldAttemptLockApply(
+        wantsHome: Boolean,
+        wantsLock: Boolean,
+        homeResultId: Int,
+        homeError: String?,
+    ): Boolean = wantsLock && (!wantsHome || (homeError == null && homeResultId != 0))
+
+    private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
+
+    fun extractSha256FromEtag(etag: String?): String? {
+        if (etag.isNullOrBlank()) return null
+        val cleaned = etag.trim().removePrefix("W/").removePrefix("w/").trim().trim('"').lowercase()
+        return if (SHA256_HEX_REGEX.matches(cleaned)) cleaned else null
+    }
+
+    /**
+     * Verifies downloaded image stream integrity against HTTP `Content-Length` (when known) and
+     * server-provided SHA-256 digest (from `SurfaceRenderDocument.assetHashes` or `ETag`).
+     */
+    fun verifyStreamDigestAndLength(
+        actualBytes: Long,
+        expectedContentLength: Long,
+        actualSha256Hex: String,
+        expectedSha256Hex: String?,
+    ): Boolean {
+        if (actualBytes <= 0L) return false
+        if (expectedContentLength > 0L && actualBytes != expectedContentLength) return false
+        val expected = expectedSha256Hex?.trim()?.lowercase()
+        if (!expected.isNullOrEmpty()) {
+            if (!actualSha256Hex.equals(expected, ignoreCase = true)) return false
+        }
+        return true
+    }
+
+    /**
+     * Strict power-of-two `inSampleSize` guaranteeing the decoded edge does not exceed
+     * `maxDimensionPx` (prevents 4000px images decoding at 1x on 2400px screens).
+     */
+    fun computeStrictDecodeInSampleSize(
+        srcWidth: Int,
+        srcHeight: Int,
+        maxDimensionPx: Int,
+    ): Int {
+        val safeMax = max(256, maxDimensionPx)
+        val largest = max(srcWidth, srcHeight)
+        if (largest <= safeMax) return 1
+        var sample = 1
+        while (largest / sample > safeMax) {
+            sample *= 2
+        }
+        return sample
+    }
+
+    /**
      * Pure decision engine for incoming FCM data-only payloads.
      * Enforces active session + exact deviceId binding + already-applied dedup before waking WorkManager.
      */
@@ -865,6 +991,7 @@ object PanePolicy {
         hasValidSession: Boolean,
         lastAppliedMarkerLookup: (String) -> String? = { null },
         nowEpochMs: Long = System.currentTimeMillis(),
+        isDeliveryAlreadyApplied: (String) -> Boolean = { false },
     ): FcmMessageAction {
         if (!hasValidSession || localDeviceId.isNullOrBlank()) return FcmMessageAction.Ignore
         val targetDeviceId = data["deviceId"]?.trim().orEmpty()
@@ -874,6 +1001,11 @@ object PanePolicy {
             "device_surface_update" -> {
                 val expiresAtIso = data["expiresAt"]?.trim()?.takeIf { it.isNotBlank() }
                 if (isDeliveryExpired(expiresAtIso, nowEpochMs)) {
+                    return FcmMessageAction.Ignore
+                }
+                val deliveryId = data["deliveryId"]?.trim()?.takeIf { it.isNotBlank() }
+                    ?: data["tempWallpaperId"]?.trim()?.takeIf { it.isNotBlank() }
+                if (deliveryId != null && isDeliveryAlreadyApplied(deliveryId)) {
                     return FcmMessageAction.Ignore
                 }
                 val paneId = data["paneId"]?.trim()?.takeIf { it.isNotBlank() }
@@ -1186,6 +1318,29 @@ object PanePolicy {
         return false
     }
 
+    /**
+     * Pins refresh/logout requests strictly to the stored session's canonical origin so a
+     * WebView caller can NEVER redirect Keystore-held `refreshToken` to a foreign HTTPS server.
+     * - If `storedServerUrl` is present and `candidateOverride` disagrees (by origin), returns `null`.
+     * - Only allows `candidateOverride` when `storedServerUrl` is blank, and still enforces
+     *   `isAllowedServerUrl(...)`.
+     */
+    fun resolvePinnedSessionServerUrl(
+        storedServerUrl: String?,
+        candidateOverride: String?,
+        allowDebugLanCleartext: Boolean = isTestOrDebugBuild,
+    ): String? {
+        val stored = storedServerUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
+        val override = candidateOverride?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
+        if (stored != null) {
+            if (override != null && !override.equals(stored, ignoreCase = true)) {
+                return null
+            }
+            return stored.takeIf { isAllowedServerUrl(it, allowDebugLanCleartext) }
+        }
+        return override?.takeIf { isAllowedServerUrl(it, allowDebugLanCleartext) }
+    }
+
     fun aspectRatioFloat(aspectRatio: String): Float = when (aspectRatio) {
         "9:16" -> 9f / 16f
         "16:9" -> 16f / 9f
@@ -1208,7 +1363,15 @@ object PanePolicy {
                         (0xFF shl 24) or (r shl 16) or (g shl 8) or b
                     }
                     6 -> (0xFF shl 24) or hex.toInt(16)
-                    8 -> hex.toLong(16).toInt()
+                    // R-05: CSS 8-digit hex is #RRGGBBAA (NOT Android #AARRGGBB)!
+                    8 -> {
+                        val rgba = hex.toLong(16)
+                        val r = ((rgba shr 24) and 0xFF).toInt()
+                        val g = ((rgba shr 16) and 0xFF).toInt()
+                        val b = ((rgba shr 8) and 0xFF).toInt()
+                        val a = (rgba and 0xFF).toInt()
+                        (a shl 24) or (r shl 16) or (g shl 8) or b
+                    }
                     else -> fallback
                 }
             } catch (_: Exception) {
@@ -1244,6 +1407,27 @@ object PanePolicy {
         return (scaledA shl 24) or (argb and 0x00FFFFFF)
     }
 
+    /**
+     * A-04: Normalizes wallpaper targets across apply and revert pipelines so `"desktop"` or empty
+     * targets map consistently to Home + Lock (never returning `false`/`false` and looping forever).
+     */
+    fun resolveRestoreTargets(
+        target: String?,
+        homeApplied: Boolean,
+        lockApplied: Boolean,
+    ): Pair<Boolean, Boolean> {
+        val norm = target?.trim()?.lowercase().orEmpty().ifBlank { "both" }
+        val allowHome = norm != "lock"
+        val allowLock = norm != "home"
+        var restoreHome = homeApplied && allowHome
+        var restoreLock = lockApplied && allowLock
+        if (!restoreHome && !restoreLock) {
+            restoreHome = allowHome
+            restoreLock = allowLock
+        }
+        return restoreHome to restoreLock
+    }
+
     const val FISHEYE_POWER_FACTOR = 2.4
 
     /**
@@ -1270,6 +1454,79 @@ object PanePolicy {
             return TempRevertDecision.SKIP_NOT_DUE_YET
         }
         return TempRevertDecision.PROCEED
+    }
+
+    /**
+     * Stage 3 (Android 13+ / API 33+ safety):
+     * Direct `WallpaperManager.getWallpaperFile()` reading is strictly restricted to API 24..32.
+     * On Android 13 (API 33), `getWallpaperFile()` can silently return the OS default wallpaper;
+     * on Android 14+ (API 34+), it throws `SecurityException`. Never attempt OS wallpaper reads on 33+.
+     */
+    fun canReadOsWallpaperSafely(sdkInt: Int): Boolean = sdkInt in 24..32
+
+    /**
+     * Stage 3: Evaluates per-screen `WallpaperManager.getWallpaperId(FLAG_SYSTEM / FLAG_LOCK)`
+     * before restoring so if the recipient manually changed their Home Screen and/or Lock Screen
+     * wallpaper during the temporary window, Pane NEVER overwrites their manual choice!
+     */
+    fun evaluatePerScreenRevertWithWallpaperIds(
+        restoreHome: Boolean,
+        restoreLock: Boolean,
+        expectedHomeWallpaperId: Int?,
+        currentHomeWallpaperId: Int?,
+        expectedLockWallpaperId: Int?,
+        currentLockWallpaperId: Int?,
+    ): PerScreenRevertPlan {
+        val homeUserChanged = restoreHome &&
+            expectedHomeWallpaperId != null && expectedHomeWallpaperId > 0 &&
+            currentHomeWallpaperId != null && currentHomeWallpaperId > 0 &&
+            currentHomeWallpaperId != expectedHomeWallpaperId
+        val lockUserChanged = restoreLock &&
+            expectedLockWallpaperId != null && expectedLockWallpaperId > 0 &&
+            currentLockWallpaperId != null && currentLockWallpaperId > 0 &&
+            currentLockWallpaperId != expectedLockWallpaperId
+
+        val shouldRestoreHome = restoreHome && !homeUserChanged
+        val shouldRestoreLock = restoreLock && !lockUserChanged
+        val skipAll = (restoreHome || restoreLock) && !shouldRestoreHome && !shouldRestoreLock
+
+        return PerScreenRevertPlan(
+            shouldRestoreHome = shouldRestoreHome,
+            shouldRestoreLock = shouldRestoreLock,
+            homeUserChanged = homeUserChanged,
+            lockUserChanged = lockUserChanged,
+            skipAllBecauseUserChanged = skipAll,
+        )
+    }
+
+    /**
+     * True when an active non-permanent temporary wallpaper is already at or past its deadline
+     * and `rescheduleOrRunIfDue()` must trigger immediate execution rather than silently keeping
+     * a delayed WorkManager entry.
+     */
+    fun shouldRunOverdueRevertImmediately(
+        active: ActiveTempWallpaperState?,
+        nowEpochMs: Long,
+    ): Boolean =
+        active != null && !active.keptPermanent && active.revertAtEpochMs > 0L && nowEpochMs >= active.revertAtEpochMs
+
+    /**
+     * API-24-safe UTC ISO-8601 formatter matching `IsoTimeParser`.
+     */
+    fun formatUtcEpochMs(epochMs: Long): String {
+        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+        cal.timeInMillis = epochMs
+        return String.format(
+            Locale.US,
+            "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ",
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH),
+            cal.get(Calendar.HOUR_OF_DAY),
+            cal.get(Calendar.MINUTE),
+            cal.get(Calendar.SECOND),
+            cal.get(Calendar.MILLISECOND),
+        )
     }
 
     /**

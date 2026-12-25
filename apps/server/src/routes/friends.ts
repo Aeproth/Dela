@@ -332,6 +332,12 @@ export function registerFriendRoutes(
       for (const paneId of res.revokedPaneIdsForUser) {
         deps.wsHub.revokeUserFromPane(paneId, userId, 'Friendship ended');
       }
+      // Decline pending deliveries & clear pending sync BEFORE awaiting external FCM HTTP calls
+      // so a race during revocation push can never confirm-apply a pending wallpaper.
+      deps.wallpapers?.declinePendingFromSender(userId, friendUserId);
+      deps.wallpapers?.declinePendingFromSender(friendUserId, userId);
+      deps.devices?.clearPendingSyncForPair(userId, friendUserId);
+      deps.devices?.clearPendingSyncForPair(friendUserId, userId);
       if (deps.trustGrants) {
         const revokedGrants = deps.trustGrants.revokeAllBetweenUsers(
           userId,
@@ -351,10 +357,6 @@ export function registerFriendRoutes(
           }
         }
       }
-      deps.wallpapers?.declinePendingFromSender(userId, friendUserId);
-      deps.wallpapers?.declinePendingFromSender(friendUserId, userId);
-      deps.devices?.clearPendingSyncForPair(userId, friendUserId);
-      deps.devices?.clearPendingSyncForPair(friendUserId, userId);
       deps.wsHub.notifyFriendEvent(friendUserId, 'friend_removed', userId);
       deps.wsHub.notifyFriendEvent(userId, 'friend_removed', friendUserId);
 
@@ -469,6 +471,12 @@ export function registerFriendRoutes(
       for (const paneId of res.revokedPaneIdsForBlocker) {
         deps.wsHub.revokeUserFromPane(paneId, userId, 'Access revoked');
       }
+      // Decline pending deliveries & clear pending sync BEFORE awaiting external FCM HTTP calls
+      // so a blocked sender's queued wallpaper cannot confirm-apply during FCM timeout.
+      deps.wallpapers?.declinePendingFromSender(userId, targetId);
+      deps.wallpapers?.declinePendingFromSender(targetId, userId);
+      deps.devices?.clearPendingSyncForPair(userId, targetId);
+      deps.devices?.clearPendingSyncForPair(targetId, userId);
       if (deps.trustGrants) {
         const revokedGrants = deps.trustGrants.revokeAllBetweenUsers(
           userId,
@@ -488,11 +496,6 @@ export function registerFriendRoutes(
           }
         }
       }
-
-      deps.wallpapers?.declinePendingFromSender(userId, targetId);
-      deps.wallpapers?.declinePendingFromSender(targetId, userId);
-      deps.devices?.clearPendingSyncForPair(userId, targetId);
-      deps.devices?.clearPendingSyncForPair(targetId, userId);
       return reply.code(200).send({ ok: true });
     },
   );
@@ -530,6 +533,9 @@ export function registerFriendRoutes(
       }
       if (parsed.data.reportedUserId === request.authUser!.id) {
         return reply.code(400).send({ error: 'You cannot report yourself' });
+      }
+      if (!deps.friends.userExists(parsed.data.reportedUserId)) {
+        return reply.code(404).send({ error: 'Reported user not found' });
       }
       const report = deps.friends.createReport(request.authUser!.id, parsed.data);
       return reply.code(201).send({ report });

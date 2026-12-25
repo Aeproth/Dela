@@ -22,6 +22,7 @@ interface PanesHomeViewProps {
   capabilities: PlatformCapabilities | null;
   initialPaneId?: string | null;
   onConsumeInitialPane?: () => void;
+  onOpenPane?: (paneId: string) => void;
   onOpenProfile: () => void;
 }
 
@@ -98,6 +99,7 @@ export function PanesHomeView({
   capabilities,
   initialPaneId,
   onConsumeInitialPane,
+  onOpenPane,
   onOpenProfile,
 }: PanesHomeViewProps) {
   const [panes, setPanes] = useState<PaneSummary[]>([]);
@@ -137,6 +139,14 @@ export function PanesHomeView({
     void refreshList();
   }, []);
 
+  function openPane(paneId: string) {
+    if (onOpenPane) {
+      onOpenPane(paneId);
+    } else {
+      setActivePaneId(paneId);
+    }
+  }
+
   async function handleCreateBlank(e: React.FormEvent) {
     e.preventDefault();
     setCreating(true);
@@ -151,7 +161,7 @@ export function PanesHomeView({
       setShowNewModal(false);
       setNewTitle('');
       setPanes((prev) => [created, ...prev]);
-      setActivePaneId(created.id);
+      openPane(created.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create pane');
     } finally {
@@ -179,7 +189,7 @@ export function PanesHomeView({
         backgroundAssetId: asset.id,
       });
       setPanes((prev) => [created, ...prev]);
-      setActivePaneId(created.id);
+      openPane(created.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to upload photo');
     } finally {
@@ -203,6 +213,7 @@ export function PanesHomeView({
       <PaneStudioView
         paneId={activePaneId}
         userId={user.id}
+        capabilities={capabilities}
         onBack={() => {
           setActivePaneId(null);
           void refreshList();
@@ -303,7 +314,7 @@ export function PanesHomeView({
             <PaneCardTile
               key={pane.id}
               pane={pane}
-              onOpen={() => setActivePaneId(pane.id)}
+              onOpen={() => openPane(pane.id)}
               onDelete={(e) => void handleDeletePane(pane.id, e)}
             />
           ))}

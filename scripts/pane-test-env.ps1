@@ -23,7 +23,9 @@ param(
   [string]$TestRoot = 'C:\Users\levi\.pane-test-env',
   [string]$RepoRoot = 'C:\Users\levi\Desktop\Pane',
   [string]$NodeExe = 'C:\Program Files\nodejs\node.exe',
-  [int]$LogTailLines = 60
+  [int]$LogTailLines = 60,
+  [string]$TestFcmServiceAccountPath = '',
+  [string]$AllowedTestFcmProjectId = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -111,11 +113,27 @@ function Start-TestServer {
     $envBackup = @{}
     $testVars = @{
       NODE_ENV = 'development'
+      PANE_TEST_MODE = 'true'
       PANE_HOST = '0.0.0.0'
       PANE_PORT = "$Port"
       PANE_DATA_DIR = $dataDir
       PANE_ALLOW_LAN_ORIGINS = 'true'
       PANE_DISABLE_FCM = 'true'
+    }
+    if (-not [string]::IsNullOrWhiteSpace($TestFcmServiceAccountPath)) {
+      if ([string]::IsNullOrWhiteSpace($AllowedTestFcmProjectId) -or $AllowedTestFcmProjectId -eq 'pane-3e545') {
+        throw 'SAFETY GUARD: -AllowedTestFcmProjectId must be a dedicated non-production Firebase project ID (never pane-3e545).'
+      }
+      if (-not (Test-Path -LiteralPath $TestFcmServiceAccountPath)) {
+        throw "Test FCM service account file not found: $TestFcmServiceAccountPath"
+      }
+      $saText = Get-Content -LiteralPath $TestFcmServiceAccountPath -Raw
+      if ($saText.Contains('pane-3e545')) {
+        throw 'SAFETY GUARD: Refused production Firebase service account (pane-3e545) in test environment.'
+      }
+      $testVars['PANE_DISABLE_FCM'] = 'false'
+      $testVars['PANE_FCM_SERVICE_ACCOUNT_PATH'] = $TestFcmServiceAccountPath
+      $testVars['PANE_ALLOWED_FCM_PROJECT_IDS'] = $AllowedTestFcmProjectId
     }
     foreach ($k in $testVars.Keys) {
       $envBackup[$k] = [System.Environment]::GetEnvironmentVariable($k, 'Process')

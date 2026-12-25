@@ -584,9 +584,10 @@ describe('Final Release Readiness — Send Pane E2E, Multi-Device, Failure, Rest
     const paneId = (paneRes.json() as { pane: PaneDetail }).pane.id;
     await initial.close();
 
-    // Roll back migrations 007, 008, 009 & 010 to simulate an existing 001..006 production database
+    // Roll back migrations 007..011 to simulate an existing 001..006 production database
     const rawDb = new DatabaseSync(dbPath);
     try {
+      rawDb.exec('DROP TABLE IF EXISTS invite_code_redemptions;');
       rawDb.exec('DROP TABLE IF EXISTS device_widget_push_tokens;');
       rawDb.exec('DROP TABLE IF EXISTS friend_wallpaper_permissions;');
       rawDb.exec('DROP TABLE IF EXISTS temporary_wallpapers;');
@@ -594,7 +595,7 @@ describe('Final Release Readiness — Send Pane E2E, Multi-Device, Failure, Rest
       rawDb.exec('DROP TABLE IF EXISTS pending_file_deletions;');
       rawDb
         .prepare(
-          "DELETE FROM schema_migrations WHERE id IN ('007_pending_file_deletions','008_shared_wallpapers_and_temp_revert','009_friend_wallpaper_permissions','010_ios_widget_push_tokens')",
+          "DELETE FROM schema_migrations WHERE id IN ('007_pending_file_deletions','008_shared_wallpapers_and_temp_revert','009_friend_wallpaper_permissions','010_ios_widget_push_tokens','011_audit_hardening','012_background_delivery_hardening')",
         )
         .run();
       const beforeMigs = rawDb
@@ -633,6 +634,8 @@ describe('Final Release Readiness — Send Pane E2E, Multi-Device, Failure, Rest
     expect(migRows.map((m) => m.id)).toContain('007_pending_file_deletions');
     expect(migRows.map((m) => m.id)).toContain('008_shared_wallpapers_and_temp_revert');
     expect(migRows.map((m) => m.id)).toContain('010_ios_widget_push_tokens');
+    expect(migRows.map((m) => m.id)).toContain('011_audit_hardening');
+    expect(migRows.map((m) => m.id)).toContain('012_background_delivery_hardening');
 
     const loginRes = await upgraded.app.inject({
       method: 'POST',

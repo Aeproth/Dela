@@ -104,9 +104,21 @@ public enum PaneSharedKeychain {
     }
 }
 
+/// Pending server apply acknowledgement queued if the Notification Service Extension
+/// committed a widget update while offline or right before its ~30s deadline expired.
+public struct PanePendingApplyAck: Codable {
+    public let paneId: String
+    public let seq: Int
+    public let tempWallpaperId: String?
+    public let deliveryId: String
+}
+
 /// Durable metadata persisted atomically in the App Group container (`widget_session.json`).
 /// Tracks the currently active temporary wallpaper/widget session alongside a bounded list
 /// of already-applied `deliveryId` markers for idempotent background push handling.
+///
+/// D-09: Stores `activeImageFilename` (versioned per delivery) so `PaneWidgetExtension` never
+/// observes a torn `(new image, old metadata)` pair across concurrent extension/app accesses.
 public struct PaneWidgetSession: Codable {
     public let deliveryId: String
     public let sessionId: String?
@@ -114,29 +126,33 @@ public struct PaneWidgetSession: Codable {
     public let senderName: String
     public let title: String
     public let message: String
+    public let activeImageFilename: String?
     public let expiresAt: Date
     public let updatedAt: Date
     public let isTemporary: Bool
     public let appliedDeliveryIds: [String]
 }
 
-/// Thread- and process-safe App Group storage shared by the main Pane iOS app,
+/// Thread- and cross-process-safe App Group storage shared by the main Pane iOS app,
 /// `PaneNotificationServiceExtension`, `PaneWidgetExtension`, and `GetLatestPaneWallpaperIntent`.
 ///
 /// ORIGINAL WALLPAPER PRESERVATION INVARIANT:
 /// - `default_original_widget.jpg` is ONLY updated when the user explicitly sets/confirms
 ///   their own wallpaper or taps "Keep Permanent".
-/// - Incoming friend pushes write ONLY to `active_temp_widget.jpg` + `widget_session.json`.
-/// - Multiple consecutive incoming pushes update `active_temp_widget.jpg` and extend
+/// - Incoming friend pushes write ONLY to versioned `active_temp_<id>.jpg` + `widget_session.json`.
+/// - Multiple consecutive incoming pushes commit a fresh versioned temp image and advance
 ///   `expiresAt` without EVER overwriting `default_original_widget.jpg`.
 public final class PaneAppGroupStore {
     public static let shared = PaneAppGroupStore()
     public static let appGroupId = "group.com.pane.app"
 
     private static let defaultOriginalFilename = "default_original_widget.jpg"
-    private static let activeTempFilename = "active_temp_widget.jpg"
+    private static let legacyTempFilename = "active_temp_widget.jpg"
     private static let legacyWallpaperFilename = "latest_wallpaper.png"
     private static let sessionFilename = "widget_session.json"
+    private static let pendingAckFilename = "pending_apply_ack.json"
+    private static let pendingWidgetTokenFilename = "pending_widget_push_token.txt"
+    private static let lockFilename = ".pane_store.lock"
     private static let maxTrackedDeliveryIds = 50
 
     private let fileManager: FileManager
@@ -162,11 +178,46 @@ public final class PaneAppGroupStore {
     }
 
     public func activeTempURL() -> URL? {
-        containerURL()?.appendingPathComponent(Self.activeTempFilename)
+        if let session = loadSession(), let name = session.activeImageFilename, !name.isEmpty {
+            return containerURL()?.appendingPathComponent(name)
+        }
+        return containerURL()?.appendingPathComponent(Self.legacyTempFilename)
+    }
+
+    public func activeTempImageURL(for session: PaneWidgetSession) -> URL? {
+        let name = (session.activeImageFilename?.isEmpty == false)
+            ? session.activeImageFilename!
+            : Self.legacyTempFilename
+        return containerURL()?.appendingPathComponent(name)
     }
 
     public func sessionURL() -> URL? {
         containerURL()?.appendingPathComponent(Self.sessionFilename)
+    }
+
+    private func pendingAckURL() -> URL? {
+        containerURL()?.appendingPathComponent(Self.pendingAckFilename)
+    }
+
+    private func pendingWidgetTokenURL() -> URL? {
+        containerURL()?.appendingPathComponent(Self.pendingWidgetTokenFilename)
+    }
+
+    private func lockURL() -> URL? {
+        containerURL()?.appendingPathComponent(Self.lockFilename)
+    }
+
+    /// Serializes multi-file read-modify-write transactions across the main app and extensions
+    /// using a coordinated App Group lock file.
+    private func withCoordinatedTransaction<T>(_ body: (URL) -> T) -> T? {
+        guard let container = containerURL(), let lock = lockURL() else { return nil }
+        var result: T?
+        var coordinatorError: NSError?
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(writingItemAt: lock, options: [], error: &coordinatorError) { _ in
+            result = body(container)
+        }
+        return coordinatorError == nil ? result : nil
     }
 
     public func loadSession() -> PaneWidgetSession? {
@@ -190,12 +241,21 @@ public final class PaneAppGroupStore {
     /// Never called by incoming temporary push updates.
     @discardableResult
     public func saveDefaultOriginalImage(jpegData: Data) -> Bool {
-        guard !jpegData.isEmpty, let destURL = defaultOriginalURL() else { return false }
-        return writeAtomicallyCoordinated(data: jpegData, to: destURL)
+        guard !jpegData.isEmpty else { return false }
+        return withCoordinatedTransaction { container in
+            let destURL = container.appendingPathComponent(Self.defaultOriginalFilename)
+            do {
+                try jpegData.write(to: destURL, options: .atomic)
+                return true
+            } catch {
+                return false
+            }
+        } ?? false
     }
 
     /// Commits a downloaded & downsampled temporary wallpaper image and session metadata
-    /// atomically without ever modifying `default_original_widget.jpg`.
+    /// atomically inside a single coordinated transaction without ever modifying
+    /// `default_original_widget.jpg` or exposing a torn `(image, metadata)` pair.
     @discardableResult
     public func commitIncomingTemporaryWallpaper(
         jpegData: Data,
@@ -208,69 +268,138 @@ public final class PaneAppGroupStore {
         expiresAt: Date,
         now: Date = Date()
     ) -> Bool {
-        guard
-            !jpegData.isEmpty,
-            let tempURL = activeTempURL(),
-            let metaURL = sessionURL()
-        else {
-            return false
+        guard !jpegData.isEmpty, !deliveryId.isEmpty else { return false }
+
+        return withCoordinatedTransaction { container in
+            let metaURL = container.appendingPathComponent(Self.sessionFilename)
+            let existing: PaneWidgetSession? = (try? Data(contentsOf: metaURL))
+                .flatMap { try? self.decoder.decode(PaneWidgetSession.self, from: $0) }
+
+            // Re-check idempotency inside the lock to defeat concurrent push races
+            if let existing = existing,
+               existing.deliveryId == deliveryId || existing.appliedDeliveryIds.contains(deliveryId) {
+                return true
+            }
+
+            let safeId = deliveryId.filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }.prefix(48)
+            let imageFilename = "active_temp_\(safeId.isEmpty ? UUID().uuidString : String(safeId)).jpg"
+            let tempImageURL = container.appendingPathComponent(imageFilename)
+
+            do {
+                try jpegData.write(to: tempImageURL, options: .atomic)
+            } catch {
+                return false
+            }
+
+            let priorIds = existing?.appliedDeliveryIds ?? []
+            var nextIds = priorIds.filter { $0 != deliveryId }
+            nextIds.append(deliveryId)
+            if nextIds.count > Self.maxTrackedDeliveryIds {
+                nextIds = Array(nextIds.suffix(Self.maxTrackedDeliveryIds))
+            }
+
+            let session = PaneWidgetSession(
+                deliveryId: deliveryId,
+                sessionId: sessionId,
+                paneId: paneId,
+                senderName: senderName,
+                title: title,
+                message: message,
+                activeImageFilename: imageFilename,
+                expiresAt: expiresAt,
+                updatedAt: now,
+                isTemporary: true,
+                appliedDeliveryIds: nextIds
+            )
+
+            guard let encoded = try? self.encoder.encode(session) else {
+                try? self.fileManager.removeItem(at: tempImageURL)
+                return false
+            }
+
+            do {
+                try encoded.write(to: metaURL, options: .atomic)
+            } catch {
+                try? self.fileManager.removeItem(at: tempImageURL)
+                return false
+            }
+
+            // Clean up superseded older temp image strictly AFTER widget_session.json committed
+            if let prevName = existing?.activeImageFilename, prevName != imageFilename {
+                try? self.fileManager.removeItem(at: container.appendingPathComponent(prevName))
+            }
+            return true
+        } ?? false
+    }
+
+    /// Reconciles an active temporary session's authoritative server `revertAt` deadline
+    /// inside the coordinated lock (called if `/sync-ack` returns server `revertAt`).
+    public func updateActiveSessionExpiry(deliveryId: String, authoritativeExpiresAt: Date) {
+        _ = withCoordinatedTransaction { container in
+            let metaURL = container.appendingPathComponent(Self.sessionFilename)
+            guard let data = try? Data(contentsOf: metaURL),
+                  let existing = try? self.decoder.decode(PaneWidgetSession.self, from: data),
+                  existing.isTemporary,
+                  existing.deliveryId == deliveryId else {
+                return
+            }
+            let updated = PaneWidgetSession(
+                deliveryId: existing.deliveryId,
+                sessionId: existing.sessionId,
+                paneId: existing.paneId,
+                senderName: existing.senderName,
+                title: existing.title,
+                message: existing.message,
+                activeImageFilename: existing.activeImageFilename,
+                expiresAt: authoritativeExpiresAt,
+                updatedAt: Date(),
+                isTemporary: true,
+                appliedDeliveryIds: existing.appliedDeliveryIds
+            )
+            if let encoded = try? self.encoder.encode(updated) {
+                try? encoded.write(to: metaURL, options: .atomic)
+            }
         }
-
-        // Write image atomically first so the widget never sees a session pointing at a missing file
-        guard writeAtomicallyCoordinated(data: jpegData, to: tempURL) else {
-            return false
-        }
-
-        let priorIds = loadSession()?.appliedDeliveryIds ?? []
-        var nextIds = priorIds.filter { $0 != deliveryId }
-        nextIds.append(deliveryId)
-        if nextIds.count > Self.maxTrackedDeliveryIds {
-            nextIds = Array(nextIds.suffix(Self.maxTrackedDeliveryIds))
-        }
-
-        let session = PaneWidgetSession(
-            deliveryId: deliveryId,
-            sessionId: sessionId,
-            paneId: paneId,
-            senderName: senderName,
-            title: title,
-            message: message,
-            expiresAt: expiresAt,
-            updatedAt: now,
-            isTemporary: true,
-            appliedDeliveryIds: nextIds
-        )
-
-        guard let encoded = try? encoder.encode(session) else { return false }
-        return writeAtomicallyCoordinated(data: encoded, to: metaURL)
     }
 
     /// Promotes the active temporary image to become the new default/original image
     /// when the user explicitly selects "Keep Permanent" in the main app.
     @discardableResult
     public func promoteActiveTempToDefaultOriginal() -> Bool {
-        guard
-            let tempURL = activeTempURL(),
-            let defaultURL = defaultOriginalURL(),
-            let data = readCoordinated(from: tempURL),
-            !data.isEmpty
-        else {
-            return false
-        }
-        guard writeAtomicallyCoordinated(data: data, to: defaultURL) else {
-            return false
-        }
-        clearActiveTempSession()
-        return true
+        return withCoordinatedTransaction { container in
+            let metaURL = container.appendingPathComponent(Self.sessionFilename)
+            let existing = (try? Data(contentsOf: metaURL))
+                .flatMap { try? self.decoder.decode(PaneWidgetSession.self, from: $0) }
+            let tempName = existing?.activeImageFilename ?? Self.legacyTempFilename
+            let tempURL = container.appendingPathComponent(tempName)
+            let defaultURL = container.appendingPathComponent(Self.defaultOriginalFilename)
+            guard let data = try? Data(contentsOf: tempURL), !data.isEmpty else {
+                return false
+            }
+            do {
+                try data.write(to: defaultURL, options: .atomic)
+                self.clearActiveTempUnlocked(container: container, existing: existing)
+                return true
+            } catch {
+                return false
+            }
+        } ?? false
     }
 
-    /// Removes the temporary image file and marks the active temporary session cleared.
-    /// Leaves `default_original_widget.jpg` untouched.
+    /// Removes active temporary image files and marks the session cleared while leaving
+    /// `default_original_widget.jpg` untouched.
     public func clearActiveTempSession() {
-        if let tempURL = activeTempURL() {
-            removeCoordinated(at: tempURL)
+        _ = withCoordinatedTransaction { container in
+            let metaURL = container.appendingPathComponent(Self.sessionFilename)
+            let existing = (try? Data(contentsOf: metaURL))
+                .flatMap { try? self.decoder.decode(PaneWidgetSession.self, from: $0) }
+            self.clearActiveTempUnlocked(container: container, existing: existing)
         }
-        if let metaURL = sessionURL(), let existing = loadSession() {
+    }
+
+    private func clearActiveTempUnlocked(container: URL, existing: PaneWidgetSession?) {
+        let metaURL = container.appendingPathComponent(Self.sessionFilename)
+        if let existing = existing {
             let cleared = PaneWidgetSession(
                 deliveryId: existing.deliveryId,
                 sessionId: nil,
@@ -278,18 +407,26 @@ public final class PaneAppGroupStore {
                 senderName: "Pane",
                 title: "My Wallpaper",
                 message: "",
+                activeImageFilename: nil,
                 expiresAt: Date.distantPast,
                 updatedAt: Date(),
                 isTemporary: false,
                 appliedDeliveryIds: existing.appliedDeliveryIds
             )
             if let encoded = try? encoder.encode(cleared) {
-                _ = writeAtomicallyCoordinated(data: encoded, to: metaURL)
+                try? encoded.write(to: metaURL, options: .atomic)
             }
+            if let activeName = existing.activeImageFilename {
+                try? fileManager.removeItem(at: container.appendingPathComponent(activeName))
+            }
+        }
+        let legacyTemp = container.appendingPathComponent(Self.legacyTempFilename)
+        if fileManager.fileExists(atPath: legacyTemp.path) {
+            try? fileManager.removeItem(at: legacyTemp)
         }
     }
 
-    /// Cleans up `active_temp_widget.jpg` if the active temporary session has already expired.
+    /// Cleans up expired temporary image files once `now >= expiresAt`.
     public func cleanupExpiredTempIfNeeded(now: Date = Date()) {
         guard let session = loadSession(), session.isTemporary, now >= session.expiresAt else {
             return
@@ -297,14 +434,58 @@ public final class PaneAppGroupStore {
         clearActiveTempSession()
     }
 
-    /// Returns the currently active wallpaper image URL (`active_temp_widget.jpg` if an
+    public func savePendingApplyAck(_ ack: PanePendingApplyAck) {
+        _ = withCoordinatedTransaction { container in
+            let url = container.appendingPathComponent(Self.pendingAckFilename)
+            if let encoded = try? self.encoder.encode(ack) {
+                try? encoded.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    public func loadPendingApplyAck() -> PanePendingApplyAck? {
+        guard let url = pendingAckURL(), let data = try? Data(contentsOf: url) else { return nil }
+        return try? decoder.decode(PanePendingApplyAck.self, from: data)
+    }
+
+    public func clearPendingApplyAck() {
+        _ = withCoordinatedTransaction { container in
+            let url = container.appendingPathComponent(Self.pendingAckFilename)
+            try? self.fileManager.removeItem(at: url)
+        }
+    }
+
+    /// Persists a WidgetKit push token so the main app can retry uploading it if iOS
+    /// suspends the widget extension before `URLSession` finishes.
+    public func savePendingWidgetPushToken(_ token: String?) {
+        _ = withCoordinatedTransaction { container in
+            let url = container.appendingPathComponent(Self.pendingWidgetTokenFilename)
+            if let clean = token?.trimmingCharacters(in: .whitespacesAndNewlines), !clean.isEmpty {
+                try? clean.data(using: .utf8)?.write(to: url, options: .atomic)
+            } else {
+                try? self.fileManager.removeItem(at: url)
+            }
+        }
+    }
+
+    public func loadPendingWidgetPushToken() -> String? {
+        guard let url = pendingWidgetTokenURL(),
+              let data = try? Data(contentsOf: url),
+              let token = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty else {
+            return nil
+        }
+        return token
+    }
+
+    /// Returns the currently active wallpaper image URL (`active_temp_<id>.jpg` if an
     /// unexpired temporary session is active; otherwise `default_original_widget.jpg`,
     /// falling back to legacy `latest_wallpaper.png`).
     public func activeWallpaperFileURL(now: Date = Date()) -> URL? {
         if let session = loadSession(),
            session.isTemporary,
            now < session.expiresAt,
-           let tempURL = activeTempURL(),
+           let tempURL = activeTempImageURL(for: session),
            fileManager.fileExists(atPath: tempURL.path) {
             return tempURL
         }
@@ -399,39 +580,5 @@ public final class PaneAppGroupStore {
         let plain = ISO8601DateFormatter()
         plain.formatOptions = [.withInternetDateTime]
         return plain.date(from: trimmed)
-    }
-
-    private func writeAtomicallyCoordinated(data: Data, to url: URL) -> Bool {
-        var success = false
-        var coordinatorError: NSError?
-        let coordinator = NSFileCoordinator(filePresenter: nil)
-        coordinator.coordinate(writingItemAt: url, options: .forReplacing, error: &coordinatorError) { writeURL in
-            do {
-                try data.write(to: writeURL, options: .atomic)
-                success = true
-            } catch {
-                success = false
-            }
-        }
-        return success && coordinatorError == nil
-    }
-
-    private func readCoordinated(from url: URL) -> Data? {
-        var result: Data?
-        var coordinatorError: NSError?
-        let coordinator = NSFileCoordinator(filePresenter: nil)
-        coordinator.coordinate(readingItemAt: url, options: [], error: &coordinatorError) { readURL in
-            result = try? Data(contentsOf: readURL)
-        }
-        return result
-    }
-
-    private func removeCoordinated(at url: URL) {
-        guard fileManager.fileExists(atPath: url.path) else { return }
-        var coordinatorError: NSError?
-        let coordinator = NSFileCoordinator(filePresenter: nil)
-        coordinator.coordinate(writingItemAt: url, options: .forDeleting, error: &coordinatorError) { deleteURL in
-            try? self.fileManager.removeItem(at: deleteURL)
-        }
     }
 }

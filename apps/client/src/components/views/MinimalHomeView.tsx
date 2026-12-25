@@ -29,7 +29,10 @@ import {
 } from '@pane/shared';
 import { api } from '../../lib/api.js';
 import { renderCanvasToContext } from '../../lib/canvas-renderer.js';
-import { getExistingLocalDeviceId } from '../../lib/device.js';
+import {
+  getExistingLocalDeviceId,
+  subscribeLocalDeviceId,
+} from '../../lib/device.js';
 import {
   BackPriority,
   popNavigationStack,
@@ -37,8 +40,11 @@ import {
   useBackHandler,
 } from '../../lib/navigation-back.js';
 import {
+  cacheOriginalWallpaperLocally,
+  getAndroidLocalOriginalStatus,
   isTauriRuntime,
   syncAndroidTrustGrants,
+  type AndroidLocalOriginalStatus,
 } from '../../lib/platform.js';
 import { realtimeClient, type RealtimeStatus } from '../../lib/realtime.js';
 import {
@@ -287,13 +293,20 @@ export function MinimalHomeView({
   const [busyRequestIds, setBusyRequestIds] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [localOrigStatus, setLocalOrigStatus] =
+    useState<AndroidLocalOriginalStatus | null>(null);
+  const [savingOnboardingOrig, setSavingOnboardingOrig] = useState(false);
+  const onboardingOrigInputRef = useRef<HTMLInputElement | null>(null);
 
   // Unified search bar (filters accepted friends + searches new users to add)
   const [searchQuery, setSearchQuery] = useState('');
   const [directoryResults, setDirectoryResults] = useState<UserSearchResult[]>([]);
   const [searchingDirectory, setSearchingDirectory] = useState(false);
 
-  const localDeviceId = getExistingLocalDeviceId();
+  const [localDeviceId, setLocalDeviceId] = useState<string | null>(() =>
+    getExistingLocalDeviceId(),
+  );
+  useEffect(() => subscribeLocalDeviceId(setLocalDeviceId), []);
   const isAndroidNative = isTauriRuntime() && capabilities?.os === 'android';
 
   const refreshHomeData = useCallback(async () => {
@@ -319,10 +332,23 @@ export function MinimalHomeView({
       setActiveTempWallpapers(tempData);
       if (personalData) setPersonalPane(personalData);
       if (notesData) {
-        setUnreadNotesCount(notesData.inbox.filter((n) => !n.isRead).length);
+        const nowMs = Date.now();
+        setUnreadNotesCount(
+          notesData.inbox.filter((n) => {
+            if (n.isRead) return false;
+            if (!n.expiresAt) return true;
+            const expMs = Date.parse(n.expiresAt);
+            return !Number.isFinite(expMs) || expMs > nowMs;
+          }).length,
+        );
       }
       if (isAndroidNative) {
         void syncAndroidTrustGrants(grantsData.incomingForMyDevices).catch(() => {});
+        if (typeof getAndroidLocalOriginalStatus === 'function') {
+          void getAndroidLocalOriginalStatus()
+            .then((st) => setLocalOrigStatus(st))
+            .catch(() => {});
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load Pane home');
@@ -373,7 +399,28 @@ export function MinimalHomeView({
         void refreshHomeData();
       }
     });
-    return unsub;
+    let cancelled = false;
+    let unlistenOverlay: (() => void) | undefined;
+    if (isTauriRuntime()) {
+      void import('@tauri-apps/api/event')
+        .then(async ({ listen }) => {
+          if (cancelled) return;
+          const fn = await listen('pane:sticky-notes-changed', () => {
+            void refreshHomeData();
+          });
+          if (cancelled) {
+            fn();
+          } else {
+            unlistenOverlay = fn;
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+      unsub();
+      unlistenOverlay?.();
+    };
   }, [refreshHomeData]);
 
   // Search non-friend users cleanly right inside the same search bar
@@ -408,6 +455,47 @@ export function MinimalHomeView({
       clearTimeout(timer);
     };
   }, [searchQuery]);
+
+  async function handleSelectOnboardingOriginal(
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSavingOnboardingOrig(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const asset = await api.uploadAsset(file, 'wallpaper');
+      await api.upsertMySharedWallpaper({
+        assetId: asset.id,
+        sharingEnabled: true,
+        sourceLabel: 'imported',
+      });
+      if (typeof cacheOriginalWallpaperLocally === 'function') {
+        const res = await cacheOriginalWallpaperLocally({
+          assetId: asset.id,
+          blob: file,
+          os: capabilities?.os,
+          target: 'both',
+        });
+        setNotice(
+          res.triggeredPendingSync
+            ? 'Original wallpaper saved — applying pending friend wallpaper now.'
+            : 'Original wallpaper saved safely for 24-hour auto-restore.',
+        );
+      } else {
+        setNotice('Original wallpaper saved.');
+      }
+      await refreshHomeData();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to save original wallpaper',
+      );
+    } finally {
+      setSavingOnboardingOrig(false);
+      if (onboardingOrigInputRef.current) onboardingOrigInputRef.current.value = '';
+    }
+  }
 
   async function handleOpenPersonalCanvas() {
     setError(null);
@@ -496,6 +584,9 @@ export function MinimalHomeView({
     try {
       await api.acceptFriendRequest(requestId);
       setNotice('Friend added.');
+      setDirectoryResults((prev) =>
+        prev.filter((u) => u.friendshipId !== requestId),
+      );
       await refreshHomeData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not accept request');
@@ -594,11 +685,9 @@ export function MinimalHomeView({
           {secondaryView === 'friends' && (
             <FriendsView
               onCountChange={(count) => {
-                setFriendsOverview((prev) =>
-                  prev && prev.incomingRequests.length !== count
-                    ? prev
-                    : prev,
-                );
+                if (friendsOverview && friendsOverview.incomingRequests.length !== count) {
+                  void refreshHomeData();
+                }
               }}
             />
           )}
@@ -606,6 +695,13 @@ export function MinimalHomeView({
             <PanesHomeView
               user={user}
               capabilities={capabilities}
+              onOpenPane={(paneId) =>
+                setActiveStudio({
+                  paneId,
+                  recipientFriend: null,
+                  isPersonalPane: false,
+                })
+              }
               onOpenProfile={() => openSecondaryView('settings')}
             />
           )}
@@ -775,6 +871,59 @@ export function MinimalHomeView({
             {error}
           </div>
         )}
+
+        {/* Android Original Wallpaper Onboarding Card (required on Android 13+ before 24h temporary applies) */}
+        {isAndroidNative &&
+          localOrigStatus?.supported &&
+          (!localOrigStatus.hasHomeOriginal || localOrigStatus.waitingForOriginal) && (
+            <section
+              className="pane-card"
+              aria-label="Original wallpaper setup"
+              style={{ marginBottom: 12, padding: 14 }}
+            >
+              <input
+                ref={onboardingOrigInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                hidden
+                onChange={(e) => void handleSelectOnboardingOriginal(e)}
+              />
+              <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 4 }}>
+                {localOrigStatus.waitingForOriginal
+                  ? 'Friend wallpaper waiting — choose your original wallpaper'
+                  : 'Choose your original wallpaper'}
+              </div>
+              <p
+                style={{
+                  margin: '0 0 10px',
+                  fontSize: 12.5,
+                  color: 'var(--text-secondary)',
+                  lineHeight: 1.4,
+                }}
+              >
+                Pick your current wallpaper so Pane can safely restore it after 24 hours.
+                Live wallpapers, launcher crop, and OEM effects may not restore identically.
+              </p>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="pane-button pane-button--primary minimal-sm-btn"
+                  disabled={savingOnboardingOrig}
+                  onClick={() => onboardingOrigInputRef.current?.click()}
+                >
+                  {savingOnboardingOrig ? 'Saving…' : 'Choose Original Wallpaper'}
+                </button>
+                <button
+                  type="button"
+                  className="pane-button pane-button--secondary minimal-sm-btn"
+                  disabled={savingOnboardingOrig}
+                  onClick={() => openSecondaryView('settings')}
+                >
+                  Home / Lock Options
+                </button>
+              </div>
+            </section>
+          )}
 
         {/* Active 24-Hour Temporary Wallpapers (recipient controls: Save, Keep, Restore) */}
         <TemporaryWallpaperBanner

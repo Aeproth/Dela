@@ -452,6 +452,10 @@ describe('F-05 — Client, Windows DPAPI, Android Hardening & Strict Dynamic CSP
         vaulted = null;
         return { supported: true, cleared: true, backend: 'windows-dpapi' };
       }
+      if (cmd === 'logout_native_session') {
+        // Exercise the JS fallback logout path explicitly (native logout path is tested separately)
+        return { supported: false, revokedOnServer: false, queuedOffline: false };
+      }
       return { supported: true, verified: true, backend: 'windows-dpapi' };
     });
 

@@ -88,6 +88,10 @@ export function AuthScreen() {
     Boolean(hasStaleSession) ||
     loadStoredTokens() !== null ||
     Boolean(error && /sign out before changing/i.test(error));
+  const showStaleSessionBanner = !error && !securityNotice && Boolean(hasStaleSession);
+  const clearSessionAlreadyShownAbove =
+    (Boolean(error || securityNotice) && Boolean(blockedByStaleTokens && clearLocalSession)) ||
+    (showStaleSessionBanner && Boolean(clearLocalSession));
 
   async function handleClearSavedSession() {
     if (!clearLocalSession) return;
@@ -170,6 +174,11 @@ export function AuthScreen() {
         setError(
           `Unable to reach the Pane server at ${target}. Make sure the Pane server is running.`,
         );
+      } else if (err instanceof Error && err.name === 'AbortError') {
+        const target = getApiBaseUrl() || window.location.origin;
+        setError(
+          `Connection to ${target} timed out. Check your network and try again.`,
+        );
       } else if (err instanceof Error) {
         setError(err.message);
       } else {
@@ -232,6 +241,37 @@ export function AuthScreen() {
                 </button>
               )}
               {blockedByStaleTokens && clearLocalSession && (
+                <button
+                  type="button"
+                  className="pane-button pane-button--secondary"
+                  style={{ marginTop: 8, width: '100%' }}
+                  disabled={clearingSession}
+                  onClick={() => void handleClearSavedSession()}
+                >
+                  {clearingSession ? 'Clearing session…' : 'Sign Out / Clear Saved Session'}
+                </button>
+              )}
+            </div>
+          )}
+
+          {showStaleSessionBanner && (
+            <div className="pane-alert pane-alert--info" role="status">
+              <div>
+                Your saved Pane session is intact, but the server could not be reached. Retry once
+                you are back online, or clear the saved session to switch accounts or servers.
+              </div>
+              {retrySessionRestore && (
+                <button
+                  type="button"
+                  className="pane-button pane-button--secondary"
+                  style={{ marginTop: 8, width: '100%' }}
+                  disabled={retryingVault}
+                  onClick={() => void handleRetryVault()}
+                >
+                  {retryingVault ? 'Reconnecting…' : 'Retry Connection'}
+                </button>
+              )}
+              {clearLocalSession && (
                 <button
                   type="button"
                   className="pane-button pane-button--secondary"
@@ -488,7 +528,7 @@ export function AuthScreen() {
                   Reset
                 </button>
               </div>
-              {blockedByStaleTokens && clearLocalSession && (
+              {blockedByStaleTokens && clearLocalSession && !clearSessionAlreadyShownAbove && (
                 <button
                   type="button"
                   className="pane-button pane-button--ghost"

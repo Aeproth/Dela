@@ -94,15 +94,22 @@
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
 
-        <!-- Re-starts opt-in LAN sync after device reboot -->
+        <!-- Re-starts opt-in LAN sync after device reboot and heals overdue 24h reverts on boot/time/timezone changes -->
         <receiver
             android:name=".PaneBootReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
         </receiver>
+
+        <!-- Internal-only AlarmManager wakeup receiver for 24h/test temporary wallpaper revert checks -->
+        <receiver
+            android:name=".PaneRevertAlarmReceiver"
+            android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

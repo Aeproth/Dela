@@ -1,8 +1,12 @@
 package com.pane.app
 
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -34,39 +38,56 @@ internal data class RevertRunResult(
 )
 
 /**
- * Pure API-24+ ISO-8601 UTC timestamp parser (no `java.time.Instant` requirement on Android 7.x).
- * Parses formats such as `2026-12-08T10:15:30.123Z` or `2026-12-08T10:15:30Z`.
+ * Pure API-24+ strict RFC3339/ISO-8601 timestamp parser (no `java.time.Instant` requirement on Android 7.x).
+ * Supports `Z` and explicit offsets (`+02:00`, `-05:00`) as well as 1..9 fractional digits,
+ * rejecting out-of-range calendar dates cleanly via `isLenient = false`.
  */
 object IsoTimeParser {
-    private val ISO_UTC_REGEX =
-        Regex("^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,3}))?Z$")
+    private val ISO_REGEX =
+        Regex("^(\\d{4})-(\\d{2})-(\\d{2})T(\\d{2}):(\\d{2}):(\\d{2})(?:\\.(\\d{1,9}))?(Z|([+-])(\\d{2}):(\\d{2}))$")
 
     fun parseUtcEpochMs(iso: String?): Long? {
         if (iso.isNullOrBlank()) return null
-        val match = ISO_UTC_REGEX.matchEntire(iso.trim()) ?: return null
+        val match = ISO_REGEX.matchEntire(iso.trim()) ?: return null
         val year = match.groupValues[1].toIntOrNull() ?: return null
         val month = match.groupValues[2].toIntOrNull() ?: return null
         val day = match.groupValues[3].toIntOrNull() ?: return null
         val hour = match.groupValues[4].toIntOrNull() ?: return null
         val minute = match.groupValues[5].toIntOrNull() ?: return null
         val second = match.groupValues[6].toIntOrNull() ?: return null
+        if (month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59 || second !in 0..59) {
+            return null
+        }
         val millisRaw = match.groupValues[7]
         val millis = when (millisRaw.length) {
             0 -> 0
             1 -> (millisRaw.toIntOrNull() ?: 0) * 100
             2 -> (millisRaw.toIntOrNull() ?: 0) * 10
-            else -> millisRaw.toIntOrNull() ?: 0
+            else -> millisRaw.substring(0, 3).toIntOrNull() ?: 0
         }
-        val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
-        cal.clear()
-        cal.set(Calendar.YEAR, year)
-        cal.set(Calendar.MONTH, month - 1)
-        cal.set(Calendar.DAY_OF_MONTH, day)
-        cal.set(Calendar.HOUR_OF_DAY, hour)
-        cal.set(Calendar.MINUTE, minute)
-        cal.set(Calendar.SECOND, second)
-        cal.set(Calendar.MILLISECOND, millis)
-        return cal.timeInMillis
+        val tzToken = match.groupValues[8]
+        val offsetMs = if (tzToken == "Z") {
+            0L
+        } else {
+            val sign = if (match.groupValues[9] == "-") -1L else 1L
+            val offH = match.groupValues[10].toIntOrNull() ?: return null
+            val offM = match.groupValues[11].toIntOrNull() ?: return null
+            if (offH !in 0..23 || offM !in 0..59) return null
+            sign * ((offH * 60L + offM) * 60_000L)
+        }
+        return runCatching {
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+            cal.isLenient = false
+            cal.clear()
+            cal.set(Calendar.YEAR, year)
+            cal.set(Calendar.MONTH, month - 1)
+            cal.set(Calendar.DAY_OF_MONTH, day)
+            cal.set(Calendar.HOUR_OF_DAY, hour)
+            cal.set(Calendar.MINUTE, minute)
+            cal.set(Calendar.SECOND, second)
+            cal.set(Calendar.MILLISECOND, millis)
+            cal.timeInMillis - offsetMs
+        }.getOrNull()
     }
 }
 
@@ -88,14 +109,52 @@ class PaneWallpaperRevertWorker(
 
     companion object {
         const val UNIQUE_REVERT_WORK_NAME = "pane_wallpaper_revert_work"
+        const val ACTION_REVERT_ALARM_CHECK = "com.pane.app.action.REVERT_ALARM_CHECK"
         const val INPUT_TEMP_ID = "temp_wallpaper_id"
         const val INPUT_TEMP_VERSION = "temp_wallpaper_version"
         const val INPUT_FORCE_IMMEDIATE = "force_immediate"
         private const val EXPEDITED_NOTIFICATION_ID = 4406
+        private const val REVERT_ALARM_REQUEST_CODE = 4407
+        private const val TAG = "PaneDelivery"
+        @Volatile
+        private var revertInFlight: Boolean = false
+
+        private fun buildRevertAlarmIntent(context: Context): PendingIntent {
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, PaneRevertAlarmReceiver::class.java).setAction(ACTION_REVERT_ALARM_CHECK)
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            return PendingIntent.getBroadcast(appCtx, REVERT_ALARM_REQUEST_CODE, intent, flags)
+        }
+
+        /**
+         * Play-safe inexact Doze wakeup complement (`setAndAllowWhileIdle`, zero `SCHEDULE_EXACT_ALARM`
+         * permission required) so 24-hour / 2-minute reverts wake reliably across deep Doze.
+         */
+        private fun scheduleBackupAlarm(context: Context, triggerAtEpochMs: Long) {
+            runCatching {
+                val appCtx = context.applicationContext
+                val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+                val pi = buildRevertAlarmIntent(appCtx)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtEpochMs, pi)
+                } else {
+                    am.set(AlarmManager.RTC_WAKEUP, triggerAtEpochMs, pi)
+                }
+            }
+        }
+
+        private fun cancelBackupAlarm(context: Context) {
+            runCatching {
+                val appCtx = context.applicationContext
+                val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+                am.cancel(buildRevertAlarmIntent(appCtx))
+            }
+        }
 
         fun scheduleRevertAt(
             context: Context,
             state: ActiveTempWallpaperState,
+            replaceExisting: Boolean = true,
         ) {
             if (state.keptPermanent || state.revertAtEpochMs <= 0L) {
                 cancelScheduledRevert(context)
@@ -115,28 +174,47 @@ class PaneWallpaperRevertWorker(
 
             if (delayMs > 0L) {
                 builder.setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+                scheduleBackupAlarm(context, state.revertAtEpochMs)
             } else {
                 builder.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                cancelBackupAlarm(context)
+            }
+
+            val workPolicy = if (replaceExisting) {
+                ExistingWorkPolicy.REPLACE
+            } else {
+                ExistingWorkPolicy.KEEP
             }
 
             WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
                 UNIQUE_REVERT_WORK_NAME,
-                ExistingWorkPolicy.REPLACE,
+                workPolicy,
                 builder.build(),
             )
         }
 
         fun cancelScheduledRevert(context: Context) {
+            cancelBackupAlarm(context)
             WorkManager.getInstance(context.applicationContext)
                 .cancelUniqueWork(UNIQUE_REVERT_WORK_NAME)
         }
 
         fun rescheduleOrRunIfDue(context: Context) {
             val appCtx = context.applicationContext
+            if (!PaneTrustStore.isDeviceUnlocked(appCtx)) {
+                return
+            }
             val store = PaneTrustStore(appCtx)
             val active = store.getActiveTempWallpaper()
             if (active != null && !active.keptPermanent && active.revertAtEpochMs > 0L) {
-                scheduleRevertAt(appCtx, active)
+                val overdue = PanePolicy.shouldRunOverdueRevertImmediately(active, System.currentTimeMillis())
+                // Stage 3 FIX: If the revert deadline has ALREADY passed and no revert is currently
+                // in flight, REPLACE any stale delayed WorkManager entry so restoration runs IMMEDIATELY!
+                val replaceExisting = overdue && !revertInFlight
+                if (overdue) {
+                    Log.i(TAG, "event=revert_overdue_wakeup tempId=${active.id} replace=$replaceExisting")
+                }
+                scheduleRevertAt(appCtx, active, replaceExisting = replaceExisting)
             }
             if (store.getPendingRevertAck() != null) {
                 PaneRevertAckSyncWorker.schedule(appCtx)
@@ -151,7 +229,34 @@ class PaneWallpaperRevertWorker(
             expectedTempId: String? = null,
             expectedVersion: Long = 0L,
             forceImmediate: Boolean = false,
-        ): RevertRunResult = PaneWallpaperStateLock.mutex.withLock {
+            respectManualWallpaperChange: Boolean = !forceImmediate,
+        ): RevertRunResult {
+            if (!PaneTrustStore.isDeviceUnlocked(context.applicationContext)) {
+                return RevertRunResult(SyncOutcome.RETRY, TempRevertDecision.PROCEED)
+            }
+            return PaneWallpaperStateLock.mutex.withLock {
+                revertInFlight = true
+                try {
+                    runRevertPipelineLocked(
+                        context = context,
+                        expectedTempId = expectedTempId,
+                        expectedVersion = expectedVersion,
+                        forceImmediate = forceImmediate,
+                        respectManualWallpaperChange = respectManualWallpaperChange,
+                    )
+                } finally {
+                    revertInFlight = false
+                }
+            }
+        }
+
+        private suspend fun runRevertPipelineLocked(
+            context: Context,
+            expectedTempId: String?,
+            expectedVersion: Long,
+            forceImmediate: Boolean,
+            respectManualWallpaperChange: Boolean = !forceImmediate,
+        ): RevertRunResult {
             val appCtx = context.applicationContext
             val store = PaneTrustStore(appCtx)
             val active = store.getActiveTempWallpaper()
@@ -169,72 +274,85 @@ class PaneWallpaperRevertWorker(
                 TempRevertDecision.SKIP_NO_ACTIVE,
                 TempRevertDecision.SKIP_KEPT_PERMANENT,
                 TempRevertDecision.SKIP_STALE_VERSION -> {
-                    return@withLock RevertRunResult(SyncOutcome.SUCCESS, decision)
+                    return RevertRunResult(SyncOutcome.SUCCESS, decision)
                 }
                 TempRevertDecision.SKIP_NOT_DUE_YET -> {
                     if (active != null) {
                         scheduleRevertAt(appCtx, active)
                     }
-                    return@withLock RevertRunResult(SyncOutcome.SUCCESS, decision)
+                    return RevertRunResult(SyncOutcome.SUCCESS, decision)
                 }
                 TempRevertDecision.PROCEED -> {
-                    // Proceed below
+                    // Proceed offline-first below!
                 }
             }
 
-            val current = active ?: return@withLock RevertRunResult(
+            val current = active ?: return RevertRunResult(
                 SyncOutcome.SUCCESS,
                 TempRevertDecision.SKIP_NO_ACTIVE,
             )
 
-            // Best-effort server reconciliation if online: if user kept permanent on another screen
-            // or replaced their original wallpaper while temp was active, honor that decision.
+            // Rule 10 + A-04: Determine which screens Pane originally modified.
+            val (baseRestoreHome, baseRestoreLock) = PanePolicy.resolveRestoreTargets(
+                target = current.target,
+                homeApplied = current.homeApplied,
+                lockApplied = current.lockApplied,
+            )
+
+            // Stage 3: Check `WallpaperManager.getWallpaperId(FLAG_SYSTEM / FLAG_LOCK)` per screen
+            // BEFORE touching WallpaperManager whenever `respectManualWallpaperChange` is true
+            // (both local 24h expiry AND server-driven `expired_pending_revert`). Only explicit
+            // user-initiated "Restore Original Now" clicks override manual wallpaper changes.
+            val (currentHomeId, currentLockId) = if (respectManualWallpaperChange) {
+                PaneWallpaperApplier.readCurrentWallpaperIds(appCtx)
+            } else {
+                null to null
+            }
+            val perScreenPlan = PanePolicy.evaluatePerScreenRevertWithWallpaperIds(
+                restoreHome = baseRestoreHome,
+                restoreLock = baseRestoreLock,
+                expectedHomeWallpaperId = current.appliedHomeWallpaperId,
+                currentHomeWallpaperId = currentHomeId,
+                expectedLockWallpaperId = current.appliedLockWallpaperId,
+                currentLockWallpaperId = currentLockId,
+            )
+
+            if (perScreenPlan.skipAllBecauseUserChanged) {
+                Log.i(TAG, "event=revert_skipped_user_changed tempId=${current.id}")
+                store.clearActiveTempWallpaper(expectedId = current.id)
+                store.markTempRecentlyReverted(current.id)
+                store.cleanupLastAppliedTempFile()
+                cancelScheduledRevert(appCtx)
+                val skipMsg = "Kept your manually changed wallpaper instead of overwriting it."
+                val ack = PendingRevertAck(
+                    tempWallpaperId = current.id,
+                    reverted = true,
+                    homeRestored = false,
+                    lockRestored = false,
+                    errorMessage = skipMsg,
+                )
+                reportRevertOutcomeToServer(appCtx, store, ack)
+                return RevertRunResult(
+                    outcome = SyncOutcome.SUCCESS,
+                    decision = TempRevertDecision.PROCEED,
+                    reverted = true,
+                    homeRestored = false,
+                    lockRestored = false,
+                    errorMessage = skipMsg,
+                )
+            }
+
+            val restoreHome = perScreenPlan.shouldRestoreHome
+            val restoreLock = perScreenPlan.shouldRestoreLock
+
+            // Stage 3 OFFLINE-FIRST: Resolve cached local original backups FIRST without blocking
+            // on network I/O (dead Wi-Fi or airplane mode will NEVER stall restoration for 30-60s).
             val serverUrl = store.getServerUrl()
             val hasOnlineSession = !serverUrl.isNullOrBlank() &&
                 store.hasValidSession() &&
                 PanePolicy.isAllowedServerUrl(serverUrl)
 
-            var effectiveOriginalAssetId = current.originalAssetId
-            if (hasOnlineSession && !forceImmediate) {
-                try {
-                    val encId = URLEncoder.encode(current.id, "UTF-8")
-                    val (code, body) = withContext(Dispatchers.IO) {
-                        PaneSyncWorker.authedGetString(store, serverUrl!!, "/api/temporary-wallpapers/$encId")
-                    }
-                    if (code in 200..299 && !body.isNullOrBlank()) {
-                        val root = JSONObject(body)
-                        val rec = root.optJSONObject("temporaryWallpaper")
-                        if (rec != null) {
-                            val serverStatus = rec.optString("status", "")
-                            if (serverStatus == "kept_permanent" ||
-                                serverStatus == "reverted" ||
-                                serverStatus == "superseded" ||
-                                serverStatus == "declined"
-                            ) {
-                                store.clearActiveTempWallpaper(expectedId = current.id)
-                                cancelScheduledRevert(appCtx)
-                                return@withLock RevertRunResult(
-                                    SyncOutcome.SUCCESS,
-                                    if (serverStatus == "kept_permanent") {
-                                        TempRevertDecision.SKIP_KEPT_PERMANENT
-                                    } else {
-                                        TempRevertDecision.SKIP_STALE_VERSION
-                                    },
-                                )
-                            }
-                            if (rec.has("originalAssetId") && !rec.isNull("originalAssetId")) {
-                                val srvOrig = rec.optString("originalAssetId", "").ifBlank { null }
-                                if (srvOrig != null) effectiveOriginalAssetId = srvOrig
-                            }
-                        }
-                    }
-                } catch (_: Exception) {
-                    // Offline or transient network error — still revert using cached local original!
-                }
-            }
-
-            // Locate separate Home & Lock original wallpaper backup files (never deletes gallery saves).
-            val origAssetId = effectiveOriginalAssetId
+            val origAssetId = current.originalAssetId
             var homePath = current.localOriginalHomePath?.takeIf { store.hasValidOriginalFile(it) }
             var lockPath = current.localOriginalLockPath?.takeIf { store.hasValidOriginalFile(it) }
 
@@ -242,23 +360,6 @@ class PaneWallpaperRevertWorker(
                 val f = store.originalWallpaperFile(id)
                 if (store.hasValidOriginalFile(f.absolutePath)) f.absolutePath
                 else store.assetFile(id).absolutePath.takeIf { store.hasValidOriginalFile(it) }
-            }
-
-            // If locked local file is missing and online, stream original wallpaper once from server.
-            if ((homePath == null || lockPath == null) && cachedAssetPath == null && !origAssetId.isNullOrBlank() && hasOnlineSession) {
-                try {
-                    val encAsset = URLEncoder.encode(origAssetId, "UTF-8")
-                    val downloaded = withContext(Dispatchers.IO) {
-                        PaneSyncWorker.authedDownloadStream(store, serverUrl!!, "/api/assets/$encAsset") { stream ->
-                            store.saveOriginalWallpaperFromStream(origAssetId, stream)
-                        }
-                    }
-                    if (downloaded) {
-                        cachedAssetPath = store.originalWallpaperFile(origAssetId).absolutePath
-                    }
-                } catch (_: Exception) {
-                    // Continue to honest missing-baseline handling below
-                }
             }
 
             val localPermHome = store.permanentLocalHomeOriginalFile().absolutePath
@@ -269,19 +370,67 @@ class PaneWallpaperRevertWorker(
             homePath = homePath ?: cachedAssetPath ?: localPermHome
             lockPath = lockPath ?: cachedAssetPath ?: localPermLock ?: homePath
 
-            // Rule 10: Restore Home Screen and Lock Screen SEPARATELY matching what was actually applied
-            val normTarget = current.target.lowercase().ifBlank { "both" }
-            var restoreHome = current.homeApplied && (normTarget == "home" || normTarget == "both")
-            var restoreLock = current.lockApplied && (normTarget == "lock" || normTarget == "both")
-            if (!restoreHome && !restoreLock) {
-                restoreHome = normTarget == "home" || normTarget == "both"
-                restoreLock = normTarget == "lock" || normTarget == "both"
+            // Only touch the network BEFORE restoring if a required local backup file is genuinely missing
+            val missingBeforeNetwork = (restoreHome && homePath == null) ||
+                (!restoreHome && restoreLock && lockPath == null)
+            if (missingBeforeNetwork && !origAssetId.isNullOrBlank() && hasOnlineSession) {
+                try {
+                    val encAsset = URLEncoder.encode(origAssetId, "UTF-8")
+                    val dl = withContext(Dispatchers.IO) {
+                        PaneSyncWorker.authedDownloadStreamWithStatus(
+                            store = store,
+                            serverUrl = serverUrl!!,
+                            path = "/api/assets/$encAsset",
+                        ) { stream, expectedLen, resolvedSha ->
+                            store.saveOriginalWallpaperFromStreamVerified(origAssetId, stream, expectedLen, resolvedSha)
+                        }
+                    }
+                    if (dl.ok) {
+                        cachedAssetPath = store.originalWallpaperFile(origAssetId).absolutePath
+                        homePath = homePath ?: cachedAssetPath
+                        lockPath = lockPath ?: cachedAssetPath ?: homePath
+                    }
+                } catch (_: Exception) {
+                    // Continue to honest missing-baseline handling below
+                }
             }
 
             val missingRequiredBackup = (restoreHome && homePath == null) ||
                 (!restoreHome && restoreLock && lockPath == null)
 
             if (missingRequiredBackup) {
+                // M-2 FIX: If the original exists on server (`origAssetId != null`), schedule a
+                // network-constrained retry so restoring succeeds automatically once online!
+                if (!origAssetId.isNullOrBlank()) {
+                    val retryReq = OneTimeWorkRequestBuilder<PaneWallpaperRevertWorker>()
+                        .setConstraints(
+                            Constraints.Builder()
+                                .setRequiredNetworkType(NetworkType.CONNECTED)
+                                .build(),
+                        )
+                        .setInputData(
+                            Data.Builder()
+                                .putString(INPUT_TEMP_ID, current.id)
+                                .putLong(INPUT_TEMP_VERSION, current.version)
+                                .putBoolean(INPUT_FORCE_IMMEDIATE, false)
+                                .build(),
+                        )
+                        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                        .build()
+                    WorkManager.getInstance(appCtx).enqueueUniqueWork(
+                        UNIQUE_REVERT_WORK_NAME,
+                        ExistingWorkPolicy.REPLACE,
+                        retryReq,
+                    )
+                    return RevertRunResult(
+                        outcome = SyncOutcome.SUCCESS,
+                        decision = TempRevertDecision.PROCEED,
+                        reverted = false,
+                        homeRestored = false,
+                        lockRestored = false,
+                        errorMessage = "Waiting for internet connection to download your original wallpaper backup.",
+                    )
+                }
                 val errMsg = "Original wallpaper backup is not cached on this device. Open Pane Settings → My Wallpaper to set your wallpaper."
                 store.recordSyncError(errMsg)
                 reportRevertOutcomeToServer(
@@ -302,7 +451,7 @@ class PaneWallpaperRevertWorker(
                     category = "wallpaper",
                     dedupKey = "temp-revert-missing:${current.id}",
                 )
-                return@withLock RevertRunResult(
+                return RevertRunResult(
                     outcome = SyncOutcome.SUCCESS,
                     decision = TempRevertDecision.PROCEED,
                     reverted = false,
@@ -313,7 +462,7 @@ class PaneWallpaperRevertWorker(
             }
 
             // Apply original Home & Lock wallpapers separately via native WallpaperManager
-            return@withLock try {
+            return try {
                 val restoreOutcome = withContext(Dispatchers.IO) {
                     PaneWallpaperApplier.restoreSeparateHomeAndLock(
                         context = appCtx,
@@ -324,7 +473,7 @@ class PaneWallpaperRevertWorker(
                     )
                 }
 
-                // Rule 8: NEVER clear local state or report reverted=true if Home Screen restoration failed
+                // Rule 8: NEVER clear local state or report reverted=true if restoration failed
                 if (!restoreOutcome.overallReverted) {
                     val errMsg = (restoreOutcome.errorMessage ?: "Failed to restore original wallpaper").take(260)
                     store.recordSyncError(errMsg)
@@ -346,7 +495,7 @@ class PaneWallpaperRevertWorker(
                         category = "wallpaper",
                         dedupKey = "temp-revert-failed:${current.id}",
                     )
-                    return@withLock RevertRunResult(
+                    return RevertRunResult(
                         outcome = SyncOutcome.RETRY,
                         decision = TempRevertDecision.PROCEED,
                         reverted = false,
@@ -357,21 +506,39 @@ class PaneWallpaperRevertWorker(
                 }
 
                 store.clearActiveTempWallpaper(expectedId = current.id)
+                store.markTempRecentlyReverted(current.id)
                 store.cleanupLastAppliedTempFile()
                 cancelScheduledRevert(appCtx)
+                Log.i(
+                    TAG,
+                    "event=revert_succeeded tempId=${current.id} home=${restoreOutcome.homeRestored} lock=${restoreOutcome.lockRestored} homeUserChanged=${perScreenPlan.homeUserChanged} lockUserChanged=${perScreenPlan.lockUserChanged}",
+                )
+
+                val partialSkipNote = when {
+                    perScreenPlan.homeUserChanged -> "Home Screen kept your manually changed wallpaper."
+                    perScreenPlan.lockUserChanged -> "Lock Screen kept your manually changed wallpaper."
+                    else -> null
+                }
+                val combinedNote = listOfNotNull(restoreOutcome.errorMessage, partialSkipNote)
+                    .joinToString(" ")
+                    .ifBlank { null }
 
                 val ack = PendingRevertAck(
                     tempWallpaperId = current.id,
                     reverted = true,
                     homeRestored = restoreOutcome.homeRestored,
                     lockRestored = restoreOutcome.lockRestored,
-                    errorMessage = restoreOutcome.errorMessage,
+                    errorMessage = combinedNote,
                 )
                 reportRevertOutcomeToServer(appCtx, store, ack)
 
                 val body = when {
                     restoreOutcome.homeRestored && restoreOutcome.lockRestored ->
                         "Your original Home & Lock Screen wallpapers were restored."
+                    restoreOutcome.homeRestored && perScreenPlan.lockUserChanged ->
+                        "Your original Home Screen wallpaper was restored (Lock Screen kept your newer choice)."
+                    restoreOutcome.lockRestored && perScreenPlan.homeUserChanged ->
+                        "Your original Lock Screen wallpaper was restored (Home Screen kept your newer choice)."
                     restoreOutcome.homeRestored && restoreOutcome.partialLockBlocked ->
                         "Your original Home Screen wallpaper was restored (Lock Screen restoration was restricted by OEM/OS)."
                     restoreOutcome.homeRestored ->
@@ -395,7 +562,7 @@ class PaneWallpaperRevertWorker(
                     reverted = true,
                     homeRestored = restoreOutcome.homeRestored,
                     lockRestored = restoreOutcome.lockRestored,
-                    errorMessage = restoreOutcome.errorMessage,
+                    errorMessage = combinedNote,
                 )
             } catch (err: Exception) {
                 val errMsg = (err.message ?: "Failed to restore original wallpaper").take(260)
@@ -428,7 +595,7 @@ class PaneWallpaperRevertWorker(
             ack: PendingRevertAck,
         ) {
             store.savePendingRevertAck(ack)
-            val flushed = PaneRevertAckSyncWorker.tryFlushPendingAck(store)
+            val flushed = PaneRevertAckSyncWorker.tryFlushPendingAckLocked(store)
             if (!flushed) {
                 PaneRevertAckSyncWorker.schedule(context)
             }
@@ -501,10 +668,20 @@ class PaneRevertAckSyncWorker(
                 .cancelUniqueWork(UNIQUE_ACK_WORK_NAME)
         }
 
-        internal suspend fun tryFlushPendingAck(store: PaneTrustStore): Boolean {
+        /**
+         * Must be invoked while holding `PaneWallpaperStateLock.mutex` (called directly from
+         * `PaneSyncWorker.runSyncPipeline` / `PaneWallpaperRevertWorker.runRevertPipeline` or
+         * wrapped with `withLock` inside `PaneRevertAckSyncWorker.doWork()`).
+         */
+        internal suspend fun tryFlushPendingAckLocked(store: PaneTrustStore): Boolean {
             val ack = store.getPendingRevertAck() ?: return true
-            val serverUrl = store.getServerUrl() ?: return false
-            if (!store.hasValidSession() || !PanePolicy.isAllowedServerUrl(serverUrl)) return false
+            val serverUrl = store.getServerUrl() ?: return true
+            val tokenLoad = store.loadSecureTokensDetailed()
+            if (tokenLoad.temporarilyUnavailable) return false
+            if (tokenLoad.tokens?.accessToken.isNullOrBlank() || !PanePolicy.isAllowedServerUrl(serverUrl)) {
+                store.clearPendingRevertAck()
+                return true
+            }
 
             val encId = URLEncoder.encode(ack.tempWallpaperId, "UTF-8")
             val payload = JSONObject().apply {
@@ -516,6 +693,7 @@ class PaneRevertAckSyncWorker(
                 }
             }.toString()
 
+            val startAuthGen = store.getAuthGeneration()
             return try {
                 val (code, _) = withContext(Dispatchers.IO) {
                     PaneSyncWorker.authedPostJsonWithBody(
@@ -524,6 +702,9 @@ class PaneRevertAckSyncWorker(
                         path = "/api/temporary-wallpapers/$encId/confirm-reverted",
                         jsonBody = payload,
                     )
+                }
+                if (store.getAuthGeneration() != startAuthGen) {
+                    return true
                 }
                 if (code in 200..299 || code == 400 || code == 404 || code == 409) {
                     store.clearPendingRevertAck()
@@ -541,6 +722,9 @@ class PaneRevertAckSyncWorker(
 
     override suspend fun doWork(): Result {
         val store = PaneTrustStore(applicationContext)
-        return if (tryFlushPendingAck(store)) Result.success() else Result.retry()
+        val flushed = PaneWallpaperStateLock.mutex.withLock {
+            tryFlushPendingAckLocked(store)
+        }
+        return if (flushed) Result.success() else Result.retry()
     }
 }

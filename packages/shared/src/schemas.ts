@@ -29,12 +29,20 @@ export const displayNameSchema = z
   .min(1, 'Display name is required')
   .max(48, 'Display name must be at most 48 characters');
 
+export const deviceIdSchema = z
+  .string()
+  .trim()
+  .min(8, 'Device ID is too short')
+  .max(80, 'Device ID is too long')
+  .regex(/^[a-zA-Z0-9._-]+$/, 'Device ID contains invalid characters');
+
 export const registerSchema = z.object({
   username: usernameSchema,
   email: emailSchema,
   password: passwordSchema,
   displayName: displayNameSchema,
   deviceName: z.string().trim().min(1).max(80).optional(),
+  deviceId: deviceIdSchema.optional(),
   acceptTerms: z
     .boolean()
     .refine((v) => v === true, {
@@ -58,18 +66,13 @@ export const loginSchema = z.object({
     .max(254),
   password: z.string().min(1, 'Password is required').max(128),
   deviceName: z.string().trim().min(1).max(80).optional(),
+  deviceId: deviceIdSchema.optional(),
 });
 
 export const refreshSchema = z.object({
   refreshToken: z.string().min(16, 'Invalid refresh token'),
+  deviceId: deviceIdSchema.optional(),
 });
-
-export const deviceIdSchema = z
-  .string()
-  .trim()
-  .min(8, 'Device ID is too short')
-  .max(80, 'Device ID is too long')
-  .regex(/^[a-zA-Z0-9._-]+$/, 'Device ID contains invalid characters');
 
 export const logoutSchema = z.object({
   refreshToken: z.string().min(16).optional(),
@@ -665,12 +668,13 @@ export const updateTrustGrantSchema = z
 export const deviceSyncAckSchema = z.object({
   paneId: z.string().uuid(),
   appliedSeq: z.number().int().min(0),
-  status: z.enum(['synced', 'error']).default('synced'),
+  status: z.enum(['synced', 'error', 'superseded', 'missing_original']).default('synced'),
   errorMessage: z.string().trim().max(300).nullable().optional(),
   syncMarker: z.string().trim().max(80).nullable().optional(),
   tempWallpaperId: z.string().uuid().nullable().optional(),
   homeApplied: z.boolean().optional(),
   lockApplied: z.boolean().optional(),
+  appliedAt: z.string().datetime({ offset: true }).nullable().optional(),
 });
 
 export const updateDevicePushTokenSchema = z
@@ -720,6 +724,7 @@ export const confirmTempWallpaperApplySchema = z.object({
   homeApplied: z.boolean().optional().default(false),
   lockApplied: z.boolean().optional().default(false),
   errorMessage: z.string().trim().max(300).nullable().optional(),
+  appliedAt: z.string().datetime({ offset: true }).nullable().optional(),
 });
 
 export const confirmTempWallpaperRevertSchema = z.object({

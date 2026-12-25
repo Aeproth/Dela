@@ -1,7 +1,12 @@
 import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { isOriginAllowed, loadConfig, type ServerConfig } from './config.js';
+import {
+  assertTestEnvironmentSafety,
+  isOriginAllowed,
+  loadConfig,
+  type ServerConfig,
+} from './config.js';
 import { PaneDatabase } from './db/database.js';
 import {
   ApnsAuthProvider,
@@ -27,7 +32,10 @@ import { TrustGrantRepository } from './repositories/trust-grant-repository.js';
 import { UserRepository } from './repositories/user-repository.js';
 import { WallpaperLifecycleRepository } from './repositories/wallpaper-lifecycle-repository.js';
 import { registerAssetRoutes } from './routes/assets.js';
-import { registerAuthRoutes } from './routes/auth.js';
+import {
+  registerAuthRoutes,
+  type AuthSecurityEvent,
+} from './routes/auth.js';
 import { registerDeviceRoutes } from './routes/devices.js';
 import { registerFriendRoutes } from './routes/friends.js';
 import { registerHealthRoutes } from './routes/health.js';
@@ -56,6 +64,7 @@ export interface BuiltPaneServer {
 
 export interface BuildAppOptions {
   now?: () => number;
+  onAuthSecurityEvent?: (event: AuthSecurityEvent) => void;
 }
 
 export async function buildApp(
@@ -63,16 +72,38 @@ export async function buildApp(
   options: BuildAppOptions = {},
 ): Promise<BuiltPaneServer> {
   const config = loadConfig(configOverrides);
+  const isTestRuntime =
+    Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
+  const fcmAuthConfig =
+    config.fcmAuth ??
+    (isTestRuntime
+      ? {}
+      : loadFcmAuthConfigFromEnv(process.env, config.dataDir, {
+          isTestMode: config.isTestMode,
+        }));
+  const fcmAuthProvider = new FcmAuthProvider(fcmAuthConfig);
+  const apnsAuthConfig =
+    config.apnsAuth ??
+    (isTestRuntime
+      ? {}
+      : loadApnsAuthConfigFromEnv(process.env, config.dataDir));
+  const apnsAuthProvider = new ApnsAuthProvider(apnsAuthConfig);
+  // Fail-closed test server guardrail BEFORE opening SQLite or binding any port
+  assertTestEnvironmentSafety(config, fcmAuthProvider.getProjectId(), undefined, {
+    apnsConfiguredInTest:
+      config.isTestMode && apnsAuthProvider.isConfigured() && !apnsAuthConfig.useSandbox,
+  });
+
   const db = new PaneDatabase(config.dbPath);
   const storage = new LocalMediaStorage(config.uploadsDir);
 
   const users = new UserRepository(db);
-  const sessions = new SessionRepository(db);
+  const sessions = new SessionRepository(db, options.now);
   const assets = new AssetRepository(db);
-  const friends = new FriendRepository(db);
+  const friends = new FriendRepository(db, options.now);
   const panes = new PaneRepository(db);
   const canvasOps = new CanvasOpRepository(db);
-  const stickyNotes = new StickyNoteRepository(db);
+  const stickyNotes = new StickyNoteRepository(db, options.now);
   const devices = new DeviceRepository(db);
   const trustGrants = new TrustGrantRepository(db);
   const wallpapers = new WallpaperLifecycleRepository(db, options.now);
@@ -95,6 +126,7 @@ export async function buildApp(
     assets,
     stickyNotes,
     devices,
+    friends,
     wallpapers,
     maxPayloadBytes: config.wsMaxPayloadBytes,
     rateLimitMaxPer10s: config.wsRateLimitMaxPer10s,
@@ -102,28 +134,22 @@ export async function buildApp(
   });
 
   const lanTransport = new LanWebSocketPushTransport(wsHub);
-  const fcmAuthConfig =
-    config.fcmAuth ?? loadFcmAuthConfigFromEnv(process.env, config.dataDir);
-  const fcmAuthProvider = new FcmAuthProvider(fcmAuthConfig);
   const fcmTransport = new FcmPushTransport({
     authProvider: fcmAuthProvider,
     fetchImpl: fcmAuthConfig.fetchImpl,
-    onInvalidToken: (deviceId) => {
-      devices.clearPushToken(deviceId);
+    onInvalidToken: (deviceId, _detail, failedToken) => {
+      devices.clearPushToken(deviceId, failedToken);
     },
   });
-  const apnsAuthConfig =
-    config.apnsAuth ?? loadApnsAuthConfigFromEnv(process.env, config.dataDir);
-  const apnsAuthProvider = new ApnsAuthProvider(apnsAuthConfig);
   const apnsTransport = new ApnsPushTransport({
     authProvider: apnsAuthProvider,
     http2RequestImpl: apnsAuthConfig.http2RequestImpl,
     getWidgetPushToken: (deviceId) => devices.getWidgetPushToken(deviceId),
-    onInvalidToken: (deviceId) => {
-      devices.clearPushToken(deviceId);
+    onInvalidToken: (deviceId, _detail, failedToken) => {
+      devices.clearPushToken(deviceId, failedToken);
     },
-    onInvalidWidgetToken: (deviceId) => {
-      devices.clearWidgetPushToken(deviceId);
+    onInvalidWidgetToken: (deviceId, _detail, failedToken) => {
+      devices.clearWidgetPushToken(deviceId, failedToken);
     },
   });
   const surfaceDispatcher = new SurfacePushDispatcher(
@@ -223,6 +249,8 @@ export async function buildApp(
     wsHub,
     wsTickets,
     surfaceDispatcher,
+    now: options.now,
+    onAuthSecurityEvent: options.onAuthSecurityEvent,
     requireAuth,
   });
   registerProfileRoutes(app, {
@@ -257,6 +285,7 @@ export async function buildApp(
   registerDeviceRoutes(app, {
     devices,
     friends,
+    sessions,
     trustGrants,
     panes,
     wallpapers,
@@ -293,6 +322,8 @@ export async function buildApp(
     wallpapers,
     assets,
     friends,
+    devices,
+    surfaceDispatcher,
     wsHub,
     storage,
     requireAuth,
@@ -302,6 +333,7 @@ export async function buildApp(
     friends,
     panes,
     assets,
+    storage,
     wsHub,
     surfaceDispatcher,
     requireAuth,

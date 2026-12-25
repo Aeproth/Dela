@@ -60,6 +60,8 @@ export function createRequireAuth(jwtSecret: string, deps?: RequireAuthDeps) {
         reply.code(401).send({ error: 'Session has been revoked' });
         return;
       }
+      // Prove client received any rotated refresh response: marks successor consumed and scrubs parent recovery envelope
+      deps.sessions.markAccessJtiUsed(payload.jti);
     }
 
     request.authUser = {

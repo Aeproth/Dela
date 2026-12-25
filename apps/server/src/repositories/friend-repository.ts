@@ -58,7 +58,11 @@ export function toPublicUserProfile(row: PublicUserRow): PublicUserProfile {
 }
 
 export class FriendRepository {
-  constructor(private readonly db: PaneDatabase) {}
+  private readonly now: () => number;
+
+  constructor(private readonly db: PaneDatabase, now?: () => number) {
+    this.now = now ?? (() => Date.now());
+  }
 
   public isBlockedBetween(userA: string, userB: string): boolean {
     const row = this.db.sqlite
@@ -424,6 +428,13 @@ export class FriendRepository {
       .run(blockerId, blockedId);
   }
 
+  public userExists(userId: string): boolean {
+    const row = this.db.sqlite
+      .prepare('SELECT 1 FROM users WHERE id = ? LIMIT 1')
+      .get(userId);
+    return Boolean(row);
+  }
+
   public createReport(
     reporterId: string,
     input: CreateReportInput,
@@ -490,7 +501,7 @@ export class FriendRepository {
       if (invite.creator_id === redeemerId) {
         return { ok: false, code: 400, error: 'You cannot redeem your own invite code' };
       }
-      if (Date.parse(invite.expires_at) <= Date.now()) {
+      if (Date.parse(invite.expires_at) <= this.now()) {
         return { ok: false, code: 410, error: 'Invite code has expired' };
       }
       if (invite.uses_count >= invite.max_uses) {
@@ -498,6 +509,20 @@ export class FriendRepository {
       }
       if (this.isBlockedBetween(invite.creator_id, redeemerId)) {
         return { ok: false, code: 403, error: 'Cannot redeem invite from this user' };
+      }
+
+      // H-06: Prevent a previously unfriended user from reusing the same multi-use invite code
+      const alreadyRedeemed = this.db.sqlite
+        .prepare(
+          'SELECT 1 FROM invite_code_redemptions WHERE code = ? AND user_id = ? LIMIT 1',
+        )
+        .get(invite.code, redeemerId);
+      if (alreadyRedeemed) {
+        return {
+          ok: false,
+          code: 409,
+          error: 'You have already redeemed this invite code',
+        };
       }
 
       const pairKey = makePairKey(invite.creator_id, redeemerId);
@@ -527,6 +552,11 @@ export class FriendRepository {
       this.db.sqlite
         .prepare('UPDATE invite_codes SET uses_count = uses_count + 1 WHERE code = ?')
         .run(invite.code);
+      this.db.sqlite
+        .prepare(
+          'INSERT OR IGNORE INTO invite_code_redemptions (code, user_id, redeemed_at) VALUES (?, ?, ?)',
+        )
+        .run(invite.code, redeemerId, now);
 
       return { ok: true, creatorId: invite.creator_id, friendshipId };
     });
@@ -619,28 +649,31 @@ export class FriendRepository {
        WHERE usw.user_id = ?
        LIMIT 1`,
     );
-    const activeTempStmt = this.db.sqlite.prepare(
+    // Restrict friend-visible active temporary wallpaper metadata strictly to Panes where the
+    // requesting friend is a member (exact parity with WallpaperLifecycleRepository.resolveLatestActiveWallpaperAsset)
+    // so third-party private temporary photos and private solo canvases NEVER leak across unrelated friends.
+    const activeTempForRequesterStmt = this.db.sqlite.prepare(
       `SELECT p.background_asset_id AS asset_id, a.sha256, COALESCE(tw.applied_at, tw.updated_at) AS updated_at
        FROM temporary_wallpapers tw
        JOIN panes p ON p.id = tw.pane_id
        JOIN assets a ON a.id = p.background_asset_id
        WHERE tw.recipient_user_id = ?
          AND tw.status = 'applied'
+         AND (tw.revert_at IS NULL OR tw.revert_at > ?)
          AND p.background_asset_id IS NOT NULL
-       ORDER BY COALESCE(tw.applied_at, tw.updated_at) DESC, tw.version DESC
-       LIMIT 1`,
-    );
-    const personalPaneStmt = this.db.sqlite.prepare(
-      `SELECT p.background_asset_id AS asset_id, a.sha256, p.updated_at
-       FROM panes p
-       JOIN assets a ON a.id = p.background_asset_id
-       WHERE p.owner_id = ?
-         AND p.background_asset_id IS NOT NULL
-         AND NOT EXISTS (
-           SELECT 1 FROM pane_members pm
-           WHERE pm.pane_id = p.id AND pm.user_id != ?
+         AND (
+           a.owner_id = ?
+           OR EXISTS (
+             SELECT 1 FROM pane_members pm
+             WHERE pm.pane_id = tw.pane_id AND pm.user_id = ?
+           )
          )
-       ORDER BY p.updated_at DESC
+         AND NOT EXISTS (
+           SELECT 1 FROM blocks b
+           WHERE (b.blocker_id = a.owner_id AND b.blocked_id = ?)
+              OR (b.blocker_id = ? AND b.blocked_id = a.owner_id)
+         )
+       ORDER BY COALESCE(tw.applied_at, tw.updated_at) DESC, tw.version DESC
        LIMIT 1`,
     );
 
@@ -666,7 +699,14 @@ export class FriendRepository {
             priority: 3,
           });
         }
-        const tempRow = activeTempStmt.get(r.id) as
+        const tempRow = activeTempForRequesterStmt.get(
+          r.id,
+          new Date(this.now()).toISOString(),
+          r.id,
+          userId,
+          userId,
+          userId,
+        ) as
           | { asset_id: string; sha256: string; updated_at: string }
           | undefined;
         if (tempRow) {
@@ -675,18 +715,6 @@ export class FriendRepository {
             updatedAt: tempRow.updated_at,
             priority: 2,
           });
-        }
-        if (!sharedRow) {
-          const personalRow = personalPaneStmt.get(r.id, r.id) as
-            | { asset_id: string; sha256: string; updated_at: string }
-            | undefined;
-          if (personalRow) {
-            candidates.push({
-              sha256: personalRow.sha256,
-              updatedAt: personalRow.updated_at,
-              priority: 1,
-            });
-          }
         }
         if (candidates.length > 0) {
           candidates.sort((a, b) => {

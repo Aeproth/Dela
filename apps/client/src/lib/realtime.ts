@@ -264,6 +264,15 @@ export class PaneRealtimeClient {
     }
 
     try {
+      const prevWs = this.ws;
+      if (prevWs) {
+        this.ws = null;
+        try {
+          prevWs.close(1000, 'Reconnecting');
+        } catch {
+          // ignore
+        }
+      }
       const ws = new WebSocket(buildWsUrl(ticket, localDeviceId));
       this.ws = ws;
       this.openedSinceConnect = false;
@@ -277,6 +286,7 @@ export class PaneRealtimeClient {
       };
 
       ws.onmessage = (event) => {
+        if (this.ws !== ws) return;
         if (this.pongWatchdogTimer) {
           clearTimeout(this.pongWatchdogTimer);
           this.pongWatchdogTimer = null;
@@ -297,11 +307,10 @@ export class PaneRealtimeClient {
       };
 
       ws.onclose = () => {
-        if (this.ws === ws) {
-          this.ws = null;
-          this.boundDeviceId = null;
-          this.clearHeartbeatTimers();
-        }
+        if (this.ws !== ws) return;
+        this.ws = null;
+        this.boundDeviceId = null;
+        this.clearHeartbeatTimers();
         if (!this.shouldConnect) {
           this.setStatus('disconnected');
           return;
@@ -314,6 +323,7 @@ export class PaneRealtimeClient {
       };
 
       ws.onerror = () => {
+        if (this.ws !== ws) return;
         // Close event handles reconnection cleanly
       };
     } catch {

@@ -64,7 +64,7 @@ struct PaneWidgetProvider: TimelineProvider {
         if let session = store.loadSession(),
            session.isTemporary,
            now < session.expiresAt,
-           let tempURL = store.activeTempURL(),
+           let tempURL = store.activeTempImageURL(for: session),
            let tempImage = PaneAppGroupStore.loadThumbnailUIImage(fileURL: tempURL, maxPixelSize: 1024) {
             let tempEntry = PaneWidgetEntry(
                 date: now,
@@ -101,7 +101,7 @@ struct PaneWidgetProvider: TimelineProvider {
         if let session = store.loadSession(),
            session.isTemporary,
            now < session.expiresAt,
-           let tempURL = store.activeTempURL(),
+           let tempURL = store.activeTempImageURL(for: session),
            let tempImage = PaneAppGroupStore.loadThumbnailUIImage(fileURL: tempURL, maxPixelSize: 1024) {
             return PaneWidgetEntry(
                 date: now,
@@ -218,6 +218,9 @@ struct PaneWidgetPushHandler: WidgetPushHandler {
     func pushTokenDidChange(_ pushInfo: WidgetPushInfo, widgets: [WidgetInfo]) {
         guard let tokenData = pushInfo.token else { return }
         let hexToken = tokenData.map { String(format: "%02x", $0) }.joined()
+        // D-09: Persist token first so the main app retries upload cleanly if iOS suspends
+        // the extension process before URLSession completes.
+        PaneAppGroupStore.shared.savePendingWidgetPushToken(hexToken)
         guard let creds = PaneSharedKeychain.loadCredentials() else { return }
 
         let baseUrl = creds.serverUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -228,6 +231,7 @@ struct PaneWidgetPushHandler: WidgetPushHandler {
 
         var req = URLRequest(url: url)
         req.httpMethod = "PUT"
+        req.timeoutInterval = 8
         req.setValue("Bearer \(creds.accessToken)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = [
@@ -235,7 +239,11 @@ struct PaneWidgetPushHandler: WidgetPushHandler {
             "widgetPushToken": hexToken
         ]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        URLSession.shared.dataTask(with: req).resume()
+        URLSession.shared.dataTask(with: req) { _, response, _ in
+            if let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+                PaneAppGroupStore.shared.savePendingWidgetPushToken(nil)
+            }
+        }.resume()
     }
 }
 #endif

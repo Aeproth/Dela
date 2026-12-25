@@ -47,6 +47,7 @@ export interface AuthTokens {
 export interface AuthResponse {
   user: UserProfile;
   tokens: AuthTokens;
+  deviceIdConflict?: boolean;
 }
 
 export interface WsTicketResponse {
@@ -793,10 +794,13 @@ export type WsServerMessage =
       reason: 'pane_ops' | 'wallpaper_change' | 'manual_sync';
       debounceMs: number;
       syncUpdatedAt?: string;
+      deliveryId?: string;
       tempWallpaperId?: string;
       tempWallpaperVersion?: number;
       originalAssetId?: string | null;
       originalWallpaperVersion?: number;
+      durationMs?: number;
+      expiresAt?: string | null;
     }
   | {
       type: 'shared_wallpaper_updated';

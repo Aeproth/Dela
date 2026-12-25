@@ -198,7 +198,7 @@ class MainActivity : TauriActivity() {
                 lastRootBackPressMs = nowMs
                 Toast.makeText(
                   this@MainActivity,
-                  "Tryck tillbaka igen för att avsluta",
+                  "Press back again to exit",
                   Toast.LENGTH_SHORT,
                 ).show()
               }
@@ -277,15 +277,21 @@ class MainActivity : TauriActivity() {
   override fun onResume() {
     super.onResume()
     currentActivityRef = WeakReference(this)
-    // Ensure any overdue 24-hour temporary wallpaper revert executes promptly after Doze/reboot
-    PaneWallpaperRevertWorker.rescheduleOrRunIfDue(this)
-    // Event-driven catch-up for any offline Send Pane deliveries whenever the user returns to Pane
     val appCtx = applicationContext
-    if (PaneTrustStore(appCtx).hasValidSession()) {
-      resumeSyncScope.launch {
-        val outcome = PaneSyncWorker.runSyncPipeline(appCtx)
+    // Move Keystore/session check off the UI thread (M-5 FIX) and trigger catch-up even if Keystore is briefly busy
+    resumeSyncScope.launch {
+      if (!PaneTrustStore.isDeviceUnlocked(appCtx)) return@launch
+      PaneWallpaperRevertWorker.rescheduleOrRunIfDue(appCtx)
+      val store = PaneTrustStore(appCtx)
+      val tokenLoad = store.loadSecureTokensDetailed()
+      val hasServerAndDevice = !store.getServerUrl().isNullOrBlank() &&
+        PanePolicy.isAllowedServerUrl(store.getServerUrl()!!) &&
+        !store.getDeviceId().isNullOrBlank()
+      if (hasServerAndDevice && (tokenLoad.temporarilyUnavailable || !tokenLoad.tokens?.accessToken.isNullOrBlank())) {
+        PaneFcmManager.fetchTokenAndSync(appCtx)
+        val outcome = PaneSyncWorker.runSyncPipeline(appCtx, source = "resume")
         if (outcome == SyncOutcome.RETRY) {
-          PaneSyncWorker.scheduleDebouncedSync(appCtx, delayMs = 0L, immediate = true)
+          PaneSyncWorker.scheduleDebouncedSync(appCtx, delayMs = 0L, immediate = true, source = "resume_retry")
         }
       }
     }

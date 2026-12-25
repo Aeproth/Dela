@@ -3,6 +3,7 @@ import * as apiModule from './api.js';
 
 const MAX_CACHE_ENTRIES = 120;
 const imageBlobCache = new Map<string, Blob>();
+let cacheEpoch = 0;
 let cacheListenerBound = false;
 
 function subscribeTokensSafe(
@@ -25,6 +26,7 @@ function ensureCacheLogoutHook(): void {
   cacheListenerBound = true;
   subscribeTokensSafe((tokens) => {
     if (tokens === null) {
+      cacheEpoch += 1;
       imageBlobCache.clear();
     }
   });
@@ -44,6 +46,7 @@ function putCachedBlob(url: string, blob: Blob): void {
 }
 
 export function clearAuthenticatedImageCache(): void {
+  cacheEpoch += 1;
   imageBlobCache.clear();
 }
 
@@ -86,11 +89,12 @@ export function useAuthenticatedImageState(
       createdUrl = URL.createObjectURL(cached);
       setState({ url: createdUrl, loading: false, failed: false });
     } else if (canCreateObjectUrl && typeof apiModule.api?.fetchAssetBlob === 'function') {
+      const fetchEpoch = cacheEpoch;
       setState({ url: null, loading: true, failed: false });
       apiModule.api
         .fetchAssetBlob(assetUrl)
         .then((blob) => {
-          if (cancelled) return;
+          if (cancelled || fetchEpoch !== cacheEpoch) return;
           putCachedBlob(assetUrl, blob);
           createdUrl = URL.createObjectURL(blob);
           setState({ url: createdUrl, loading: false, failed: false });

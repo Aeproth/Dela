@@ -298,8 +298,8 @@ export interface ApnsTransportOptions {
   authProvider: ApnsAuthProvider;
   http2RequestImpl?: ApnsHttp2RequestFn;
   getWidgetPushToken?: (deviceId: string) => string | null;
-  onInvalidToken?: (deviceId: string, detail: string) => void;
-  onInvalidWidgetToken?: (deviceId: string, detail: string) => void;
+  onInvalidToken?: (deviceId: string, detail: string, failedToken?: string) => void;
+  onInvalidWidgetToken?: (deviceId: string, detail: string, failedToken?: string) => void;
 }
 
 /**
@@ -318,8 +318,8 @@ export class ApnsPushTransport implements PushTransport {
   private readonly authProvider: ApnsAuthProvider;
   private readonly http2RequestImpl: ApnsHttp2RequestFn;
   private readonly getWidgetPushToken?: (deviceId: string) => string | null;
-  private readonly onInvalidToken?: (deviceId: string, detail: string) => void;
-  private readonly onInvalidWidgetToken?: (deviceId: string, detail: string) => void;
+  private readonly onInvalidToken?: (deviceId: string, detail: string, failedToken?: string) => void;
+  private readonly onInvalidWidgetToken?: (deviceId: string, detail: string, failedToken?: string) => void;
 
   constructor(options: ApnsTransportOptions) {
     this.authProvider = options.authProvider;
@@ -434,9 +434,17 @@ export class ApnsPushTransport implements PushTransport {
 
     if (isInvalidApnsTokenError(res.status, res.body)) {
       if (params.isWidgetToken) {
-        this.onInvalidWidgetToken?.(params.deviceId, `APNs widget HTTP ${res.status}`);
+        this.onInvalidWidgetToken?.(
+          params.deviceId,
+          `APNs widget HTTP ${res.status}`,
+          params.token,
+        );
       } else {
-        this.onInvalidToken?.(params.deviceId, `APNs HTTP ${res.status}`);
+        this.onInvalidToken?.(
+          params.deviceId,
+          `APNs HTTP ${res.status}`,
+          params.token,
+        );
       }
     }
 
@@ -493,9 +501,22 @@ export class ApnsPushTransport implements PushTransport {
     }
 
     try {
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (payload.expiresAt) {
+        const parsedExpMs = Date.parse(payload.expiresAt);
+        if (Number.isFinite(parsedExpMs) && parsedExpMs <= Date.now()) {
+          return {
+            deviceId: device.id,
+            provider: 'apns',
+            delivered: false,
+            queuedForReconnect: false,
+            reason: 'Delivery already expired; skipped APNs dispatch',
+          };
+        }
+      }
       const expiresUnixSec = payload.expiresAt
         ? Math.floor(Date.parse(payload.expiresAt) / 1000)
-        : Math.floor(Date.now() / 1000) + 86_400;
+        : nowSec + 86_400;
 
       const alertResult = await this.sendApnsRequest({
         deviceId: device.id,

@@ -48,7 +48,12 @@ import type {
   UserSearchResult,
   WsTicketResponse,
 } from '@pane/shared';
-import { getExistingLocalDeviceId } from './device.js';
+import {
+  getExistingLocalDeviceId,
+  rotateStableLocalDeviceId,
+} from './device.js';
+import { clearFisheyeCanvasCache } from './canvas-renderer.js';
+import { clearAllPendingOps } from './offline-queue.js';
 import {
   bootstrapNativeServerUrl,
   clearSecureAuthTokens,
@@ -56,6 +61,7 @@ import {
   getNativeConfiguredServerUrl,
   isTauriRuntime,
   loadSecureAuthTokens,
+  logoutNativeSession,
   refreshNativeAuthTokens,
   saveSecureAuthTokens,
   setNativeConfiguredServerUrl,
@@ -85,7 +91,9 @@ export function normalizeServerUrl(raw: string): string {
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error('Server URL must include https:// (for example, https://pane.example.com)');
+    throw new Error(
+      'Server URL must include http:// or https:// (for example, https://pane.example.com or http://192.168.x.x:4100)',
+    );
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Server URL must use http:// or https://');
@@ -132,8 +140,9 @@ export function getApiBaseUrl(): string {
   if (runtimeOverride) return runtimeOverride;
   const buildDefault = getBuildDefaultServerUrl();
   if (buildDefault) return buildDefault;
-  // Never bake a localhost development fallback into production Tauri release bundles
-  if (import.meta.env.DEV && isTauriRuntime()) return 'http://127.0.0.1:4000';
+  // Never bake a localhost development fallback into production Tauri release bundles;
+  // in Tauri DEV builds, always target isolated test port 4100 (never production port 4000!).
+  if (import.meta.env.DEV && isTauriRuntime()) return 'http://127.0.0.1:4100';
   return '';
 }
 
@@ -197,11 +206,55 @@ export async function syncConfiguredServerUrlWithNative(): Promise<ServerUrlSync
   return { synced: true, serverUrl: null, needsReload: false };
 }
 
+function clearLocalAccountCaches(clearDeviceId = false): void {
+  try {
+    clearAllPendingOps();
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    clearFisheyeCanvasCache();
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+        const k = sessionStorage.key(i);
+        if (k && k.startsWith('pane.nav.secondaryStack.v1.')) {
+          sessionStorage.removeItem(k);
+        }
+      }
+    }
+  } catch {
+    // ignore storage restrictions
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('pane.appliedMarkers.v1:')) {
+          localStorage.removeItem(k);
+        }
+      }
+    }
+  } catch {
+    // ignore storage restrictions
+  }
+  if (clearDeviceId) {
+    removeStorage('pane.device.id.v1');
+  }
+}
+
 export async function clearLocalAuthSession(): Promise<void> {
+  jsSessionGeneration += 1;
+  inflightRefresh = null;
   cachedSecureTokens = null;
   removeStorage(STORAGE_KEY_TOKENS);
+  clearLocalAccountCaches(false);
   if (isTauriRuntime() || tokenStoreMode === 'native_secure') {
-    await clearSecureAuthTokens().catch(() => {});
+    const cleared = await clearSecureAuthTokens().catch(() => null);
+    recordNativeAuthGeneration(cleared?.authGeneration);
   }
   if (lastTokenStoreStatus === 'loaded_secure' || lastTokenStoreStatus === 'migrated') {
     lastTokenStoreStatus = 'empty';
@@ -262,6 +315,7 @@ export interface TokenStoreInitResult {
 export interface TokenStoreInitOptions {
   maxTransientRetries?: number;
   retryDelayMs?: number;
+  preserveSessionGeneration?: boolean;
 }
 
 type TokenStoreMode = 'uninitialized' | 'web_local_storage' | 'native_secure';
@@ -272,6 +326,61 @@ const DEFAULT_RETRY_DELAY_MS = 75;
 let cachedSecureTokens: AuthTokens | null = null;
 let tokenStoreMode: TokenStoreMode = 'uninitialized';
 let lastTokenStoreStatus: TokenStoreInitStatus | null = null;
+let nativeRefreshManaged = false;
+let jsSessionGeneration = 0;
+let lastAcceptedNativeAuthGeneration = 0;
+
+function recordNativeAuthGeneration(generation?: number): void {
+  if (typeof generation === 'number' && Number.isFinite(generation) && generation > 0) {
+    if (generation > lastAcceptedNativeAuthGeneration) {
+      lastAcceptedNativeAuthGeneration = generation;
+    }
+  }
+}
+
+function isStaleNativeAuthGeneration(generation?: number): boolean {
+  return (
+    typeof generation === 'number' &&
+    Number.isFinite(generation) &&
+    generation > 0 &&
+    lastAcceptedNativeAuthGeneration > 0 &&
+    generation < lastAcceptedNativeAuthGeneration
+  );
+}
+
+export function getJsSessionGeneration(): number {
+  return jsSessionGeneration;
+}
+
+function isAndroidTauriRuntime(): boolean {
+  return (
+    isTauriRuntime() &&
+    typeof navigator !== 'undefined' &&
+    /android/i.test(navigator.userAgent)
+  );
+}
+
+function shouldStripRefreshTokenInJs(overrideManaged?: boolean): boolean {
+  return Boolean(overrideManaged || nativeRefreshManaged || isAndroidTauriRuntime());
+}
+
+function sanitizeTokensForWebView(
+  tokens: AuthTokens,
+  overrideManaged?: boolean,
+): AuthTokens {
+  if (shouldStripRefreshTokenInJs(overrideManaged)) {
+    return {
+      accessToken: tokens.accessToken,
+      refreshToken: '',
+      expiresInSeconds: tokens.expiresInSeconds,
+    };
+  }
+  return tokens;
+}
+
+export function isNativeRefreshManaged(): boolean {
+  return shouldStripRefreshTokenInJs();
+}
 
 function sleep(ms: number): Promise<void> {
   if (ms <= 0) return Promise.resolve();
@@ -312,6 +421,10 @@ export function __resetTokenStoreForTests(): void {
   cachedSecureTokens = null;
   tokenStoreMode = 'uninitialized';
   lastTokenStoreStatus = null;
+  nativeRefreshManaged = false;
+  jsSessionGeneration = 0;
+  lastAcceptedNativeAuthGeneration = 0;
+  inflightRefresh = null;
 }
 
 async function loadSecureTokensWithRetry(
@@ -382,6 +495,7 @@ export async function initializeAuthTokenStore(
 ): Promise<TokenStoreInitResult> {
   const maxRetries = options.maxTransientRetries ?? DEFAULT_TRANSIENT_RETRIES;
   const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
+  const genBefore = jsSessionGeneration;
 
   if (!isTauriRuntime()) {
     tokenStoreMode = 'web_local_storage';
@@ -396,6 +510,9 @@ export async function initializeAuthTokenStore(
   try {
     loaded = await loadSecureTokensWithRetry(maxRetries, retryDelayMs);
   } catch (err) {
+    if (jsSessionGeneration !== genBefore) {
+      return { status: 'empty', backend: 'native-secure-store' };
+    }
     // Transient IPC / OS secure storage failure: NEVER wipe existing encrypted vault on disk!
     cachedSecureTokens = null;
     lastTokenStoreStatus = 'temporarily_unavailable';
@@ -408,6 +525,12 @@ export async function initializeAuthTokenStore(
           : 'Secure OS token storage is temporarily unavailable. Please try again.',
     };
   }
+
+  // Discard stale bootstrap IPC result if login, logout, or account switch happened mid-await
+  if (jsSessionGeneration !== genBefore || isStaleNativeAuthGeneration(loaded.authGeneration)) {
+    return { status: 'empty', backend: loaded.backend || 'native-secure-store' };
+  }
+  recordNativeAuthGeneration(loaded.authGeneration);
 
   if (!loaded.supported) {
     // Absolute ban on plaintext localStorage in Tauri: remain in native_secure fail-closed mode
@@ -435,10 +558,17 @@ export async function initializeAuthTokenStore(
   }
 
   if (loaded.corrupted) {
-    // Permanent corruption / invalidated key -> controlled cleanup
+    // Permanent corruption / invalidated key -> controlled cleanup (only if session hasn't changed!)
+    if (jsSessionGeneration !== genBefore) {
+      return { status: 'empty', backend: loaded.backend };
+    }
     cachedSecureTokens = null;
     removeStorage(STORAGE_KEY_TOKENS);
-    await clearSecureAuthTokens().catch(() => {});
+    const cleared = await clearSecureAuthTokens().catch(() => null);
+    if (jsSessionGeneration !== genBefore) {
+      return { status: 'empty', backend: loaded.backend };
+    }
+    recordNativeAuthGeneration(cleared?.authGeneration);
     notifyTokenListeners(null);
     lastTokenStoreStatus = 'corrupted';
     return {
@@ -450,11 +580,16 @@ export async function initializeAuthTokenStore(
     };
   }
 
+  if (loaded.nativeRefreshManaged || isAndroidTauriRuntime()) {
+    nativeRefreshManaged = true;
+  }
+
   if (loaded.tokens) {
-    cachedSecureTokens = loaded.tokens;
+    const sanitized = sanitizeTokensForWebView(loaded.tokens, nativeRefreshManaged);
+    cachedSecureTokens = sanitized;
     // Clean up any leftover legacy plaintext entry now that secure storage holds the session
     removeStorage(STORAGE_KEY_TOKENS);
-    notifyTokenListeners(loaded.tokens);
+    notifyTokenListeners(sanitized);
     lastTokenStoreStatus = 'loaded_secure';
     return { status: 'loaded_secure', backend: loaded.backend };
   }
@@ -469,29 +604,50 @@ export async function initializeAuthTokenStore(
 
   try {
     const saved = await saveSecureTokensWithRetry(legacy, maxRetries, retryDelayMs);
+    if (jsSessionGeneration !== genBefore) {
+      return { status: 'empty', backend: loaded.backend };
+    }
     if (!saved.supported || !saved.verified) {
       throw new Error('Secure token storage could not verify saved session');
     }
+    recordNativeAuthGeneration(saved.authGeneration);
 
     // Independent read-back verification before deleting legacy plaintext localStorage
     const verify = await loadSecureTokensWithRetry(maxRetries, retryDelayMs);
+    if (jsSessionGeneration !== genBefore || isStaleNativeAuthGeneration(verify.authGeneration)) {
+      return { status: 'empty', backend: loaded.backend };
+    }
+    recordNativeAuthGeneration(verify.authGeneration);
+    const verifyNativeManaged = Boolean(
+      verify.nativeRefreshManaged || isAndroidTauriRuntime(),
+    );
+    if (verifyNativeManaged) {
+      nativeRefreshManaged = true;
+    }
+    const refreshVerified = verifyNativeManaged
+      ? verify.hasRefreshToken === true
+      : verify.tokens?.refreshToken === legacy.refreshToken;
     if (
       verify.corrupted ||
       verify.temporarilyUnavailable ||
       !verify.tokens ||
       verify.tokens.accessToken !== legacy.accessToken ||
-      verify.tokens.refreshToken !== legacy.refreshToken
+      !refreshVerified
     ) {
       throw new Error('Secure token migration read-back mismatch');
     }
 
     // ONLY delete legacy localStorage tokens after secure storage has been verified
     removeStorage(STORAGE_KEY_TOKENS);
-    cachedSecureTokens = verify.tokens;
-    notifyTokenListeners(verify.tokens);
+    const sanitized = sanitizeTokensForWebView(verify.tokens, verifyNativeManaged);
+    cachedSecureTokens = sanitized;
+    notifyTokenListeners(sanitized);
     lastTokenStoreStatus = 'migrated';
     return { status: 'migrated', backend: saved.backend || loaded.backend };
   } catch (err) {
+    if (jsSessionGeneration !== genBefore) {
+      return { status: 'empty', backend: loaded.backend };
+    }
     // Never leave plaintext tokens behind in insecure localStorage on migration failure
     removeStorage(STORAGE_KEY_TOKENS);
     cachedSecureTokens = null;
@@ -536,12 +692,16 @@ export function onTokensChanged(listener: TokensListener): () => void {
 }
 
 export function saveStoredTokens(tokens: AuthTokens | null): void {
+  jsSessionGeneration += 1;
+  inflightRefresh = null;
   // Absolute ban: Tauri runtimes NEVER write auth tokens into plaintext localStorage
   if (isTauriRuntime() || tokenStoreMode === 'native_secure') {
     removeStorage(STORAGE_KEY_TOKENS);
     if (!tokens) {
       cachedSecureTokens = null;
-      void clearSecureAuthTokens().catch(() => {});
+      void clearSecureAuthTokens()
+        .then((res) => recordNativeAuthGeneration(res?.authGeneration))
+        .catch(() => {});
       notifyTokenListeners(null);
       return;
     }
@@ -550,16 +710,23 @@ export function saveStoredTokens(tokens: AuthTokens | null): void {
         'Secure OS token storage is not initialized; refusing to write tokens to localStorage.',
       );
     }
-    cachedSecureTokens = tokens;
+    if (isAndroidTauriRuntime()) {
+      nativeRefreshManaged = true;
+    }
+    // Never bypass WebView sanitization: Android WebView RAM must NEVER retain refreshToken!
+    const sanitized = sanitizeTokensForWebView(tokens, nativeRefreshManaged);
+    cachedSecureTokens = sanitized;
     void saveSecureTokensWithRetry(
       tokens,
       DEFAULT_TRANSIENT_RETRIES,
       DEFAULT_RETRY_DELAY_MS,
-    ).catch(() => {
-      // Do NOT wipe existing encrypted vault on a transient write failure; never fall back to localStorage
-      removeStorage(STORAGE_KEY_TOKENS);
-    });
-    notifyTokenListeners(tokens);
+    )
+      .then((res) => recordNativeAuthGeneration(res?.authGeneration))
+      .catch(() => {
+        // Do NOT wipe existing encrypted vault on a transient write failure; never fall back to localStorage
+        removeStorage(STORAGE_KEY_TOKENS);
+      });
+    notifyTokenListeners(sanitized);
     return;
   }
 
@@ -575,9 +742,20 @@ export async function persistAuthTokens(
   tokens: AuthTokens | null,
   options: TokenStoreInitOptions = {},
 ): Promise<void> {
+  const preserveGen = Boolean(options.preserveSessionGeneration && tokens !== null);
+  const writeGen = preserveGen ? jsSessionGeneration : ++jsSessionGeneration;
+  if (!preserveGen) {
+    inflightRefresh = null;
+  }
   // Plain web browser path only
   if (!isTauriRuntime() && tokenStoreMode !== 'native_secure') {
-    saveStoredTokens(tokens);
+    if (!tokens) {
+      removeStorage(STORAGE_KEY_TOKENS);
+      clearLocalAccountCaches(false);
+    } else {
+      writeStorage(STORAGE_KEY_TOKENS, JSON.stringify(tokens));
+    }
+    notifyTokenListeners(tokens);
     return;
   }
 
@@ -585,8 +763,10 @@ export async function persistAuthTokens(
   removeStorage(STORAGE_KEY_TOKENS);
   if (!tokens) {
     cachedSecureTokens = null;
-    await clearSecureAuthTokens().catch(() => {});
+    clearLocalAccountCaches(false);
     notifyTokenListeners(null);
+    const cleared = await clearSecureAuthTokens().catch(() => null);
+    recordNativeAuthGeneration(cleared?.authGeneration);
     return;
   }
 
@@ -599,35 +779,61 @@ export async function persistAuthTokens(
   const maxRetries = options.maxTransientRetries ?? DEFAULT_TRANSIENT_RETRIES;
   const retryDelayMs = options.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
   const saved = await saveSecureTokensWithRetry(tokens, maxRetries, retryDelayMs);
+  if (jsSessionGeneration !== writeGen) {
+    // A newer login or logout superseded this save while native IPC was in flight
+    return;
+  }
   if (!saved.supported || !saved.verified) {
     // Do NOT delete existing encrypted vault on a transient save failure, and NEVER write localStorage
     throw new Error('Failed to store authentication tokens in secure OS storage');
   }
+  recordNativeAuthGeneration(saved.authGeneration);
+  if (isAndroidTauriRuntime()) {
+    nativeRefreshManaged = true;
+  }
 
-  cachedSecureTokens = tokens;
+  const sanitized = sanitizeTokensForWebView(tokens, nativeRefreshManaged);
+  cachedSecureTokens = sanitized;
   lastTokenStoreStatus = 'loaded_secure';
-  notifyTokenListeners(tokens);
+  notifyTokenListeners(sanitized);
 }
 
 /**
- * On Android, PaneSyncWorker may rotate refresh tokens in the background while WebView is paused.
- * Adopting those newer tokens before calling /api/auth/refresh prevents token-reuse revocation.
+ * On Android, PaneSyncWorker may rotate tokens in the background while WebView is paused.
+ * Adopts ONLY the latest access token into WebView RAM — refreshToken stays exclusively in native Keystore.
+ * Strictly guarded by both `jsSessionGeneration` and monotonic native `authGeneration` so a stale
+ * IPC response can NEVER resurrect a logged-out or superseded account session.
  */
 export async function adoptAndroidWorkerTokensIfNeeded(): Promise<boolean> {
   if (!isTauriRuntime()) return false;
+  const genBefore = jsSessionGeneration;
   try {
     const synced = await getAndroidSyncedTokens();
-    if (
-      synced.supported &&
-      synced.rotatedByWorker &&
-      synced.accessToken &&
-      synced.refreshToken
-    ) {
-      await persistAuthTokens({
-        accessToken: synced.accessToken,
-        refreshToken: synced.refreshToken,
-        expiresInSeconds: 900,
-      });
+    if (jsSessionGeneration !== genBefore) {
+      return false;
+    }
+    if (isStaleNativeAuthGeneration(synced.authGeneration)) {
+      return false;
+    }
+    if (synced.hasSession === false) {
+      return false;
+    }
+    if (synced.supported && synced.rotatedByWorker && synced.accessToken) {
+      recordNativeAuthGeneration(synced.authGeneration);
+      if (synced.nativeRefreshManaged || isAndroidTauriRuntime()) {
+        nativeRefreshManaged = true;
+      }
+      const nextTokens: AuthTokens = sanitizeTokensForWebView(
+        {
+          accessToken: synced.accessToken,
+          refreshToken: synced.refreshToken ?? '',
+          expiresInSeconds: 900,
+        },
+        nativeRefreshManaged,
+      );
+      cachedSecureTokens = nextTokens;
+      lastTokenStoreStatus = 'loaded_secure';
+      notifyTokenListeners(nextTokens);
       return true;
     }
   } catch {
@@ -637,6 +843,49 @@ export async function adoptAndroidWorkerTokensIfNeeded(): Promise<boolean> {
 }
 
 let inflightRefresh: Promise<AuthResponse | null> | null = null;
+const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
+const ASSET_FETCH_TIMEOUT_MS = 60_000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
+): Promise<Response> {
+  if (typeof AbortController === 'undefined' || timeoutMs <= 0) {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const callerSignal = init.signal;
+  let onCallerAbort: (() => void) | null = null;
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason);
+    } else {
+      onCallerAbort = () => controller.abort(callerSignal.reason);
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => {
+    const timeoutErr = new Error('Request timed out');
+    timeoutErr.name = 'AbortError';
+    controller.abort(timeoutErr);
+  }, timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+    if (callerSignal && onCallerAbort) {
+      callerSignal.removeEventListener('abort', onCallerAbort);
+    }
+  }
+}
+
+function generateClientIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `send-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 async function parseError(res: Response): Promise<ApiError> {
   try {
@@ -655,101 +904,157 @@ async function parseError(res: Response): Promise<ApiError> {
 }
 
 async function performRefresh(failedAccessToken?: string): Promise<AuthResponse | null> {
+  const genBefore = jsSessionGeneration;
   let tokens = loadStoredTokens();
-  if (!tokens?.refreshToken && isTauriRuntime()) {
+  if (!tokens?.accessToken && isTauriRuntime()) {
     // Re-hydrate from OS secure storage in case a background worker/agent rotated or memory cache cleared
     const reloaded = await loadSecureAuthTokens().catch(() => null);
-    if (reloaded?.supported && reloaded.tokens?.refreshToken) {
-      cachedSecureTokens = reloaded.tokens;
-      lastTokenStoreStatus = 'loaded_secure';
-      notifyTokenListeners(reloaded.tokens);
-      tokens = reloaded.tokens;
-    }
-  }
-  if (!tokens?.refreshToken) return null;
-  const baseUrl = getApiBaseUrl();
-  if (!baseUrl && isTauriRuntime()) return null;
-
-  // On native Tauri runtimes (Android & Windows), serialize refresh through the native OS lock
-  // (Android `PaneSyncWorker.authRefreshLock` / Windows named mutex `Local\PaneAuthRefreshMutex_*`)
-  // so WebView JS and background workers/agents NEVER submit the same single-use refresh token twice.
-  if (isTauriRuntime()) {
-    const nativeRefresh = await refreshNativeAuthTokens({
-      serverUrl: baseUrl,
-      failedAccessToken: failedAccessToken ?? tokens.accessToken,
-      failedRefreshToken: tokens.refreshToken,
-    }).catch(() => null);
-
-    if (nativeRefresh?.supported) {
-      if (
-        nativeRefresh.refreshed &&
-        nativeRefresh.accessToken &&
-        nativeRefresh.refreshToken
-      ) {
-        const nextTokens: AuthTokens = {
-          accessToken: nativeRefresh.accessToken,
-          refreshToken: nativeRefresh.refreshToken,
-          expiresInSeconds: nativeRefresh.expiresInSeconds ?? 900,
-        };
-        cachedSecureTokens = nextTokens;
-        lastTokenStoreStatus = 'loaded_secure';
-        notifyTokenListeners(nextTokens);
-
-        // Fetch authoritative user profile with the fresh access token
-        try {
-          const meRes = await fetch(`${baseUrl}/api/auth/me`, {
-            headers: { Authorization: `Bearer ${nextTokens.accessToken}` },
-          });
-          if (meRes.ok) {
-            const meData = (await meRes.json()) as { user: UserProfile };
-            return { user: meData.user, tokens: nextTokens };
-          }
-        } catch {
-          // Non-fatal: tokens are already rotated and active
-        }
-        return { user: null as unknown as UserProfile, tokens: nextTokens };
-      }
-
-      if (nativeRefresh.authRejected) {
-        // Server explicitly rejected the refresh token (400/401/403)
-        await persistAuthTokens(null);
-      }
-      // Transient failure (network drop / 429 / 5xx): keep existing tokens intact!
+    // CRITICAL (Problem 5): Verify JS & native session generations AFTER IPC await so a logout
+    // or account switch racing during re-hydration can NEVER restore old cachedSecureTokens!
+    if (
+      jsSessionGeneration !== genBefore ||
+      isStaleNativeAuthGeneration(reloaded?.authGeneration)
+    ) {
       return null;
     }
+    if (reloaded?.supported && reloaded.tokens?.accessToken) {
+      recordNativeAuthGeneration(reloaded.authGeneration);
+      if (reloaded.nativeRefreshManaged || isAndroidTauriRuntime()) {
+        nativeRefreshManaged = true;
+      }
+      const sanitized = sanitizeTokensForWebView(reloaded.tokens, nativeRefreshManaged);
+      cachedSecureTokens = sanitized;
+      lastTokenStoreStatus = 'loaded_secure';
+      notifyTokenListeners(sanitized);
+      tokens = sanitized;
+    }
   }
 
+  const isNativeManaged = shouldStripRefreshTokenInJs();
+  const baseUrl = getApiBaseUrl();
+
+  // On native Tauri runtimes (Android & Windows), ALL refreshes MUST route exclusively through
+  // the serialized native bridge (Android `PaneSyncWorker.authRefreshLock` / Windows named mutex
+  // `Local\PaneAuthRefreshMutex_*`). Direct WebView `fetch('/api/auth/refresh')` is strictly banned.
+  if (isTauriRuntime()) {
+    if (!baseUrl) return null;
+    if (!tokens?.accessToken && !tokens?.refreshToken && !isNativeManaged) {
+      return null;
+    }
+
+    const nativeRefresh = await refreshNativeAuthTokens({
+      serverUrl: baseUrl,
+      failedAccessToken: failedAccessToken ?? tokens?.accessToken ?? null,
+      failedRefreshToken: isNativeManaged ? null : (tokens?.refreshToken ?? null),
+    }).catch(() => null);
+
+    // If user logged out or switched accounts while native refresh was in flight, discard result!
+    if (
+      jsSessionGeneration !== genBefore ||
+      isStaleNativeAuthGeneration(nativeRefresh?.authGeneration)
+    ) {
+      return null;
+    }
+    recordNativeAuthGeneration(nativeRefresh?.authGeneration);
+
+    if (nativeRefresh?.nativeRefreshManaged) {
+      nativeRefreshManaged = true;
+    }
+    const effectiveNativeManaged = shouldStripRefreshTokenInJs(nativeRefresh?.nativeRefreshManaged);
+
+    if (
+      nativeRefresh?.refreshed &&
+      nativeRefresh.accessToken &&
+      (effectiveNativeManaged || nativeRefresh.refreshToken)
+    ) {
+      const nextTokens: AuthTokens = sanitizeTokensForWebView(
+        {
+          accessToken: nativeRefresh.accessToken,
+          refreshToken: nativeRefresh.refreshToken ?? '',
+          expiresInSeconds: nativeRefresh.expiresInSeconds ?? 900,
+        },
+        effectiveNativeManaged,
+      );
+      cachedSecureTokens = nextTokens;
+      lastTokenStoreStatus = 'loaded_secure';
+      notifyTokenListeners(nextTokens);
+
+      // Fetch authoritative user profile with the fresh access token
+      try {
+        const meRes = await fetchWithTimeout(`${baseUrl}/api/auth/me`, {
+          headers: { Authorization: `Bearer ${nextTokens.accessToken}` },
+        });
+        if (jsSessionGeneration !== genBefore) {
+          return null;
+        }
+        if (meRes.ok) {
+          const meData = (await meRes.json()) as { user: UserProfile };
+          return { user: meData.user, tokens: nextTokens };
+        }
+      } catch {
+        // Non-fatal: tokens are already rotated and active
+      }
+      return { user: null as unknown as UserProfile, tokens: nextTokens };
+    }
+
+    if (nativeRefresh?.authRejected && jsSessionGeneration === genBefore) {
+      // Server explicitly rejected the refresh token (401/403)
+      await persistAuthTokens(null);
+    }
+    // Transient failure (network drop / 429 / 5xx / Keystore busy / IPC error):
+    // NEVER wipe tokens and NEVER fall through to direct WebView fetch('/api/auth/refresh')!
+    return null;
+  }
+
+  // Plain web browser path only
+  if (!tokens?.refreshToken) return null;
+  const localDeviceId = getExistingLocalDeviceId();
   let res: Response;
   try {
-    res = await fetch(`${baseUrl}/api/auth/refresh`, {
+    res = await fetchWithTimeout(`${baseUrl}/api/auth/refresh`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refreshToken: tokens.refreshToken }),
+      body: JSON.stringify({
+        refreshToken: tokens.refreshToken,
+        ...(localDeviceId && localDeviceId.length >= 8 ? { deviceId: localDeviceId } : {}),
+      }),
     });
   } catch {
     // Transient network error: NEVER wipe valid stored tokens
     return null;
   }
 
+  if (jsSessionGeneration !== genBefore) {
+    return null;
+  }
+
   if (!res.ok) {
-    // Only clear stored session when the server explicitly rejects auth (400/401/403).
-    // Never destroy tokens on transient 429 rate-limits or 5xx outages.
-    if (res.status === 400 || res.status === 401 || res.status === 403) {
+    // Only clear stored session when the server explicitly rejects auth (401/403).
+    // Never destroy tokens on transient 400/408/429 rate-limits or 5xx outages.
+    if (res.status === 401 || res.status === 403) {
       await persistAuthTokens(null);
     }
     return null;
   }
 
   const data = (await res.json()) as AuthResponse;
-  await persistAuthTokens(data.tokens);
+  if (jsSessionGeneration !== genBefore) {
+    return null;
+  }
+  // Keep jsSessionGeneration unchanged on token rotation so authedFetch()'s
+  // `jsSessionGeneration === reqGen` guard allows the 401 retry to proceed!
+  await persistAuthTokens(data.tokens, { preserveSessionGeneration: true });
   return data;
 }
 
 export async function refreshSession(failedAccessToken?: string): Promise<AuthResponse | null> {
   if (!inflightRefresh) {
-    inflightRefresh = performRefresh(failedAccessToken).finally(() => {
-      inflightRefresh = null;
+    const promise = performRefresh(failedAccessToken).finally(() => {
+      if (inflightRefresh === promise) {
+        inflightRefresh = null;
+      }
     });
+    inflightRefresh = promise;
   }
   return inflightRefresh;
 }
@@ -761,38 +1066,68 @@ async function authedFetch(
 ): Promise<Response> {
   let tokens = loadStoredTokens();
   if (!tokens?.accessToken && isTauriRuntime()) {
-    // Recover seamlessly if a native worker rotated tokens or memory cache was empty
+    // Recover seamlessly if a native worker rotated tokens or memory cache was empty,
+    // guarding against logout racing mid-IPC and NEVER caching refreshToken on Android.
+    const rehydrateGen = jsSessionGeneration;
     const adopted = await adoptAndroidWorkerTokensIfNeeded().catch(() => false);
-    if (adopted) {
+    if (jsSessionGeneration !== rehydrateGen) {
+      tokens = null;
+    } else if (adopted) {
       tokens = loadStoredTokens();
     } else {
       const reloaded = await loadSecureAuthTokens().catch(() => null);
-      if (reloaded?.supported && reloaded.tokens?.accessToken) {
-        cachedSecureTokens = reloaded.tokens;
+      if (
+        jsSessionGeneration === rehydrateGen &&
+        !isStaleNativeAuthGeneration(reloaded?.authGeneration) &&
+        reloaded?.supported &&
+        reloaded.tokens?.accessToken
+      ) {
+        recordNativeAuthGeneration(reloaded.authGeneration);
+        if (reloaded.nativeRefreshManaged) {
+          nativeRefreshManaged = true;
+        }
+        const sanitized = sanitizeTokensForWebView(
+          reloaded.tokens,
+          reloaded.nativeRefreshManaged || isAndroidTauriRuntime(),
+        );
+        cachedSecureTokens = sanitized;
         lastTokenStoreStatus = 'loaded_secure';
-        notifyTokenListeners(reloaded.tokens);
-        tokens = reloaded.tokens;
+        notifyTokenListeners(sanitized);
+        tokens = sanitized;
       }
     }
   }
 
+  const reqGen = jsSessionGeneration;
   const headers = new Headers(init.headers);
   if (tokens?.accessToken) {
     headers.set('Authorization', `Bearer ${tokens.accessToken}`);
   }
 
-  const res = await fetch(`${resolveRequiredApiBaseUrl()}${path}`, {
-    ...init,
-    headers,
-  });
+  const timeoutMs =
+    (typeof FormData !== 'undefined' && init.body instanceof FormData) ||
+    path.startsWith('/api/assets/')
+      ? ASSET_FETCH_TIMEOUT_MS
+      : DEFAULT_FETCH_TIMEOUT_MS;
+  const res = await fetchWithTimeout(
+    `${resolveRequiredApiBaseUrl()}${path}`,
+    {
+      ...init,
+      headers,
+    },
+    timeoutMs,
+  );
 
-  if (res.status === 401 && retryOn401 && tokens?.refreshToken) {
-    const adoptedFromAndroidWorker = await adoptAndroidWorkerTokensIfNeeded();
-    if (adoptedFromAndroidWorker) {
-      return authedFetch(path, init, false);
-    }
-    const refreshed = await refreshSession(tokens.accessToken);
-    if (refreshed) {
+  if (
+    res.status === 401 &&
+    retryOn401 &&
+    jsSessionGeneration === reqGen &&
+    (Boolean(tokens?.refreshToken) || shouldStripRefreshTokenInJs())
+  ) {
+    // Route directly through single-flight refreshSession (which on Android acquires the native
+    // authRefreshLock and immediately adopts any already-rotated token without extra IPC calls).
+    const refreshed = await refreshSession(tokens?.accessToken);
+    if (refreshed && jsSessionGeneration === reqGen) {
       return authedFetch(path, init, false);
     }
   }
@@ -800,53 +1135,165 @@ async function authedFetch(
   return res;
 }
 
+function detectRuntimeDevicePlatformForRotation(): 'android' | 'windows' | 'web' {
+  if (typeof navigator !== 'undefined') {
+    const ua = navigator.userAgent.toLowerCase();
+    if (ua.includes('android')) return 'android';
+    if (ua.includes('windows')) return 'windows';
+  }
+  return 'web';
+}
+
 export const api = {
   async register(input: RegisterInput): Promise<AuthResponse> {
-    const res = await fetch(`${resolveRequiredApiBaseUrl()}/api/auth/register`, {
+    const startGen = ++jsSessionGeneration;
+    inflightRefresh = null;
+    clearLocalAccountCaches(false);
+    const localDeviceId = getExistingLocalDeviceId();
+    const payload: RegisterInput = {
+      ...input,
+      ...(input.deviceId
+        ? { deviceId: input.deviceId }
+        : localDeviceId && localDeviceId.length >= 8
+          ? { deviceId: localDeviceId }
+          : {}),
+    };
+    const res = await fetchWithTimeout(`${resolveRequiredApiBaseUrl()}/api/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(input),
+      body: JSON.stringify(payload),
     });
     if (!res.ok) throw await parseError(res);
     const data = (await res.json()) as AuthResponse;
-    await persistAuthTokens(data.tokens);
-    return data;
+    if (jsSessionGeneration !== startGen) {
+      throw new ApiError('Registration superseded by a newer session change', 409);
+    }
+    if (data.deviceIdConflict) {
+      await rotateStableLocalDeviceId(detectRuntimeDevicePlatformForRotation());
+      if (jsSessionGeneration !== startGen) {
+        throw new ApiError('Registration superseded by a newer session change', 409);
+      }
+    }
+    const sanitized = sanitizeTokensForWebView(data.tokens);
+    try {
+      await persistAuthTokens(data.tokens);
+    } finally {
+      if (shouldStripRefreshTokenInJs()) {
+        data.tokens.refreshToken = '';
+      }
+    }
+    return {
+      user: data.user,
+      tokens: sanitized,
+      ...(data.deviceIdConflict ? { deviceIdConflict: true } : {}),
+    };
   },
 
   async login(input: LoginInput): Promise<AuthResponse> {
-    const res = await fetch(`${resolveRequiredApiBaseUrl()}/api/auth/login`, {
+    const startGen = ++jsSessionGeneration;
+    inflightRefresh = null;
+    clearLocalAccountCaches(false);
+    const localDeviceId = getExistingLocalDeviceId();
+    const payload: LoginInput = {
+      ...input,
+      ...(input.deviceId
+        ? { deviceId: input.deviceId }
+        : localDeviceId && localDeviceId.length >= 8
+          ? { deviceId: localDeviceId }
+          : {}),
+    };
+    const res = await fetchWithTimeout(`${resolveRequiredApiBaseUrl()}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(input),
+      body: JSON.stringify(payload),
     });
     if (!res.ok) throw await parseError(res);
     const data = (await res.json()) as AuthResponse;
-    await persistAuthTokens(data.tokens);
-    return data;
+    if (jsSessionGeneration !== startGen) {
+      throw new ApiError('Sign-in superseded by a newer session change', 409);
+    }
+    if (data.deviceIdConflict) {
+      // Server detected that our stored deviceId belongs to another account or was revoked;
+      // rotate BOTH localStorage and native Android/Windows storage IMMEDIATELY before
+      // persisting the new account's tokens so workers & refresh stay on the new identity.
+      await rotateStableLocalDeviceId(detectRuntimeDevicePlatformForRotation());
+      if (jsSessionGeneration !== startGen) {
+        throw new ApiError('Sign-in superseded by a newer session change', 409);
+      }
+    }
+    const sanitized = sanitizeTokensForWebView(data.tokens);
+    try {
+      await persistAuthTokens(data.tokens);
+    } finally {
+      if (shouldStripRefreshTokenInJs()) {
+        data.tokens.refreshToken = '';
+      }
+    }
+    return {
+      user: data.user,
+      tokens: sanitized,
+      ...(data.deviceIdConflict ? { deviceIdConflict: true } : {}),
+    };
   },
 
-  async logout(allDevices = false): Promise<void> {
+  async logout(allDevices = false): Promise<{ nativeHandled: boolean }> {
     const tokens = loadStoredTokens();
     const localDeviceId = getExistingLocalDeviceId();
+    const baseUrl = getApiBaseUrl();
+
+    // Immediately invalidate JS session generation & clear in-memory tokens BEFORE awaiting
+    // network/IPC so no concurrent refresh or worker adoption can resurrect this session!
+    jsSessionGeneration += 1;
+    inflightRefresh = null;
+    cachedSecureTokens = null;
+    removeStorage(STORAGE_KEY_TOKENS);
+    notifyTokenListeners(null);
+
+    let nativeHandled = false;
     try {
-      if (tokens?.accessToken) {
-        await authedFetch(
-          '/api/auth/logout',
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              refreshToken: tokens.refreshToken,
-              allDevices,
-              ...(localDeviceId ? { deviceId: localDeviceId } : {}),
-            }),
-          },
-          false,
-        );
+      if (isTauriRuntime()) {
+        // Native Android Kotlin / Windows Rust owns refreshToken, atomically wipes vault +
+        // bumps authGeneration, revokes on server even if accessToken is expired, and queues
+        // encrypted offline revocation if the server is temporarily unreachable.
+        const nativeRes = await logoutNativeSession({
+          serverUrl: baseUrl || null,
+          deviceId: localDeviceId,
+          allDevices,
+        });
+        if (nativeRes.supported) {
+          nativeHandled = true;
+          recordNativeAuthGeneration(nativeRes.authGeneration);
+          if (lastTokenStoreStatus === 'loaded_secure' || lastTokenStoreStatus === 'migrated') {
+            lastTokenStoreStatus = 'empty';
+          }
+        }
       }
+
+      if (!nativeHandled && baseUrl && (tokens?.accessToken || tokens?.refreshToken)) {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (tokens.accessToken) {
+          headers.Authorization = `Bearer ${tokens.accessToken}`;
+        }
+        await fetchWithTimeout(`${baseUrl}/api/auth/logout`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            ...(tokens.refreshToken ? { refreshToken: tokens.refreshToken } : {}),
+            allDevices,
+            ...(localDeviceId ? { deviceId: localDeviceId } : {}),
+          }),
+        });
+      }
+    } catch {
+      // FE-17: Offline sign-out still clears local auth tokens cleanly without unhandled rejection
     } finally {
-      await persistAuthTokens(null);
+      // Clear stale secondary nav stack, offline queue, applied markers, and fisheye cache
+      clearLocalAccountCaches(false);
+      if (!nativeHandled) {
+        await persistAuthTokens(null);
+      }
     }
+    return { nativeHandled };
   },
 
   async deleteAccount(password: string): Promise<DeleteAccountResponse> {
@@ -860,10 +1307,11 @@ export const api = {
           confirmation: 'DELETE',
         }),
       },
-      false,
+      true,
     );
     if (!res.ok) throw await parseError(res);
     const data = (await res.json()) as DeleteAccountResponse;
+    clearLocalAccountCaches(true);
     await persistAuthTokens(null);
     return data;
   },
@@ -886,12 +1334,8 @@ export const api = {
   },
 
   async listSessions(): Promise<SessionInfo[]> {
-    const tokens = loadStoredTokens();
-    const headers: Record<string, string> = {};
-    if (tokens?.refreshToken) {
-      headers['X-Pane-Refresh-Token'] = tokens.refreshToken;
-    }
-    const res = await authedFetch('/api/auth/sessions', { headers });
+    // Server identifies `isCurrent` from Bearer JWT `sid`; NEVER transmit refreshToken in regular API headers.
+    const res = await authedFetch('/api/auth/sessions');
     if (!res.ok) throw await parseError(res);
     const data = (await res.json()) as { sessions: SessionInfo[] };
     return data.sessions;
@@ -996,10 +1440,15 @@ export const api = {
     paneId: string,
     recipientUserId?: string,
     idempotencyKey?: string,
+    durationMs?: number,
   ): Promise<SendPaneResult> {
-    const body: Record<string, string> = {};
+    const body: Record<string, string | number> = {
+      idempotencyKey: idempotencyKey || generateClientIdempotencyKey(),
+    };
     if (recipientUserId) body.recipientUserId = recipientUserId;
-    if (idempotencyKey) body.idempotencyKey = idempotencyKey;
+    if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 10_000) {
+      body.durationMs = Math.round(durationMs);
+    }
     const res = await authedFetch(
       `/api/panes/${encodeURIComponent(paneId)}/send`,
       {

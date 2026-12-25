@@ -5,6 +5,7 @@
 use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use url::Url;
 use windows::core::PCWSTR;
@@ -14,14 +15,18 @@ use windows::Win32::Foundation::{
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetOption, WinHttpSetTimeouts, WinHttpWebSocketClose, WinHttpWebSocketCompleteUpgrade,
-    WinHttpWebSocketReceive, WinHttpWebSocketSend, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-    WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WINHTTP_WEB_SOCKET_BUFFER_TYPE,
-    WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE,
+    WinHttpSetOption, WinHttpSetTimeouts, WinHttpWebSocketCompleteUpgrade,
+    WinHttpWebSocketReceive, WinHttpWebSocketSend, WinHttpWebSocketShutdown,
+    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS,
+    WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    WINHTTP_WEB_SOCKET_BUFFER_TYPE, WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE,
     WINHTTP_WEB_SOCKET_UTF8_FRAGMENT_BUFFER_TYPE, WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE,
 };
-use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    CreateMutexW, OpenMutexW, ReleaseMutex, WaitForSingleObject,
+};
+
+const SYNCHRONIZE_RIGHT: u32 = 0x0010_0000;
 
 const MAX_RESPONSE_BYTES: usize = 24 * 1024 * 1024; // 24 MiB safety cap
 const USER_AGENT: &str = "PaneDesktopAgent/0.1";
@@ -91,6 +96,27 @@ impl WindowsNamedMutexGuard {
             handle,
             locked: true,
         }))
+    }
+
+    /// Read-only probe checking whether another process currently holds a named mutex
+    /// without ever creating or hijacking single-instance ownership.
+    pub fn is_named_mutex_present(name: &str) -> bool {
+        let wide = to_wide_null(name);
+        match unsafe {
+            OpenMutexW(
+                windows::Win32::System::Threading::SYNCHRONIZATION_ACCESS_RIGHTS(SYNCHRONIZE_RIGHT),
+                false,
+                PCWSTR(wide.as_ptr()),
+            )
+        } {
+            Ok(handle) if !handle.is_invalid() => {
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -245,6 +271,9 @@ pub fn http_request(
 
     let mut header_lines = String::new();
     if let Some(tok) = bearer_token {
+        if tok.contains('\r') || tok.contains('\n') {
+            return Err("Invalid control characters in bearer token".into());
+        }
         header_lines.push_str("Authorization: Bearer ");
         header_lines.push_str(tok);
         header_lines.push_str("\r\n");
@@ -330,10 +359,13 @@ pub fn http_request(
 }
 
 /// Native Windows WinHTTP RFC 6455 WebSocket client (`ws://` and `wss://`).
+/// Field order is intentional: Rust drops fields top-to-bottom, closing child WinHTTP
+/// handles (`ws` -> `_connect` -> `_session`) strictly in reverse creation order.
 pub struct WinHttpWebSocket {
-    _session: WinHttpHandle,
-    _connect: WinHttpHandle,
     ws: WinHttpHandle,
+    _connect: WinHttpHandle,
+    _session: WinHttpHandle,
+    closed: AtomicBool,
 }
 
 unsafe impl Send for WinHttpWebSocket {}
@@ -444,9 +476,10 @@ impl WinHttpWebSocket {
 
         // `request` drops here as required by WinHTTP docs once upgraded.
         Ok(Self {
-            _session: session,
-            _connect: connect,
             ws,
+            _connect: connect,
+            _session: session,
+            closed: AtomicBool::new(false),
         })
     }
 
@@ -501,9 +534,13 @@ impl WinHttpWebSocket {
         }
     }
 
+    /// Sends an RFC 6455 close frame without calling `WinHttpWebSocketReceive` (safe to call
+    /// concurrently from another thread while `receive_text` is blocked on the main loop).
     pub fn close(&self) {
-        unsafe {
-            let _ = WinHttpWebSocketClose(self.ws.0, 1000u16, None, 0);
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            unsafe {
+                let _ = WinHttpWebSocketShutdown(self.ws.0, 1000u16, None, 0);
+            }
         }
     }
 }
@@ -529,5 +566,15 @@ mod tests {
         let third = WindowsNamedMutexGuard::try_acquire_single_instance(&name)
             .expect("reacquire after drop");
         assert!(third.is_some(), "mutex must be acquirable again after drop");
+        drop(third);
+
+        // Self-Audit H3: read-only OpenMutexW probe MUST return false without creating/hijacking mutex
+        assert!(!WindowsNamedMutexGuard::is_named_mutex_present(&name));
+        let fourth = WindowsNamedMutexGuard::try_acquire_single_instance(&name)
+            .expect("acquire after read-only probe")
+            .expect("read-only probe must not hold single-instance mutex");
+        assert!(WindowsNamedMutexGuard::is_named_mutex_present(&name));
+        drop(fourth);
+        assert!(!WindowsNamedMutexGuard::is_named_mutex_present(&name));
     }
 }

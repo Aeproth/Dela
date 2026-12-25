@@ -9,8 +9,13 @@ import {
   X,
 } from 'lucide-react';
 import type { StickyNoteRecord, StrokeObject } from '@pane/shared';
-import { api } from '../../lib/api.js';
 import {
+  api,
+  initializeAuthTokenStore,
+  syncConfiguredServerUrlWithNative,
+} from '../../lib/api.js';
+import {
+  clearLatestOverlayNote,
   getLatestOverlayNote,
   getNativeConfig,
   hideStickyOverlay,
@@ -48,8 +53,12 @@ function OverlayDoodleCanvas({
       ctx.beginPath();
       const first = s.points[0]!;
       ctx.moveTo(first.x * w, first.y * h);
-      for (let i = 1; i < s.points.length; i += 1) {
-        ctx.lineTo(s.points[i]!.x * w, s.points[i]!.y * h);
+      if (s.points.length === 1) {
+        ctx.lineTo(first.x * w + 0.5, first.y * h + 0.5);
+      } else {
+        for (let i = 1; i < s.points.length; i += 1) {
+          ctx.lineTo(s.points[i]!.x * w, s.points[i]!.y * h);
+        }
       }
       ctx.stroke();
     }
@@ -77,38 +86,72 @@ export function StickyOverlayWindow() {
   const [index, setIndex] = useState(0);
   const [pinned, setPinned] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const loadNotes = useCallback(async () => {
     const latest = await getLatestOverlayNote().catch(() => null);
+    const nowMs = Date.now();
+    const isFresh = (n: StickyNoteRecord) =>
+      !n.expiresAt || Date.parse(n.expiresAt) > nowMs;
     let inbox: StickyNoteRecord[] = [];
+    let serverReachable = false;
     try {
       const data = await api.listStickyNotes();
-      inbox = data.inbox.filter((n) => !n.isRead);
-      if (inbox.length === 0) {
-        inbox = data.inbox.slice(0, 5);
+      serverReachable = true;
+      inbox = data.inbox.filter((n) => !n.isRead && isFresh(n));
+      if (latest) {
+        const serverCopy = data.inbox.find((n) => n.id === latest.id);
+        // If server is authoritative and the cached note was already marked read, expired, or deleted,
+        // clear the stale native cache so it NEVER resurrects in the floating overlay.
+        if (!serverCopy || serverCopy.isRead || !isFresh(serverCopy)) {
+          void clearLatestOverlayNote().catch(() => {});
+        }
       }
     } catch {
-      // May not be signed in yet
+      // Offline or not signed in yet — fall back to unread fresh cached note if available
     }
 
-    if (latest && !inbox.some((n) => n.id === latest.id)) {
+    if (
+      !serverReachable &&
+      latest &&
+      !latest.isRead &&
+      isFresh(latest) &&
+      !inbox.some((n) => n.id === latest.id)
+    ) {
       inbox = [latest, ...inbox];
     }
     setNotes(inbox);
     setIndex(0);
+    setActionError(null);
   }, []);
 
   useEffect(() => {
     document.body.style.background = 'transparent';
-    void loadNotes();
+    // W-06 / FE-08: Initialize server URL & OS secure token store in this separate WebView
+    // BEFORE calling authenticated APIs so token refresh never throws "uninitialized".
+    void (async () => {
+      await syncConfiguredServerUrlWithNative().catch(() => {});
+      await initializeAuthTokenStore().catch(() => {});
+      await loadNotes();
+    })();
     void getNativeConfig()
       .then((c) => setPinned(c.stickyOverlayAlwaysOnTop))
       .catch(() => {});
 
-    let unlisten: (() => void) | undefined;
+    const handleRefresh = () => {
+      if (document.visibilityState === 'visible') {
+        void loadNotes();
+      }
+    };
+    window.addEventListener('focus', handleRefresh);
+    document.addEventListener('visibilitychange', handleRefresh);
+
+    let unlistenNote: (() => void) | undefined;
+    let unlistenChanged: (() => void) | undefined;
+    let unlistenReset: (() => void) | undefined;
     if (isTauriRuntime()) {
       void import('@tauri-apps/api/event').then(async ({ listen }) => {
-        unlisten = await listen<string>('pane:sticky-overlay-note', (ev) => {
+        unlistenNote = await listen<string>('pane:sticky-overlay-note', (ev) => {
           try {
             const incoming = JSON.parse(ev.payload) as StickyNoteRecord;
             setNotes((prev) => [
@@ -116,15 +159,28 @@ export function StickyOverlayWindow() {
               ...prev.filter((n) => n.id !== incoming.id),
             ]);
             setIndex(0);
+            setActionError(null);
           } catch {
             void loadNotes();
           }
+        });
+        unlistenChanged = await listen('pane:sticky-notes-changed', () => {
+          void loadNotes();
+        });
+        unlistenReset = await listen('pane:sticky-overlay-reset', () => {
+          setNotes([]);
+          setIndex(0);
+          setActionError(null);
         });
       });
     }
 
     return () => {
-      unlisten?.();
+      window.removeEventListener('focus', handleRefresh);
+      document.removeEventListener('visibilitychange', handleRefresh);
+      unlistenNote?.();
+      unlistenChanged?.();
+      unlistenReset?.();
     };
   }, [loadNotes]);
 
@@ -147,14 +203,27 @@ export function StickyOverlayWindow() {
   async function handleMarkRead() {
     if (!current) return;
     setBusy(true);
+    setActionError(null);
     try {
       await api.markStickyNoteRead(current.id);
+      await clearLatestOverlayNote();
+      if (isTauriRuntime()) {
+        void import('@tauri-apps/api/event')
+          .then(({ emit }) => emit('pane:sticky-notes-changed', { noteId: current.id }))
+          .catch(() => {});
+      }
       const remaining = notes.filter((n) => n.id !== current.id);
       setNotes(remaining);
       setIndex(0);
       if (remaining.length === 0) {
         await hideStickyOverlay();
       }
+    } catch (err) {
+      setActionError(
+        err instanceof Error && err.message.trim().length > 0
+          ? err.message
+          : 'Could not mark note as read. Try again when connected.',
+      );
     } finally {
       setBusy(false);
     }
@@ -252,7 +321,10 @@ export function StickyOverlayWindow() {
               style={{ height: 26, width: 26, minWidth: 26, padding: 0 }}
               title="Dismiss overlay"
               aria-label="Dismiss sticky note"
-              onClick={() => void hideStickyOverlay()}
+              onClick={() => {
+                void clearLatestOverlayNote();
+                void hideStickyOverlay();
+              }}
             >
               <X size={14} />
             </button>
@@ -295,6 +367,22 @@ export function StickyOverlayWindow() {
             }}
           >
             No unread sticky notes right now. Notes from friends appear here automatically.
+          </div>
+        )}
+
+        {/* Error Banner */}
+        {actionError && (
+          <div
+            role="alert"
+            style={{
+              fontSize: 12,
+              color: '#dc2626',
+              background: 'rgba(220, 38, 38, 0.1)',
+              borderRadius: 10,
+              padding: '6px 10px',
+            }}
+          >
+            {actionError}
           </div>
         )}
 

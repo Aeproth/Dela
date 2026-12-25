@@ -89,7 +89,7 @@ export interface FcmConfig {
 export interface FcmTransportOptions {
   authProvider: FcmAuthProvider;
   fetchImpl?: typeof fetch;
-  onInvalidToken?: (deviceId: string, detail: string) => void;
+  onInvalidToken?: (deviceId: string, detail: string, failedToken?: string | null) => void;
 }
 
 function isFcmTransportOptions(
@@ -98,14 +98,20 @@ function isFcmTransportOptions(
   return 'authProvider' in input;
 }
 
-function isUnregisteredFcmError(status: number, bodyText: string): boolean {
+export function isUnregisteredFcmError(status: number, bodyText: string): boolean {
   if (status === 404) return true;
   if (status === 400) {
     const upper = bodyText.toUpperCase();
+    // Only clear a device's FCM token when Firebase explicitly reports a bad/unregistered
+    // registration token — NEVER wipe a valid token on an unrelated payload INVALID_ARGUMENT.
     return (
       upper.includes('UNREGISTERED') ||
       upper.includes('NOT A VALID FCM REGISTRATION TOKEN') ||
-      upper.includes('INVALID_ARGUMENT')
+      upper.includes('INVALID REGISTRATION TOKEN') ||
+      upper.includes('REGISTRATION-TOKEN-NOT-REGISTERED') ||
+      upper.includes('INVALID-REGISTRATION-TOKEN') ||
+      upper.includes('MISMATCHED_CREDENTIAL') ||
+      upper.includes('SENDER_ID_MISMATCH')
     );
   }
   return false;
@@ -120,7 +126,11 @@ export class FcmPushTransport implements PushTransport {
   public readonly provider: PushProvider = 'fcm';
   private readonly authProvider: FcmAuthProvider;
   private readonly fetchImpl: typeof fetch;
-  private readonly onInvalidToken?: (deviceId: string, detail: string) => void;
+  private readonly onInvalidToken?: (
+    deviceId: string,
+    detail: string,
+    failedToken?: string | null,
+  ) => void;
 
   constructor(configOrOptions: FcmConfig | FcmTransportOptions) {
     if (isFcmTransportOptions(configOrOptions)) {
@@ -178,13 +188,24 @@ export class FcmPushTransport implements PushTransport {
       data.expiresAt = payload.expiresAt;
     }
 
+    let ttlSeconds = 86_400;
+    if (payload.expiresAt) {
+      const expMs = Date.parse(payload.expiresAt);
+      if (Number.isFinite(expMs)) {
+        const remainingSec = Math.floor((expMs - Date.now()) / 1000);
+        if (remainingSec > 0) {
+          ttlSeconds = Math.min(86_400, Math.max(60, remainingSec));
+        }
+      }
+    }
+
     return {
       message: {
         token: device.push_token,
         android: {
           priority: 'HIGH',
           collapse_key: `pane_${payload.paneId}`,
-          ttl: '86400s',
+          ttl: `${ttlSeconds}s`,
         },
         // Data-only payload (no `notification` block) so Android invokes
         // PaneFirebaseMessagingService.onMessageReceived even when backgrounded or swiped away,
@@ -244,6 +265,7 @@ export class FcmPushTransport implements PushTransport {
           Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(10_000),
       });
 
       if (res.status === 401 && allowAuthRetry) {
@@ -254,7 +276,7 @@ export class FcmPushTransport implements PushTransport {
       if (!res.ok) {
         const errBody = await res.text().catch(() => '');
         if (isUnregisteredFcmError(res.status, errBody)) {
-          this.onInvalidToken?.(device.id, `FCM HTTP ${res.status}`);
+          this.onInvalidToken?.(device.id, `FCM HTTP ${res.status}`, device.push_token);
         }
         return {
           deviceId: device.id,
@@ -263,6 +285,25 @@ export class FcmPushTransport implements PushTransport {
           queuedForReconnect: true,
           reason: `FCM HTTP ${res.status}`,
         };
+      }
+
+      const respJson = (await res.json().catch(() => null)) as { name?: string } | null;
+      const fcmMessageId = typeof respJson?.name === 'string' ? respJson.name : null;
+      const deliveryId =
+        typeof (body.message as { data?: Record<string, string> } | undefined)?.data
+          ?.deliveryId === 'string'
+          ? (body.message as { data?: Record<string, string> }).data!.deliveryId
+          : null;
+      if (!process.env.VITEST) {
+        console.log(
+          JSON.stringify({
+            event: 'delivery.fcm_accepted',
+            deliveryId,
+            deviceId: device.id,
+            fcmMessageId,
+            projectId,
+          }),
+        );
       }
 
       return {
@@ -287,6 +328,18 @@ export class FcmPushTransport implements PushTransport {
     device: DeviceRow,
     payload: PushWakeupPayload,
   ): Promise<PushDispatchResult> {
+    if (payload.expiresAt) {
+      const expMs = Date.parse(payload.expiresAt);
+      if (Number.isFinite(expMs) && expMs <= Date.now()) {
+        return {
+          deviceId: device.id,
+          provider: 'fcm',
+          delivered: false,
+          queuedForReconnect: false,
+          reason: 'Delivery already expired; skipped FCM dispatch',
+        };
+      }
+    }
     return this.sendFcmMessage(device, this.buildFcmV1Body(device, payload));
   }
 
@@ -534,6 +587,8 @@ export class SurfacePushDispatcher {
         durationMs?: number;
         expiresAt?: string | null;
         skipDispatch?: boolean;
+        alreadyPending?: boolean;
+        alreadyFinalizedAs?: 'applied' | 'declined' | 'superseded';
       }
     >;
     onTargetSelected?: (target: ReturnType<TrustGrantRepository['findActiveTargetsForManualSend']>[number]) => {
@@ -544,8 +599,10 @@ export class SurfacePushDispatcher {
       durationMs?: number;
       expiresAt?: string | null;
       skipDispatch?: boolean;
+      alreadyPending?: boolean;
+      alreadyFinalizedAs?: 'applied' | 'declined' | 'superseded';
     } | null;
-  }): Promise<Array<{ target: ReturnType<TrustGrantRepository['findActiveTargetsForManualSend']>[number]; result: PushDispatchResult; tempWallpaper?: { id: string; version: number; originalAssetId: string | null; originalWallpaperVersion: number; durationMs?: number; expiresAt?: string | null; skipDispatch?: boolean } | null }>> {
+  }): Promise<Array<{ target: ReturnType<TrustGrantRepository['findActiveTargetsForManualSend']>[number]; result: PushDispatchResult; tempWallpaper?: { id: string; version: number; originalAssetId: string | null; originalWallpaperVersion: number; durationMs?: number; expiresAt?: string | null; skipDispatch?: boolean; alreadyPending?: boolean; alreadyFinalizedAs?: 'applied' | 'declined' | 'superseded' } | null }>> {
     const targets = this.trustGrants.findActiveTargetsForManualSend({
       paneId: params.paneId,
       actorUserId: params.actorId,
@@ -564,14 +621,22 @@ export class SurfacePushDispatcher {
           params.tempWallpaperByDevice?.get(target.device.id) ??
           null;
         if (tempMeta?.skipDispatch) {
+          const isStillPending = Boolean(tempMeta.alreadyPending);
+          const wasNotDelivered =
+            tempMeta.alreadyFinalizedAs === 'declined' ||
+            tempMeta.alreadyFinalizedAs === 'superseded';
           return {
             target,
             result: {
               deviceId: target.device.id,
               provider: target.device.push_provider,
-              delivered: true,
-              queuedForReconnect: false,
-              reason: 'Idempotent delivery already applied on device',
+              delivered: !isStillPending && !wasNotDelivered,
+              queuedForReconnect: isStillPending,
+              reason: isStillPending
+                ? 'Idempotent delivery already queued for device'
+                : wasNotDelivered
+                  ? `Idempotent delivery previously ${tempMeta.alreadyFinalizedAs}`
+                  : 'Idempotent delivery already finalized on device',
             },
             tempWallpaper: tempMeta,
           };

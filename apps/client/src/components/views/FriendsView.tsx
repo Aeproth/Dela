@@ -20,6 +20,7 @@ import type {
   UserSearchResult,
 } from '@pane/shared';
 import { api } from '../../lib/api.js';
+import { BackPriority, useBackHandler } from '../../lib/navigation-back.js';
 import { realtimeClient } from '../../lib/realtime.js';
 import { UserAvatar } from '../common/UserAvatar.js';
 
@@ -43,6 +44,7 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
     userId: string;
     username: string;
   } | null>(null);
+  useBackHandler(Boolean(reportTarget), BackPriority.MODAL, () => setReportTarget(null));
   const [reportReason, setReportReason] = useState<
     'spam' | 'harassment' | 'inappropriate_content' | 'unauthorized_access' | 'other'
   >('spam');
@@ -118,7 +120,10 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
       });
       await loadOverview();
       if (searchQuery.trim()) {
-        setSearchResults(await api.searchUsers(searchQuery.trim()));
+        await api
+          .searchUsers(searchQuery.trim())
+          .then(setSearchResults)
+          .catch(() => {});
       }
     } catch (err) {
       setFeedback({
@@ -150,6 +155,12 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
         setFeedback({ kind: 'success', text: 'Friend request declined.' });
       }
       await loadOverview();
+      if (searchQuery.trim()) {
+        await api
+          .searchUsers(searchQuery.trim())
+          .then(setSearchResults)
+          .catch(() => {});
+      }
     } catch (err) {
       setFeedback({
         kind: 'error',
@@ -202,6 +213,12 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
     try {
       await api.cancelFriendRequest(requestId);
       await loadOverview();
+      if (searchQuery.trim()) {
+        await api
+          .searchUsers(searchQuery.trim())
+          .then(setSearchResults)
+          .catch(() => {});
+      }
     } catch (err) {
       setFeedback({
         kind: 'error',
@@ -218,6 +235,12 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
         text: 'Friend removed and shared access revoked.',
       });
       await loadOverview();
+      if (searchQuery.trim()) {
+        await api
+          .searchUsers(searchQuery.trim())
+          .then(setSearchResults)
+          .catch(() => {});
+      }
     } catch (err) {
       setFeedback({
         kind: 'error',
@@ -248,6 +271,12 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
       await api.unblockUser(userId);
       setFeedback({ kind: 'success', text: 'User unblocked.' });
       await loadOverview();
+      if (searchQuery.trim()) {
+        await api
+          .searchUsers(searchQuery.trim())
+          .then(setSearchResults)
+          .catch(() => {});
+      }
     } catch (err) {
       setFeedback({
         kind: 'error',
@@ -277,6 +306,12 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
       setRedeemInput('');
       setFeedback({ kind: 'success', text: 'Invite redeemed! You are now friends.' });
       await loadOverview();
+      if (searchQuery.trim()) {
+        await api
+          .searchUsers(searchQuery.trim())
+          .then(setSearchResults)
+          .catch(() => {});
+      }
     } catch (err) {
       setFeedback({
         kind: 'error',

@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type {
   LoginInput,
   RegisterInput,
@@ -6,17 +6,20 @@ import type {
   UserProfile,
 } from '@pane/shared';
 import {
-  adoptAndroidWorkerTokensIfNeeded,
   api,
   clearLocalAuthSession,
+  getApiBaseUrl,
   initializeAuthTokenStore,
   loadStoredTokens,
   onTokensChanged,
-  refreshSession,
   syncConfiguredServerUrlWithNative,
 } from './api.js';
 import { getExistingLocalDeviceId } from './device.js';
-import { getDefaultDeviceName } from './platform.js';
+import {
+  configureAndroidSync,
+  getDefaultDeviceName,
+  isTauriRuntime,
+} from './platform.js';
 
 interface AuthContextValue {
   user: UserProfile | null;
@@ -43,11 +46,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [securityNotice, setSecurityNotice] = useState<string | null>(null);
   const [vaultUnavailable, setVaultUnavailable] = useState(false);
   const [hasStaleSession, setHasStaleSession] = useState(false);
+  const mountedRef = useRef(true);
+  const authOpGenRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const runBootstrap = useCallback(async (isActive: () => boolean) => {
-    setLoading(true);
+    if (isActive()) setLoading(true);
     try {
       const serverSync = await syncConfiguredServerUrlWithNative().catch(() => null);
+      if (!isActive()) return;
       if (serverSync?.needsReload && typeof window !== 'undefined') {
         try {
           if (!window.sessionStorage.getItem(CSP_BOOTSTRAP_RELOAD_KEY)) {
@@ -61,7 +74,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
 
       const storeInit = await initializeAuthTokenStore().catch(() => null);
-      if (isActive() && storeInit) {
+      if (!isActive()) return;
+      if (storeInit) {
         if (storeInit.status === 'temporarily_unavailable') {
           setVaultUnavailable(true);
           setSecurityNotice(
@@ -86,7 +100,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      await adoptAndroidWorkerTokensIfNeeded().catch(() => false);
       const stored = loadStoredTokens();
       if (!stored) {
         if (isActive()) {
@@ -105,24 +118,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setUser(me);
         }
       } catch {
-        const refreshed = await refreshSession(stored.accessToken).catch(() => null);
+        // api.getMe() ALREADY executed a single-flight refreshSession() on 401 inside authedFetch().
+        // NEVER trigger a duplicate second refreshSession() here on transient startup 401/429/5xx/offline,
+        // and NEVER wipe stored tokens — keep the session intact (`hasStaleSession`) if tokens remain.
         if (isActive()) {
-          if (refreshed) {
-            const resolvedUser =
-              refreshed.user ?? (await api.getMe().catch(() => null));
-            if (resolvedUser && isActive()) {
-              setVaultUnavailable(false);
-              setSecurityNotice(null);
-              setHasStaleSession(false);
-              setUser(resolvedUser);
-            } else if (isActive()) {
-              setUser(null);
-              setHasStaleSession(loadStoredTokens() !== null);
-            }
-          } else {
-            setUser(null);
-            setHasStaleSession(loadStoredTokens() !== null);
-          }
+          setUser(null);
+          setHasStaleSession(loadStoredTokens() !== null);
         }
       }
     } finally {
@@ -131,11 +132,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    let active = true;
-    void runBootstrap(() => active);
-    return () => {
-      active = false;
-    };
+    const opGen = ++authOpGenRef.current;
+    void runBootstrap(() => mountedRef.current && authOpGenRef.current === opGen);
   }, [runBootstrap]);
 
   // Keep React auth state synchronized if tokens are genuinely revoked/cleared (e.g. 401/403
@@ -146,6 +144,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (typeof onTokensChanged !== 'function') return undefined;
       return onTokensChanged((tokens) => {
         if (tokens === null) {
+          authOpGenRef.current += 1;
           setUser((prev) => (prev ? null : prev));
         }
       });
@@ -155,70 +154,111 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const retrySessionRestore = useCallback(async () => {
-    await runBootstrap(() => true);
+    const opGen = ++authOpGenRef.current;
+    await runBootstrap(() => mountedRef.current && authOpGenRef.current === opGen);
   }, [runBootstrap]);
 
+  const notifyAndroidExplicitLogout = useCallback(async () => {
+    if (
+      isTauriRuntime() &&
+      typeof navigator !== 'undefined' &&
+      /android/i.test(navigator.userAgent)
+    ) {
+      await configureAndroidSync({
+        serverUrl: getApiBaseUrl(),
+        deviceId: getExistingLocalDeviceId() ?? '',
+        userId: null,
+        explicitLogout: true,
+      }).catch(() => {});
+    }
+  }, []);
+
   const clearLocalSession = useCallback(async () => {
+    const opGen = ++authOpGenRef.current;
     await clearLocalAuthSession();
+    await notifyAndroidExplicitLogout();
+    if (!mountedRef.current || authOpGenRef.current !== opGen) return;
     setUser(null);
     setHasStaleSession(false);
     setVaultUnavailable(false);
     setSecurityNotice(null);
-  }, []);
+    setLoading(false);
+  }, [notifyAndroidExplicitLogout]);
 
   const register = useCallback(async (input: Omit<RegisterInput, 'deviceName'>) => {
+    const opGen = ++authOpGenRef.current;
     const res = await api.register({
       ...input,
       deviceName: getDefaultDeviceName(),
     });
+    if (!mountedRef.current || authOpGenRef.current !== opGen) return;
     setVaultUnavailable(false);
     setSecurityNotice(null);
     setHasStaleSession(false);
+    setLoading(false);
     setUser(res.user);
   }, []);
 
   const login = useCallback(async (input: Omit<LoginInput, 'deviceName'>) => {
+    const opGen = ++authOpGenRef.current;
     const res = await api.login({
       ...input,
       deviceName: getDefaultDeviceName(),
     });
+    if (!mountedRef.current || authOpGenRef.current !== opGen) return;
     setVaultUnavailable(false);
     setSecurityNotice(null);
     setHasStaleSession(false);
+    setLoading(false);
     setUser(res.user);
   }, []);
 
   const logout = useCallback(async (allDevices = false) => {
-    const localDeviceId = getExistingLocalDeviceId();
-    if (localDeviceId) {
-      // Clear FCM push token before revoking auth so signed-out accounts never receive pushes
-      await api
-        .updateDevicePushToken(localDeviceId, {
-          pushProvider: 'lan_ws',
-          pushToken: null,
-        })
-        .catch(() => {});
+    const opGen = ++authOpGenRef.current;
+    // api.logout() invokes native logout_native_session on Android/Windows (which revokes both
+    // the server session and device push_token even when accessToken is expired or offline).
+    // Only invoke fallback notifyAndroidExplicitLogout() if native logout wasn't supported.
+    const outcome = await api.logout(allDevices);
+    if (!outcome.nativeHandled) {
+      await notifyAndroidExplicitLogout();
     }
-    await api.logout(allDevices);
+    if (!mountedRef.current || authOpGenRef.current !== opGen) return;
     setHasStaleSession(false);
+    setLoading(false);
     setUser(null);
-  }, []);
+  }, [notifyAndroidExplicitLogout]);
 
-  const deleteAccount = useCallback(async (password: string) => {
-    await api.deleteAccount(password);
-    setHasStaleSession(false);
-    setUser(null);
-  }, []);
+  const deleteAccount = useCallback(
+    async (password: string) => {
+      const startGen = authOpGenRef.current;
+      await api.deleteAccount(password);
+      // Only bump generation and clear React state once server confirmed deletion
+      if (!mountedRef.current || authOpGenRef.current !== startGen) return;
+      const doneGen = ++authOpGenRef.current;
+      await notifyAndroidExplicitLogout();
+      if (!mountedRef.current || authOpGenRef.current !== doneGen) return;
+      setHasStaleSession(false);
+      setLoading(false);
+      setUser(null);
+    },
+    [notifyAndroidExplicitLogout],
+  );
 
   const updateProfile = useCallback(async (input: UpdateProfileInput) => {
+    const startGen = authOpGenRef.current;
     const updated = await api.updateProfile(input);
-    setUser(updated);
+    if (mountedRef.current && authOpGenRef.current === startGen) {
+      setUser(updated);
+    }
     return updated;
   }, []);
 
   const uploadAvatar = useCallback(async (file: File) => {
+    const startGen = authOpGenRef.current;
     const updated = await api.uploadAvatar(file);
-    setUser(updated);
+    if (mountedRef.current && authOpGenRef.current === startGen) {
+      setUser(updated);
+    }
     return updated;
   }, []);
 

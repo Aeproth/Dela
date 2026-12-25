@@ -163,11 +163,7 @@ object PaneCameraProcessor {
                 return CameraCaptureResult.Failed("Captured image could not be decoded")
             }
 
-            var sample = 1
-            val largest = max(bounds.outWidth, bounds.outHeight)
-            while (largest / (sample * 2) >= MAX_EDGE_PX) {
-                sample *= 2
-            }
+            val sample = PanePolicy.computeStrictDecodeInSampleSize(bounds.outWidth, bounds.outHeight, MAX_EDGE_PX)
             val decodeOpts = BitmapFactory.Options().apply {
                 inSampleSize = sample
                 inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -228,6 +224,8 @@ object PaneCameraProcessor {
                 width = outW,
                 height = outH,
             )
+        } catch (_: OutOfMemoryError) {
+            CameraCaptureResult.Failed("Insufficient memory to process captured photo")
         } catch (err: Exception) {
             CameraCaptureResult.Failed(err.message ?: "Failed processing captured photo")
         } finally {
@@ -316,6 +314,64 @@ object PaneGallerySaver {
                 fileName = fileName,
                 method = "Android Pictures/Pane",
             )
+        }
+    }
+
+    /**
+     * A-02: Returns upright JPEG bytes whenever a raw JPEG carries a non-normal EXIF orientation
+     * tag (e.g. phone portrait photos stored landscape with Orientation=6), so direct local
+     * `WallpaperManager.setStream()` never applies them sideways. Non-JPEG or already-upright
+     * images are returned unchanged with zero recompression.
+     */
+    fun normalizeExifBytesIfNeeded(rawBytes: ByteArray): ByteArray {
+        val orientation = JpegExifParser.readOrientation(rawBytes)
+        if (orientation == JpegExifParser.ORIENTATION_NORMAL) return rawBytes
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return rawBytes
+            var sample = 1
+            val largest = max(bounds.outWidth, bounds.outHeight)
+            while (largest / (sample * 2) >= 2400) {
+                sample *= 2
+            }
+            val decoded = BitmapFactory.decodeByteArray(
+                rawBytes,
+                0,
+                rawBytes.size,
+                BitmapFactory.Options().apply { inSampleSize = sample },
+            ) ?: return rawBytes
+            val matrix = Matrix()
+            when (orientation) {
+                JpegExifParser.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+                JpegExifParser.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+                JpegExifParser.ORIENTATION_FLIP_VERTICAL -> {
+                    matrix.setRotate(180f)
+                    matrix.postScale(-1f, 1f)
+                }
+                JpegExifParser.ORIENTATION_TRANSPOSE -> {
+                    matrix.setRotate(90f)
+                    matrix.postScale(-1f, 1f)
+                }
+                JpegExifParser.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+                JpegExifParser.ORIENTATION_TRANSVERSE -> {
+                    matrix.setRotate(-90f)
+                    matrix.postScale(-1f, 1f)
+                }
+                JpegExifParser.ORIENTATION_ROTATE_270 -> matrix.setRotate(270f)
+            }
+            if (matrix.isIdentity) {
+                decoded.recycle()
+                return rawBytes
+            }
+            val upright = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+            if (upright !== decoded) decoded.recycle()
+            val out = ByteArrayOutputStream()
+            upright.compress(Bitmap.CompressFormat.JPEG, PaneCameraProfiler.HIGH_QUALITY_JPEG_QUALITY, out)
+            upright.recycle()
+            out.toByteArray()
+        } catch (_: Exception) {
+            rawBytes
         }
     }
 }

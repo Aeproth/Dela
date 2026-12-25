@@ -26,9 +26,11 @@ import type {
 import { api, ApiError, getApiBaseUrl } from '../../lib/api.js';
 import { useAuth } from '../../lib/auth-context.js';
 import { backgroundSync } from '../../lib/background-sync.js';
+import { getExistingLocalDeviceId } from '../../lib/device.js';
 import { BackPriority, useBackHandler } from '../../lib/navigation-back.js';
 import {
   applyAndroidWallpaperSurface,
+  clearActiveTempWallpaper,
   DEFAULT_NATIVE_CONFIG,
   getAndroidSyncStatus,
   getMonitors,
@@ -231,14 +233,42 @@ export function ProfileView({
 
   async function handleRestoreWallpaper() {
     setNativeStatus(null);
+    const localDeviceId = getExistingLocalDeviceId();
+    const activeRecords =
+      localDeviceId && typeof api.listActiveTemporaryWallpapers === 'function'
+        ? await api.listActiveTemporaryWallpapers(localDeviceId).catch(() => [])
+        : [];
+    for (const rec of activeRecords) {
+      backgroundSync.markTempRevertStarted(rec.id);
+    }
+    let succeeded = false;
     try {
-      const res = await restoreOriginalWallpaper();
+      const res = await restoreOriginalWallpaper(false);
+      succeeded = Boolean(res?.applied ?? true);
       setOsWallpaper(res.path);
+      if (activeRecords.length > 0) {
+        for (const rec of activeRecords) {
+          await clearActiveTempWallpaper(rec.id, false, false).catch(() => {});
+          await api
+            .confirmTemporaryWallpaperReverted(rec.id, {
+              reverted: succeeded,
+              homeRestored: succeeded,
+              lockRestored: false,
+            })
+            .catch(() => {});
+        }
+      } else {
+        await clearActiveTempWallpaper(null, false, false).catch(() => {});
+      }
       setNativeStatus(`Restored previous wallpaper: ${res.path}`);
     } catch (err) {
       setNativeStatus(
         err instanceof Error ? err.message : 'No saved previous wallpaper found.',
       );
+    } finally {
+      for (const rec of activeRecords) {
+        backgroundSync.markTempRevertFinished(rec.id, succeeded);
+      }
     }
   }
 
@@ -1003,7 +1033,7 @@ export function ProfileView({
                       style={{ height: 34, fontSize: 13 }}
                       onClick={() =>
                         void backgroundSync
-                          .applyPaneNow(nativeConfig.autoApplyPaneId!, false)
+                          .applyPaneNow(nativeConfig.autoApplyPaneId!, false, { force: true })
                           .then(() => getOsWallpaper().then(setOsWallpaper))
                       }
                     >

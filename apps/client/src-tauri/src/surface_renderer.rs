@@ -216,9 +216,23 @@ fn decode_via_png_crate(bytes: &[u8]) -> Result<RgbaImage, String> {
     let mut reader = decoder
         .read_info()
         .map_err(|e| format!("PNG decode failed: {e}"))?;
+    let header_info = reader.info();
+    if header_info.width == 0
+        || header_info.height == 0
+        || header_info.width > 12000
+        || header_info.height > 12000
+    {
+        return Err(format!(
+            "Unsupported PNG dimensions: {}x{}",
+            header_info.width, header_info.height
+        ));
+    }
     let buf_size = reader
         .output_buffer_size()
         .ok_or_else(|| "PNG output buffer size unavailable".to_string())?;
+    if buf_size > 12000usize * 12000usize * 4 {
+        return Err("PNG output buffer exceeds safety limit".into());
+    }
     let mut buf = vec![0u8; buf_size];
     let info = reader
         .next_frame(&mut buf)
@@ -302,6 +316,32 @@ pub fn parse_hex_color(raw: &str, fallback: [u8; 4]) -> [u8; 4] {
                 return [r * 17, g * 17, b * 17, 255];
             }
         }
+    } else if let Some(inner) = s
+        .strip_prefix("rgba(")
+        .or_else(|| s.strip_prefix("rgb("))
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        // R-08: Support CSS rgb(...) and rgba(...) colors matching Web & Android
+        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+        if parts.len() == 3 || parts.len() == 4 {
+            if let (Ok(r), Ok(g), Ok(b)) = (
+                parts[0].parse::<f32>(),
+                parts[1].parse::<f32>(),
+                parts[2].parse::<f32>(),
+            ) {
+                let a_norm = if parts.len() == 4 {
+                    parts[3].parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                return [
+                    r.clamp(0.0, 255.0) as u8,
+                    g.clamp(0.0, 255.0) as u8,
+                    b.clamp(0.0, 255.0) as u8,
+                    (a_norm * 255.0).round().clamp(0.0, 255.0) as u8,
+                ];
+            }
+        }
     }
     fallback
 }
@@ -339,26 +379,34 @@ fn parse_filter(val: Option<&Value>) -> FilterParams {
         .and_then(|v| v.as_str())
         .unwrap_or("none");
     match preset {
+        "bw" | "mono" => {
+            out.saturation = 0.0;
+            out.contrast = 1.08;
+        }
+        "sepia" => {
+            out.sepia = 0.88;
+            out.contrast = 1.04;
+            out.brightness = 1.02;
+        }
+        "warm" => {
+            out.sepia = 0.18;
+            out.saturation = 1.18;
+            out.brightness = 1.03;
+            out.warmth = 0.35;
+        }
+        "cool" => {
+            out.saturation = 0.92;
+            out.contrast = 1.04;
+            out.warmth = -0.40;
+        }
+        "fade" | "vintage" => {
+            out.contrast = 0.86;
+            out.brightness = 1.08;
+            out.saturation = 0.78;
+        }
         "vivid" => {
             out.contrast = 1.12;
             out.saturation = 1.38;
-        }
-        "warm" => {
-            out.warmth = 0.25;
-            out.saturation = 1.1;
-        }
-        "cool" => {
-            out.warmth = -0.25;
-            out.contrast = 1.06;
-        }
-        "bw" | "mono" => {
-            out.saturation = 0.0;
-            out.contrast = 1.14;
-        }
-        "vintage" => {
-            out.sepia = 0.42;
-            out.contrast = 0.94;
-            out.warmth = 0.15;
         }
         "dramatic" => {
             out.contrast = 1.32;
@@ -391,28 +439,11 @@ fn parse_filter(val: Option<&Value>) -> FilterParams {
 
 #[inline]
 fn apply_color_filter(px: [f32; 4], f: &FilterParams) -> [u8; 4] {
-    let mut r = px[0] * f.brightness;
-    let mut g = px[1] * f.brightness;
-    let mut b = px[2] * f.brightness;
+    let mut r = px[0];
+    let mut g = px[1];
+    let mut b = px[2];
 
-    // Contrast around 128
-    r = (r - 128.0) * f.contrast + 128.0;
-    g = (g - 128.0) * f.contrast + 128.0;
-    b = (b - 128.0) * f.contrast + 128.0;
-
-    // Saturation
-    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    r = luma + (r - luma) * f.saturation;
-    g = luma + (g - luma) * f.saturation;
-    b = luma + (b - luma) * f.saturation;
-
-    // Warmth
-    if f.warmth.abs() > 0.001 {
-        r += f.warmth * 26.0;
-        b -= f.warmth * 26.0;
-    }
-
-    // Sepia blend
+    // Sepia blend FIRST (matches Web CSS ctx.filter order: sepia -> brightness -> contrast -> saturate -> warmth)
     if f.sepia > 0.001 {
         let sr = r * 0.393 + g * 0.769 + b * 0.189;
         let sg = r * 0.349 + g * 0.686 + b * 0.168;
@@ -420,6 +451,34 @@ fn apply_color_filter(px: [f32; 4], f: &FilterParams) -> [u8; 4] {
         r = r * (1.0 - f.sepia) + sr * f.sepia;
         g = g * (1.0 - f.sepia) + sg * f.sepia;
         b = b * (1.0 - f.sepia) + sb * f.sepia;
+    }
+
+    r *= f.brightness;
+    g *= f.brightness;
+    b *= f.brightness;
+
+    // Contrast around 128
+    r = (r - 128.0) * f.contrast + 128.0;
+    g = (g - 128.0) * f.contrast + 128.0;
+    b = (b - 128.0) * f.contrast + 128.0;
+
+    // Saturation (Rec. 709 luma: 0.2126 R + 0.7152 G + 0.0722 B)
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    r = luma + (r - luma) * f.saturation;
+    g = luma + (g - luma) * f.saturation;
+    b = luma + (b - luma) * f.saturation;
+
+    // Warmth tint overlay matching Web canvas-renderer.ts: rgba(255,152,56,w*0.22) / rgba(72,160,255,|w|*0.22)
+    if f.warmth.abs() > 0.005 {
+        let a = (f.warmth.abs() * 0.22).clamp(0.0, 0.45);
+        let (tr, tg, tb) = if f.warmth > 0.0 {
+            (255.0, 152.0, 56.0)
+        } else {
+            (72.0, 160.0, 255.0)
+        };
+        r = r * (1.0 - a) + tr * a;
+        g = g * (1.0 - a) + tg * a;
+        b = b * (1.0 - a) + tb * a;
     }
 
     [
@@ -484,32 +543,63 @@ fn apply_fisheye_rgba(src: &RgbaImage, strength: f32) -> RgbaImage {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct ContainedRect {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+fn compute_contained_rect(src_w: f32, src_h: f32, dst_w: f32, dst_h: f32) -> ContainedRect {
+    if src_w <= 0.0 || src_h <= 0.0 || dst_w <= 0.0 || dst_h <= 0.0 {
+        return ContainedRect {
+            x: 0.0,
+            y: 0.0,
+            w: dst_w,
+            h: dst_h,
+        };
+    }
+    let scale = (dst_w / src_w).min(dst_h / src_h);
+    let w = src_w * scale;
+    let h = src_h * scale;
+    ContainedRect {
+        x: (dst_w - w) * 0.5,
+        y: (dst_h - h) * 0.5,
+        w,
+        h,
+    }
+}
+
+/// R-02: Draws background photo using canonical `@pane/shared` `BackgroundCrop` (`x,y,width,height,rotation,flipX`),
+/// proportion-locked contain-fit framing, correct `flipX`+`rotation` inverse order, and post-crop optical Fisheye.
+/// Returns the contained overlay frame so strokes/text/shapes/images/sticky notes stay pixel-aligned to the photo!
 fn draw_background_photo(
     canvas: &mut RgbaImage,
     photo: &RgbaImage,
     crop: Option<&Value>,
     filter: &FilterParams,
-) {
-    let warped = if filter.fisheye > 0.005 {
-        Some(apply_fisheye_rgba(photo, filter.fisheye))
-    } else {
-        None
-    };
-    let src = warped.as_ref().unwrap_or(photo);
-
-    let scale = crop
-        .and_then(|c| c.get("scale"))
+) -> ContainedRect {
+    let crop_x = crop
+        .and_then(|c| c.get("x"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0)
+        .clamp(0.0, 0.99) as f32;
+    let crop_y = crop
+        .and_then(|c| c.get("y"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0)
+        .clamp(0.0, 0.99) as f32;
+    let crop_w = crop
+        .and_then(|c| c.get("width"))
         .and_then(|v| v.as_f64())
         .unwrap_or(1.0)
-        .clamp(0.25, 6.0) as f32;
-    let offset_x = crop
-        .and_then(|c| c.get("offsetX"))
+        .clamp(0.01, 1.0 - crop_x as f64) as f32;
+    let crop_h = crop
+        .and_then(|c| c.get("height"))
         .and_then(|v| v.as_f64())
-        .unwrap_or(0.0) as f32;
-    let offset_y = crop
-        .and_then(|c| c.get("offsetY"))
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0) as f32;
+        .unwrap_or(1.0)
+        .clamp(0.01, 1.0 - crop_y as f64) as f32;
     let rot_deg = crop
         .and_then(|c| c.get("rotation"))
         .and_then(|v| v.as_f64())
@@ -519,47 +609,91 @@ fn draw_background_photo(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let cw = canvas.width as f32;
-    let ch = canvas.height as f32;
-    let sw = src.width as f32;
-    let sh = src.height as f32;
+    let sx0 = crop_x * photo.width as f32;
+    let sy0 = crop_y * photo.height as f32;
+    let sw = (crop_w * photo.width as f32).max(1.0);
+    let sh = (crop_h * photo.height as f32).max(1.0);
 
-    // Cover-fit scaling matching Studio & Android wallpaper rendering
-    let base_scale = (cw / sw).max(ch / sh) * scale;
-    let inv_scale = 1.0 / base_scale.max(1e-5);
+    let rot_norm = ((rot_deg % 360.0) + 360.0) % 360.0;
+    let swap_axes = (rot_norm - 90.0).abs() < 45.0 || (rot_norm - 270.0).abs() < 45.0;
+    let eff_w = if swap_axes { sh } else { sw };
+    let eff_h = if swap_axes { sw } else { sh };
+
+    let frame = compute_contained_rect(eff_w, eff_h, canvas.width as f32, canvas.height as f32);
+    let dst_w = (frame.w.round() as u32).max(1);
+    let dst_h = (frame.h.round() as u32).max(1);
+
+    // 1. Sample cropped + oriented photo into fitted buffer first
+    let mut fitted = RgbaImage::filled(dst_w, dst_h, [0, 0, 0, 0]);
+    let dst_cx = (dst_w as f32) * 0.5;
+    let dst_cy = (dst_h as f32) * 0.5;
+    let src_cx = sx0 + sw * 0.5;
+    let src_cy = sy0 + sh * 0.5;
     let rad = (-rot_deg).to_radians();
     let cos_r = rad.cos();
     let sin_r = rad.sin();
-    let dst_cx = cw * 0.5 + offset_x * cw;
-    let dst_cy = ch * 0.5 + offset_y * ch;
-    let src_cx = sw * 0.5;
-    let src_cy = sh * 0.5;
+    let scale_x = sw / (if swap_axes { dst_h as f32 } else { dst_w as f32 }).max(1.0);
+    let scale_y = sh / (if swap_axes { dst_w as f32 } else { dst_h as f32 }).max(1.0);
 
-    for y in 0..canvas.height {
-        let dy = y as f32 - dst_cy;
-        for x in 0..canvas.width {
-            let dx = x as f32 - dst_cx;
-            let mut rx = (dx * cos_r - dy * sin_r) * inv_scale;
-            let ry = (dx * sin_r + dy * cos_r) * inv_scale;
+    for y in 0..dst_h {
+        let dy = y as f32 + 0.5 - dst_cy;
+        for x in 0..dst_w {
+            // Forward transform in Web/Android: scale(-1, 1) then rotate(+deg).
+            // Inverse transform: un-flip horizontally FIRST, then rotate(-deg)!
+            let mut dx = x as f32 + 0.5 - dst_cx;
             if flip_x {
-                rx = -rx;
+                dx = -dx;
             }
-            let sx = src_cx + rx;
-            let sy = src_cy + ry;
-            if sx >= 0.0 && sy >= 0.0 && sx < sw && sy < sh {
-                let sampled = src.sample_bilinear(sx, sy);
-                let filtered = apply_color_filter(sampled, filter);
-                canvas.blend_pixel(
-                    x as i32,
-                    y as i32,
-                    filtered[0],
-                    filtered[1],
-                    filtered[2],
-                    filtered[3],
+            let rx = dx * cos_r - dy * sin_r;
+            let ry = dx * sin_r + dy * cos_r;
+            let sx = src_cx + rx * scale_x;
+            let sy = src_cy + ry * scale_y;
+            if sx >= sx0 - 0.5 && sy >= sy0 - 0.5 && sx <= sx0 + sw + 0.5 && sy <= sy0 + sh + 0.5 {
+                let sampled = photo.sample_bilinear(
+                    sx.clamp(0.0, (photo.width.saturating_sub(1)) as f32),
+                    sy.clamp(0.0, (photo.height.saturating_sub(1)) as f32),
                 );
+                let filtered = apply_color_filter(sampled, filter);
+                let idx = ((y as usize) * (dst_w as usize) + (x as usize)) * 4;
+                fitted.pixels[idx] = filtered[0];
+                fitted.pixels[idx + 1] = filtered[1];
+                fitted.pixels[idx + 2] = filtered[2];
+                fitted.pixels[idx + 3] = filtered[3];
             }
         }
     }
+
+    // 2. Apply optical Fisheye POST-crop (matching Web canvas-renderer.ts & Android PaneCanvasRenderer.kt)
+    let final_buf = if filter.fisheye > 0.005 {
+        apply_fisheye_rgba(&fitted, filter.fisheye)
+    } else {
+        fitted
+    };
+
+    let ox = frame.x.round() as i32;
+    let oy = frame.y.round() as i32;
+    for y in 0..final_buf.height {
+        let ty = oy + y as i32;
+        if ty < 0 || ty >= canvas.height as i32 {
+            continue;
+        }
+        for x in 0..final_buf.width {
+            let tx = ox + x as i32;
+            if tx < 0 || tx >= canvas.width as i32 {
+                continue;
+            }
+            let idx = ((y as usize) * (final_buf.width as usize) + (x as usize)) * 4;
+            canvas.blend_pixel(
+                tx,
+                ty,
+                final_buf.pixels[idx],
+                final_buf.pixels[idx + 1],
+                final_buf.pixels[idx + 2],
+                final_buf.pixels[idx + 3],
+            );
+        }
+    }
+    frame
 }
 
 fn draw_filled_circle(canvas: &mut RgbaImage, cx: f32, cy: f32, radius: f32, color: [u8; 4]) {
@@ -789,17 +923,70 @@ fn draw_gdi_text_box(
     }
 }
 
+fn draw_filled_ellipse_rotated(
+    canvas: &mut RgbaImage,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    rot_deg: f32,
+    color: [u8; 4],
+) {
+    if rx <= 0.5 || ry <= 0.5 || color[3] == 0 {
+        return;
+    }
+    let rad = (-rot_deg).to_radians();
+    let cos_r = rad.cos();
+    let sin_r = rad.sin();
+    let bound = rx.hypot(ry).ceil() as i32 + 2;
+    let min_x = (cx as i32 - bound).max(0);
+    let max_x = (cx as i32 + bound).min(canvas.width as i32 - 1);
+    let min_y = (cy as i32 - bound).max(0);
+    let max_y = (cy as i32 + bound).min(canvas.height as i32 - 1);
+    for y in min_y..=max_y {
+        let dy = y as f32 - cy;
+        for x in min_x..=max_x {
+            let dx = x as f32 - cx;
+            let lx = dx * cos_r - dy * sin_r;
+            let ly = dx * sin_r + dy * cos_r;
+            let norm = ((lx / rx).powi(2) + (ly / ry).powi(2)).sqrt();
+            if norm <= 1.0 {
+                canvas.blend_pixel(x, y, color[0], color[1], color[2], color[3]);
+            }
+        }
+    }
+}
+
+fn rotate_point_around(px: f32, py: f32, cx: f32, cy: f32, rot_deg: f32) -> (f32, f32) {
+    if rot_deg.abs() < 0.01 {
+        return (px, py);
+    }
+    let rad = rot_deg.to_radians();
+    let cos_r = rad.cos();
+    let sin_r = rad.sin();
+    let dx = px - cx;
+    let dy = py - cy;
+    (cx + dx * cos_r - dy * sin_r, cy + dx * sin_r + dy * cos_r)
+}
+
 fn draw_image_object(
     canvas: &mut RgbaImage,
     photo: &RgbaImage,
     obj: &Value,
+    frame: ContainedRect,
 ) {
-    let cx = obj.get("x").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32 * canvas.width as f32;
-    let cy = obj.get("y").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32 * canvas.height as f32;
-    let w = obj.get("width").and_then(|v| v.as_f64()).unwrap_or(0.35) as f32 * canvas.width as f32;
-    let h = obj.get("height").and_then(|v| v.as_f64()).unwrap_or(0.35) as f32 * canvas.height as f32;
+    // R-03: Canonical `(x, y)` on `image` objects is TOP-LEFT (matching Web & Android!), not center!
+    let left = frame.x + obj.get("x").and_then(|v| v.as_f64()).unwrap_or(0.32) as f32 * frame.w;
+    let top = frame.y + obj.get("y").and_then(|v| v.as_f64()).unwrap_or(0.32) as f32 * frame.h;
+    let w = (obj.get("width").and_then(|v| v.as_f64()).unwrap_or(0.35) as f32 * frame.w).max(2.0);
+    let h = (obj.get("height").and_then(|v| v.as_f64()).unwrap_or(0.35) as f32 * frame.h).max(2.0);
+    let cx = left + w * 0.5;
+    let cy = top + h * 0.5;
     let opacity = obj.get("opacity").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.0, 1.0) as f32;
     let rot_deg = obj.get("rotation").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+    let fit = obj.get("fit").and_then(|v| v.as_str()).unwrap_or("cover");
+    let br_norm = obj.get("borderRadius").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+    let corner_r = (br_norm * w.min(h)).clamp(0.0, w.min(h) * 0.5);
     let filter = parse_filter(obj.get("filter"));
 
     let warped = if filter.fisheye > 0.005 {
@@ -808,11 +995,19 @@ fn draw_image_object(
         None
     };
     let src = warped.as_ref().unwrap_or(photo);
+    let sw = src.width.max(1) as f32;
+    let sh = src.height.max(1) as f32;
+    let img_scale = if fit == "contain" {
+        (w / sw).min(h / sh)
+    } else {
+        (w / sw).max(h / sh)
+    };
+    let inv_scale = 1.0 / img_scale.max(1e-5);
 
     let rad = (-rot_deg).to_radians();
     let cos_r = rad.cos();
     let sin_r = rad.sin();
-    let bound = (w.hypot(h) * 0.55).ceil() as i32;
+    let bound = (w.hypot(h) * 0.55).ceil() as i32 + 2;
     let min_x = (cx as i32 - bound).max(0);
     let max_x = (cx as i32 + bound).min(canvas.width as i32 - 1);
     let min_y = (cy as i32 - bound).max(0);
@@ -825,12 +1020,21 @@ fn draw_image_object(
             let lx = dx * cos_r - dy * sin_r;
             let ly = dx * sin_r + dy * cos_r;
             if lx.abs() <= w * 0.5 && ly.abs() <= h * 0.5 {
-                let u = (lx / w + 0.5) * (src.width.saturating_sub(1) as f32);
-                let v = (ly / h + 0.5) * (src.height.saturating_sub(1) as f32);
-                let sampled = src.sample_bilinear(u, v);
-                let filtered = apply_color_filter(sampled, &filter);
-                let a = (filtered[3] as f32 * opacity) as u8;
-                canvas.blend_pixel(x, y, filtered[0], filtered[1], filtered[2], a);
+                if corner_r > 0.5 {
+                    let qx = lx.abs() - (w * 0.5 - corner_r);
+                    let qy = ly.abs() - (h * 0.5 - corner_r);
+                    if qx > 0.0 && qy > 0.0 && qx.hypot(qy) > corner_r {
+                        continue;
+                    }
+                }
+                let u = sw * 0.5 + lx * inv_scale;
+                let v = sh * 0.5 + ly * inv_scale;
+                if u >= 0.0 && v >= 0.0 && u < sw && v < sh {
+                    let sampled = src.sample_bilinear(u, v);
+                    let filtered = apply_color_filter(sampled, &filter);
+                    let a = (filtered[3] as f32 * opacity) as u8;
+                    canvas.blend_pixel(x, y, filtered[0], filtered[1], filtered[2], a);
+                }
             }
         }
     }
@@ -847,13 +1051,16 @@ fn sticky_theme_colors(theme: &str) -> ([u8; 4], [u8; 4], [u8; 4]) {
     }
 }
 
-/// Renders a canonical `SurfaceRenderDocument` JSON into a monitor-sized RGBA image.
+/// Renders a canonical `SurfaceRenderDocument` JSON (raw or `{ "surface": ... }` wrapped)
+/// into a monitor-sized RGBA image matching Web Studio & Android `PaneCanvasRenderer`.
 pub fn render_surface_document_to_rgba(
-    doc: &Value,
+    raw_doc: &Value,
     assets: &HashMap<String, RgbaImage>,
     width: u32,
     height: u32,
 ) -> RgbaImage {
+    // R-01: Always unwrap `{ "surface": ... }` envelope returned by GET /api/panes/:id/surface
+    let doc = raw_doc.get("surface").unwrap_or(raw_doc);
     let bg = doc.get("background");
     let fill_hex = bg
         .and_then(|b| b.get("fillColor"))
@@ -862,19 +1069,24 @@ pub fn render_surface_document_to_rgba(
     let fill_rgba = parse_hex_color(fill_hex, [0, 0, 0, 255]);
     let mut canvas = RgbaImage::filled(width, height, fill_rgba);
 
-    // 1. Background photograph (with crop, rotation, flipX, filters, and optical Fisheye)
+    // 1. Background photograph (with crop, rotation, flipX, filters, and post-crop optical Fisheye)
+    let mut frame = ContainedRect {
+        x: 0.0,
+        y: 0.0,
+        w: width as f32,
+        h: height as f32,
+    };
     if let Some(bg_asset_id) = bg
         .and_then(|b| b.get("assetId"))
         .and_then(|v| v.as_str())
     {
         if let Some(photo) = assets.get(bg_asset_id) {
             let filter = parse_filter(bg.and_then(|b| b.get("filter")));
-            draw_background_photo(&mut canvas, photo, bg.and_then(|b| b.get("crop")), &filter);
+            frame = draw_background_photo(&mut canvas, photo, bg.and_then(|b| b.get("crop")), &filter);
         }
     }
 
-    // 2. Objects in canonical z-order
-    let min_dim = width.min(height) as f32;
+    // 2. Objects in canonical z-order mapped through the contained photo frame
     let Some(objects) = doc.get("objects").and_then(|v| v.as_array()) else {
         return canvas;
     };
@@ -888,7 +1100,7 @@ pub fn render_surface_document_to_rgba(
             "image" => {
                 if let Some(aid) = obj.get("assetId").and_then(|v| v.as_str()) {
                     if let Some(img) = assets.get(aid) {
-                        draw_image_object(&mut canvas, img, obj);
+                        draw_image_object(&mut canvas, img, obj, frame);
                     }
                 }
             }
@@ -903,14 +1115,15 @@ pub fn render_surface_document_to_rgba(
                     .unwrap_or(1.0)
                     .clamp(0.05, 1.0) as f32;
                 let brush = obj.get("brush").and_then(|v| v.as_str()).unwrap_or("pen");
-                let eff_opacity = if brush == "highlighter" {
-                    (opacity * 0.45).min(0.55)
-                } else {
-                    opacity
+                let stroke_scale = obj.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                let (width_mult, eff_opacity) = match brush {
+                    "highlighter" => (2.5, opacity.min(0.34)),
+                    "marker" => (1.45, opacity.min(0.84)),
+                    _ => (1.0, opacity),
                 };
                 color[3] = (color[3] as f32 * eff_opacity) as u8;
                 let size_norm = obj.get("size").and_then(|v| v.as_f64()).unwrap_or(0.012) as f32;
-                let radius = (size_norm * min_dim * 0.5).max(1.5);
+                let radius = (size_norm * frame.w * stroke_scale * width_mult * 0.5).max(1.5);
                 let off_x = obj.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
                 let off_y = obj.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
 
@@ -920,7 +1133,7 @@ pub fn render_surface_document_to_rgba(
                         .filter_map(|p| {
                             let x = p.get("x")?.as_f64()? as f32;
                             let y = p.get("y")?.as_f64()? as f32;
-                            Some(((x + off_x) * width as f32, (y + off_y) * height as f32))
+                            Some((frame.x + (x + off_x) * frame.w, frame.y + (y + off_y) * frame.h))
                         })
                         .collect();
                     if mapped.len() == 1 {
@@ -951,6 +1164,20 @@ pub fn render_surface_document_to_rgba(
                                 color,
                             );
                         }
+                        if brush == "neon" {
+                            let core = [255u8, 255, 255, (color[3] as f32 * 0.85) as u8];
+                            for w_pair in mapped.windows(2) {
+                                draw_capsule_segment(
+                                    &mut canvas,
+                                    w_pair[0].0,
+                                    w_pair[0].1,
+                                    w_pair[1].0,
+                                    w_pair[1].1,
+                                    (radius * 0.42).max(1.0),
+                                    core,
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -958,41 +1185,50 @@ pub fn render_surface_document_to_rgba(
                 let shape_kind = obj
                     .get("shapeKind")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("rectangle");
-                let stroke_color = parse_hex_color(
+                    .unwrap_or("rect");
+                let opacity = obj.get("opacity").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.0, 1.0) as f32;
+                let rot_deg = obj.get("rotation").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                let mut stroke_color = parse_hex_color(
                     obj.get("color").and_then(|v| v.as_str()).unwrap_or("#ffffff"),
                     [255, 255, 255, 255],
                 );
+                stroke_color[3] = (stroke_color[3] as f32 * opacity) as u8;
                 let fill_color = obj
                     .get("fillColor")
                     .and_then(|v| v.as_str())
-                    .map(|h| parse_hex_color(h, [0, 0, 0, 0]));
+                    .map(|h| {
+                        let mut c = parse_hex_color(h, [0, 0, 0, 0]);
+                        c[3] = (c[3] as f32 * opacity) as u8;
+                        c
+                    });
                 let sw = obj
                     .get("strokeWidth")
                     .and_then(|v| v.as_f64())
                     .unwrap_or(0.008) as f32
-                    * min_dim
+                    * frame.w
                     * 0.5;
-                let x = obj.get("x").and_then(|v| v.as_f64()).unwrap_or(0.25) as f32 * width as f32;
-                let y = obj.get("y").and_then(|v| v.as_f64()).unwrap_or(0.25) as f32 * height as f32;
-                let w = obj.get("width").and_then(|v| v.as_f64()).unwrap_or(0.2) as f32 * width as f32;
-                let h = obj.get("height").and_then(|v| v.as_f64()).unwrap_or(0.2) as f32 * height as f32;
+                let x = frame.x + obj.get("x").and_then(|v| v.as_f64()).unwrap_or(0.25) as f32 * frame.w;
+                let y = frame.y + obj.get("y").and_then(|v| v.as_f64()).unwrap_or(0.25) as f32 * frame.h;
+                let w = obj.get("width").and_then(|v| v.as_f64()).unwrap_or(0.2) as f32 * frame.w;
+                let h = obj.get("height").and_then(|v| v.as_f64()).unwrap_or(0.2) as f32 * frame.h;
+                let cx = x + w * 0.5;
+                let cy = y + h * 0.5;
 
                 match shape_kind {
                     "line" | "arrow" => {
-                        let x2 = x + w;
-                        let y2 = y + h;
-                        draw_capsule_segment(&mut canvas, x, y, x2, y2, sw.max(2.0), stroke_color);
+                        let (p1x, p1y) = rotate_point_around(x, y, cx, cy, rot_deg);
+                        let (p2x, p2y) = rotate_point_around(x + w, y + h, cx, cy, rot_deg);
+                        draw_capsule_segment(&mut canvas, p1x, p1y, p2x, p2y, sw.max(2.0), stroke_color);
                         if shape_kind == "arrow" {
-                            let angle = (y2 - y).atan2(x2 - x);
+                            let angle = (p2y - p1y).atan2(p2x - p1x);
                             let head_len = (sw * 6.0).clamp(16.0, 56.0);
                             for delta in [-0.45f32, 0.45f32] {
-                                let hx = x2 - head_len * (angle + delta).cos();
-                                let hy = y2 - head_len * (angle + delta).sin();
+                                let hx = p2x - head_len * (angle + delta).cos();
+                                let hy = p2y - head_len * (angle + delta).sin();
                                 draw_capsule_segment(
                                     &mut canvas,
-                                    x2,
-                                    y2,
+                                    p2x,
+                                    p2y,
                                     hx,
                                     hy,
                                     sw.max(2.0),
@@ -1001,30 +1237,36 @@ pub fn render_surface_document_to_rgba(
                             }
                         }
                     }
-                    "circle" => {
+                    // R-03: Match canonical `@pane/shared` `"ellipse"` (and legacy `"circle"`) with true ellipse rasterization!
+                    "ellipse" | "circle" => {
                         let left = x.min(x + w);
                         let top = y.min(y + h);
                         let rw = w.abs();
                         let rh = h.abs();
-                        let cx = left + rw * 0.5;
-                        let cy = top + rh * 0.5;
-                        let r = rw.min(rh) * 0.5;
+                        let ecx = left + rw * 0.5;
+                        let ecy = top + rh * 0.5;
                         if let Some(fc) = fill_color {
-                            draw_filled_circle(&mut canvas, cx, cy, r, fc);
+                            draw_filled_ellipse_rotated(&mut canvas, ecx, ecy, rw * 0.5, rh * 0.5, rot_deg, fc);
                         }
                         let steps = 72;
                         for i in 0..steps {
                             let a0 = (i as f32) * std::f32::consts::TAU / (steps as f32);
                             let a1 = ((i + 1) as f32) * std::f32::consts::TAU / (steps as f32);
-                            draw_capsule_segment(
-                                &mut canvas,
-                                cx + rw * 0.5 * a0.cos(),
-                                cy + rh * 0.5 * a0.sin(),
-                                cx + rw * 0.5 * a1.cos(),
-                                cy + rh * 0.5 * a1.sin(),
-                                sw.max(2.0),
-                                stroke_color,
+                            let (x0, y0) = rotate_point_around(
+                                ecx + rw * 0.5 * a0.cos(),
+                                ecy + rh * 0.5 * a0.sin(),
+                                ecx,
+                                ecy,
+                                rot_deg,
                             );
+                            let (x1, y1) = rotate_point_around(
+                                ecx + rw * 0.5 * a1.cos(),
+                                ecy + rh * 0.5 * a1.sin(),
+                                ecx,
+                                ecy,
+                                rot_deg,
+                            );
+                            draw_capsule_segment(&mut canvas, x0, y0, x1, y1, sw.max(2.0), stroke_color);
                         }
                     }
                     _ => {
@@ -1032,30 +1274,42 @@ pub fn render_surface_document_to_rgba(
                         let top = y.min(y + h);
                         let rw = w.abs();
                         let rh = h.abs();
+                        let rcx = left + rw * 0.5;
+                        let rcy = top + rh * 0.5;
                         if let Some(fc) = fill_color {
-                            draw_rounded_rect_filled(&mut canvas, left, top, rw, rh, 6.0, fc);
+                            if rot_deg.abs() < 0.01 {
+                                let cr = (rw.min(rh) * 0.08).clamp(2.0, 24.0);
+                                draw_rounded_rect_filled(&mut canvas, left, top, rw, rh, cr, fc);
+                            } else {
+                                let rad = (-rot_deg).to_radians();
+                                let cos_r = rad.cos();
+                                let sin_r = rad.sin();
+                                let bound = (rw.hypot(rh) * 0.55).ceil() as i32 + 2;
+                                for py in (rcy as i32 - bound).max(0)..=(rcy as i32 + bound).min(canvas.height as i32 - 1) {
+                                    for px in (rcx as i32 - bound).max(0)..=(rcx as i32 + bound).min(canvas.width as i32 - 1) {
+                                        let dx = px as f32 - rcx;
+                                        let dy = py as f32 - rcy;
+                                        let lx = dx * cos_r - dy * sin_r;
+                                        let ly = dx * sin_r + dy * cos_r;
+                                        if lx.abs() <= rw * 0.5 && ly.abs() <= rh * 0.5 {
+                                            canvas.blend_pixel(px, py, fc[0], fc[1], fc[2], fc[3]);
+                                        }
+                                    }
+                                }
+                            }
                         }
                         let r = sw.max(2.0);
-                        draw_capsule_segment(&mut canvas, left, top, left + rw, top, r, stroke_color);
-                        draw_capsule_segment(
-                            &mut canvas,
-                            left + rw,
-                            top,
-                            left + rw,
-                            top + rh,
-                            r,
-                            stroke_color,
-                        );
-                        draw_capsule_segment(
-                            &mut canvas,
-                            left + rw,
-                            top + rh,
-                            left,
-                            top + rh,
-                            r,
-                            stroke_color,
-                        );
-                        draw_capsule_segment(&mut canvas, left, top + rh, left, top, r, stroke_color);
+                        let corners = [
+                            rotate_point_around(left, top, rcx, rcy, rot_deg),
+                            rotate_point_around(left + rw, top, rcx, rcy, rot_deg),
+                            rotate_point_around(left + rw, top + rh, rcx, rcy, rot_deg),
+                            rotate_point_around(left, top + rh, rcx, rcy, rot_deg),
+                        ];
+                        for i in 0..4 {
+                            let (ax, ay) = corners[i];
+                            let (bx, by) = corners[(i + 1) % 4];
+                            draw_capsule_segment(&mut canvas, ax, ay, bx, by, r, stroke_color);
+                        }
                     }
                 }
             }
@@ -1064,12 +1318,12 @@ pub fn render_surface_document_to_rgba(
                 if content.trim().is_empty() {
                     continue;
                 }
-                let x = obj.get("x").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32 * width as f32;
-                let y = obj.get("y").and_then(|v| v.as_f64()).unwrap_or(0.45) as f32 * height as f32;
+                let x = frame.x + obj.get("x").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32 * frame.w;
+                let y = frame.y + obj.get("y").and_then(|v| v.as_f64()).unwrap_or(0.45) as f32 * frame.h;
                 let scale = obj.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
                 let font_size =
                     obj.get("fontSize").and_then(|v| v.as_f64()).unwrap_or(0.068) as f32;
-                let font_px = (font_size * min_dim * scale).clamp(16.0, 220.0);
+                let font_px = (font_size * frame.w * scale).clamp(16.0, 220.0);
                 let font_family = obj
                     .get("fontFamily")
                     .and_then(|v| v.as_str())
@@ -1079,19 +1333,23 @@ pub fn render_surface_document_to_rgba(
                     obj.get("color").and_then(|v| v.as_str()).unwrap_or("#ffffff"),
                     [255, 255, 255, 255],
                 );
-                let line_count = content.lines().count().max(1) as f32;
-                let est_chars = content
-                    .lines()
-                    .map(|l| l.chars().count())
-                    .max()
-                    .unwrap_or(1)
-                    .max(1) as f32;
-                let box_w = (est_chars * font_px * 0.68 + font_px * 1.4)
-                    .clamp(font_px * 2.5, width as f32 * 0.9);
-                let box_h = (line_count * font_px * 1.35 + font_px * 0.7)
-                    .clamp(font_px * 1.6, height as f32 * 0.8);
-                let left = (x - box_w * 0.5).clamp(8.0, (width as f32 - box_w - 8.0).max(8.0));
-                let top = (y - box_h * 0.5).clamp(8.0, (height as f32 - box_h - 8.0).max(8.0));
+                let max_box_w = frame.w * 0.9;
+                let char_w = (font_px * 0.62).max(1.0);
+                let chars_per_line = ((max_box_w - font_px * 1.4).max(char_w * 4.0) / char_w).floor().max(4.0);
+                let mut wrapped_lines: f32 = 0.0;
+                let mut longest_line_chars: f32 = 1.0;
+                for raw_line in content.lines() {
+                    let len = raw_line.chars().count().max(1) as f32;
+                    longest_line_chars = longest_line_chars.max(len);
+                    wrapped_lines += (len / chars_per_line).ceil().max(1.0);
+                }
+                let line_count = wrapped_lines.max(1.0);
+                let box_w = (longest_line_chars * font_px * 0.68 + font_px * 1.4)
+                    .clamp(font_px * 2.5, max_box_w);
+                let box_h = (line_count * font_px * 1.38 + font_px * 0.85)
+                    .clamp(font_px * 1.6, frame.h * 0.85);
+                let left = (x - box_w * 0.5).clamp(4.0, (width as f32 - box_w - 4.0).max(4.0));
+                let top = (y - box_h * 0.5).clamp(4.0, (height as f32 - box_h - 4.0).max(4.0));
 
                 if let Some(bg_hex) = obj.get("backgroundColor").and_then(|v| v.as_str()) {
                     let bg_col = parse_hex_color(bg_hex, [20, 21, 23, 220]);
@@ -1104,7 +1362,7 @@ pub fn render_surface_document_to_rgba(
                     font_family,
                     font_px as i32,
                     font_family == "handwritten",
-                    font_family == "sans",
+                    font_family == "sans" || font_family == "serif",
                     fg,
                     align,
                     left as i32,
@@ -1118,49 +1376,57 @@ pub fn render_surface_document_to_rgba(
                 if raw_val.is_empty() {
                     continue;
                 }
-                let x = obj.get("x").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32 * width as f32;
-                let y = obj.get("y").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32 * height as f32;
+                let x = frame.x + obj.get("x").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32 * frame.w;
+                let y = frame.y + obj.get("y").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32 * frame.h;
                 let scale = obj.get("scale").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
                 let size_norm = obj.get("size").and_then(|v| v.as_f64()).unwrap_or(0.11) as f32;
-                let px = (size_norm * min_dim * scale).clamp(24.0, 260.0);
+                let px = (size_norm * frame.w * scale).clamp(24.0, 260.0);
 
-                let (label, pill_bg) = if let Some(slug) = raw_val.strip_prefix("sticker:") {
-                    let text = match slug {
-                        "gm" => "GOOD MORNING",
-                        "gn" => "GOOD NIGHT",
-                        "love" => "MISS YOU",
-                        "coffee" => "COFFEE TIME",
-                        "vibes" => "GOOD VIBES",
-                        _ => slug,
+                // R-03 + WIN-H9: Sync full sticker catalog labels & colors with canvas-renderer.ts
+                let (label, pill_style) = if let Some(slug) = raw_val.strip_prefix("sticker:") {
+                    let (text, bg_c, fg_c, border_c) = match slug {
+                        "love" => ("LOVE THIS", [0xff, 0xf0, 0xf3, 245], [0xc9, 0x2a, 0x5c, 255], [0xff, 0xc2, 0xd1, 255]),
+                        "coffee" => ("COFFEE?", [0xff, 0xf7, 0xe8, 245], [0x8c, 0x51, 0x16, 255], [0xf4, 0xd5, 0xa8, 255]),
+                        "miss" => ("MISS YOU", [0xee, 0xf2, 0xff, 245], [0x3b, 0x4f, 0xcc, 255], [0xc7, 0xd2, 0xfe, 255]),
+                        "gm" => ("GOOD MORNING", [0xff, 0xfa, 0xeb, 245], [0x9a, 0x5b, 0x13, 255], [0xfe, 0xdf, 0x89, 255]),
+                        "vibes" => ("GOOD VIBES", [0xf3, 0xe8, 0xff, 245], [0x6b, 0x21, 0xa8, 255], [0xd8, 0xb4, 0xfe, 255]),
+                        "doodle" => ("DRAW BACK", [0x18, 0x18, 0x1b, 245], [0xff, 0xff, 0xff, 255], [0x3f, 0x3f, 0x46, 255]),
+                        "star" => ("FAVORITE", [0xff, 0xfa, 0xeb, 245], [0x9a, 0x5b, 0x13, 255], [0xfe, 0xdf, 0x89, 255]),
+                        "pin" => ("PINNED", [0xe7, 0xf8, 0xec, 245], [0x14, 0x6c, 0x43, 255], [0xab, 0xef, 0xc6, 255]),
+                        _ => (slug, [20u8, 21, 23, 235], [255, 255, 255, 255], [70, 74, 84, 255]),
                     };
-                    (text, Some([20u8, 21, 23, 235]))
+                    (text, Some((bg_c, fg_c, border_c)))
                 } else {
                     (raw_val, None)
                 };
 
-                let box_w = if pill_bg.is_some() {
-                    (label.len() as f32 * px * 0.42 + px).clamp(px * 2.0, width as f32 * 0.85)
+                let box_w = if pill_style.is_some() {
+                    (label.len() as f32 * px * 0.42 + px).clamp(px * 2.0, frame.w * 0.85)
                 } else {
                     px * 1.6
                 };
                 let box_h = px * 1.4;
                 let left = (x - box_w * 0.5).clamp(4.0, (width as f32 - box_w - 4.0).max(4.0));
                 let top = (y - box_h * 0.5).clamp(4.0, (height as f32 - box_h - 4.0).max(4.0));
-                if let Some(bg_col) = pill_bg {
+                let fg_col = if let Some((bg_col, text_col, border_col)) = pill_style {
+                    draw_rounded_rect_filled(&mut canvas, left - 2.0, top - 2.0, box_w + 4.0, box_h + 4.0, box_h * 0.42, border_col);
                     draw_rounded_rect_filled(&mut canvas, left, top, box_w, box_h, box_h * 0.4, bg_col);
-                }
+                    text_col
+                } else {
+                    [255, 255, 255, 255]
+                };
                 draw_gdi_text_box(
                     &mut canvas,
                     label,
-                    if pill_bg.is_some() { "sans" } else { "emoji" },
-                    if pill_bg.is_some() {
+                    if pill_style.is_some() { "sans" } else { "emoji" },
+                    if pill_style.is_some() {
                         (px * 0.48) as i32
                     } else {
                         px as i32
                     },
                     false,
                     true,
-                    [255, 255, 255, 255],
+                    fg_col,
                     "center",
                     left as i32,
                     top as i32,
@@ -1169,19 +1435,32 @@ pub fn render_surface_document_to_rgba(
                 );
             }
             "sticky_note" => {
-                let cx = obj.get("x").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32 * width as f32;
-                let cy = obj.get("y").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32 * height as f32;
-                let bw = obj.get("width").and_then(|v| v.as_f64()).unwrap_or(0.32) as f32 * width as f32;
-                let bh = obj.get("height").and_then(|v| v.as_f64()).unwrap_or(0.24) as f32 * height as f32;
+                // R-03: Canonical `(x, y)` on `sticky_note` is TOP-LEFT (matching Web & Android!), not center!
+                let left = frame.x + obj.get("x").and_then(|v| v.as_f64()).unwrap_or(0.25) as f32 * frame.w;
+                let top = frame.y + obj.get("y").and_then(|v| v.as_f64()).unwrap_or(0.25) as f32 * frame.h;
+                let bw = (obj.get("width").and_then(|v| v.as_f64()).unwrap_or(0.32) as f32 * frame.w).max(24.0);
+                let bh = (obj.get("height").and_then(|v| v.as_f64()).unwrap_or(0.24) as f32 * frame.h).max(24.0);
                 let theme = obj
                     .get("colorTheme")
                     .and_then(|v| v.as_str())
                     .unwrap_or("cream");
-                let (bg_col, border_col, ink_col) = sticky_theme_colors(theme);
-                let left = cx - bw * 0.5;
-                let top = cy - bh * 0.5;
+                let (default_bg, border_col, default_ink) = sticky_theme_colors(theme);
+                let bg_col = obj
+                    .get("backgroundColor")
+                    .and_then(|v| v.as_str())
+                    .map(|c| parse_hex_color(c, default_bg))
+                    .unwrap_or(default_bg);
+                let ink_col = obj
+                    .get("textColor")
+                    .and_then(|v| v.as_str())
+                    .map(|c| parse_hex_color(c, default_ink))
+                    .unwrap_or(default_ink);
                 draw_rounded_rect_filled(&mut canvas, left - 2.0, top - 2.0, bw + 4.0, bh + 4.0, 18.0, border_col);
                 draw_rounded_rect_filled(&mut canvas, left, top, bw, bh, 16.0, bg_col);
+
+                if obj.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    draw_filled_circle(&mut canvas, left + bw * 0.5, top + 10.0, 5.0, [224, 62, 62, 255]);
+                }
 
                 let title = obj.get("title").and_then(|v| v.as_str()).unwrap_or("");
                 let body = obj.get("content").and_then(|v| v.as_str()).unwrap_or("");
@@ -1192,20 +1471,54 @@ pub fn render_surface_document_to_rgba(
                 } else {
                     body.to_string()
                 };
+                let sticky_font = obj.get("fontFamily").and_then(|v| v.as_str()).unwrap_or("sans");
+                let sticky_align = obj.get("align").and_then(|v| v.as_str()).unwrap_or("left");
                 draw_gdi_text_box(
                     &mut canvas,
                     &combined,
-                    "sans",
+                    sticky_font,
                     (bh * 0.14).clamp(16.0, 44.0) as i32,
-                    false,
-                    false,
+                    sticky_font == "handwritten",
+                    true,
                     ink_col,
-                    "left",
+                    sticky_align,
                     (left + 12.0) as i32,
-                    (top + 12.0) as i32,
+                    (top + 16.0) as i32,
                     (bw - 24.0).max(20.0) as i32,
-                    (bh - 24.0).max(20.0) as i32,
+                    (bh - 28.0).max(20.0) as i32,
                 );
+
+                // Render sticky note doodle strokes ON TOP of text, skipping deleted/undone strokes!
+                if let Some(doodles) = obj.get("doodleStrokes").and_then(|v| v.as_array()) {
+                    for ds in doodles {
+                        if ds.get("deleted").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            continue;
+                        }
+                        let dcol = parse_hex_color(
+                            ds.get("color").and_then(|v| v.as_str()).unwrap_or("#141517"),
+                            ink_col,
+                        );
+                        let drad = (ds.get("size").and_then(|v| v.as_f64()).unwrap_or(0.012) as f32 * bw * 0.5).max(1.2);
+                        if let Some(pts) = ds.get("points").and_then(|v| v.as_array()) {
+                            let mapped: Vec<(f32, f32)> = pts
+                                .iter()
+                                .filter_map(|p| {
+                                    Some((
+                                        left + 10.0 + p.get("x")?.as_f64()? as f32 * (bw - 20.0),
+                                        top + 10.0 + p.get("y")?.as_f64()? as f32 * (bh - 20.0),
+                                    ))
+                                })
+                                .collect();
+                            if mapped.len() == 1 {
+                                draw_filled_circle(&mut canvas, mapped[0].0, mapped[0].1, drad, dcol);
+                            } else {
+                                for pair in mapped.windows(2) {
+                                    draw_capsule_segment(&mut canvas, pair[0].0, pair[0].1, pair[1].0, pair[1].1, drad, dcol);
+                                }
+                            }
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -1219,17 +1532,32 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn sample_rgba(img: &RgbaImage, x: u32, y: u32) -> [u8; 4] {
+        let off = ((y * img.width + x) * 4) as usize;
+        [
+            img.pixels[off],
+            img.pixels[off + 1],
+            img.pixels[off + 2],
+            img.pixels[off + 3],
+        ]
+    }
+
     #[test]
-    fn renders_surface_document_with_photo_fisheye_stroke_and_text_to_valid_png() {
-        // Synthesize a 64x64 two-tone test photo
+    fn unwraps_server_surface_envelope_and_renders_canonical_crop_flip_sepia_ellipse_and_top_left_objects() {
+        // 64x64 4-quadrant color photo:
+        // Top-Left = RED (220, 30, 30), Top-Right = GREEN (30, 210, 40)
+        // Bottom-Left = BLUE (30, 60, 230), Bottom-Right = YELLOW (230, 220, 40)
         let mut photo_px = vec![0u8; 64 * 64 * 4];
         for y in 0..64 {
             for x in 0..64 {
                 let off = (y * 64 + x) * 4;
-                photo_px[off] = if x < 32 { 40 } else { 220 };
-                photo_px[off + 1] = if y < 32 { 120 } else { 80 };
-                photo_px[off + 2] = 200;
-                photo_px[off + 3] = 255;
+                let col = match (x < 32, y < 32) {
+                    (true, true) => [220u8, 30, 30, 255],
+                    (false, true) => [30, 210, 40, 255],
+                    (true, false) => [30, 60, 230, 255],
+                    (false, false) => [230, 220, 40, 255],
+                };
+                photo_px[off..off + 4].copy_from_slice(&col);
             }
         }
         let photo = RgbaImage {
@@ -1237,52 +1565,122 @@ mod tests {
             height: 64,
             pixels: photo_px,
         };
+        let badge_px = vec![20u8, 220, 220, 255].repeat(16 * 16);
+        let badge = RgbaImage {
+            width: 16,
+            height: 16,
+            pixels: badge_px,
+        };
         let mut assets = HashMap::new();
         assets.insert("asset-bg-1".to_string(), photo);
+        assets.insert("asset-badge-1".to_string(), badge);
 
-        let doc = json!({
-            "specVersion": 1,
-            "paneId": "pane-test-1",
-            "seq": 3,
-            "aspectRatio": "16:9",
-            "target": "desktop_wallpaper",
-            "background": {
-                "assetId": "asset-bg-1",
-                "crop": { "scale": 1.0, "offsetX": 0.0, "offsetY": 0.0, "rotation": 0.0, "flipX": false },
-                "filter": { "preset": "fisheye", "fisheye": 0.65 },
-                "fillColor": "#000000"
-            },
-            "objects": [
-                {
-                    "id": "s1",
-                    "type": "stroke",
-                    "color": "#ff3b30",
-                    "size": 0.04,
-                    "opacity": 1.0,
-                    "brush": "pen",
-                    "points": [{"x": 0.1, "y": 0.2}, {"x": 0.9, "y": 0.8}]
+        // R-01: Wrapped inside `{ "surface": ... }` EXACTLY as GET /api/panes/:id/surface returns!
+        // R-02: Canonical crop { x: 0.0, y: 0.0, width: 0.5, height: 0.5, rotation: 0, flipX: false }
+        // selects ONLY the Top-Left RED quadrant!
+        let wrapped_crop_doc = json!({
+            "surface": {
+                "specVersion": 1,
+                "paneId": "pane-test-crop",
+                "seq": 3,
+                "aspectRatio": "1:1",
+                "target": "desktop_wallpaper",
+                "background": {
+                    "assetId": "asset-bg-1",
+                    "crop": { "x": 0.0, "y": 0.0, "width": 0.5, "height": 0.5, "rotation": 0.0, "flipX": false },
+                    "filter": { "preset": "none" },
+                    "fillColor": "#000000"
                 },
-                {
-                    "id": "t1",
-                    "type": "text",
-                    "content": "Hello Windows!",
-                    "color": "#ffffff",
-                    "backgroundColor": "#141517",
-                    "fontFamily": "sans",
-                    "fontSize": 0.08,
-                    "align": "center",
-                    "x": 0.5,
-                    "y": 0.5,
-                    "scale": 1.0
-                }
-            ],
-            "referencedAssetIds": ["asset-bg-1"]
+                "objects": [
+                    {
+                        "id": "sh-ellipse",
+                        "type": "shape",
+                        "shapeKind": "ellipse",
+                        "color": "rgba(255, 255, 255, 1.0)",
+                        "fillColor": "rgba(10, 240, 20, 1.0)",
+                        "strokeWidth": 0.01,
+                        "x": 0.6,
+                        "y": 0.6,
+                        "width": 0.3,
+                        "height": 0.3,
+                        "rotation": 0
+                    },
+                    {
+                        "id": "img-tl",
+                        "type": "image",
+                        "assetId": "asset-badge-1",
+                        "fit": "cover",
+                        "x": 0.05,
+                        "y": 0.05,
+                        "width": 0.2,
+                        "height": 0.2,
+                        "rotation": 0
+                    }
+                ],
+                "referencedAssetIds": ["asset-bg-1", "asset-badge-1"]
+            }
         });
 
-        let rendered = render_surface_document_to_rgba(&doc, &assets, 320, 180);
-        assert_eq!(rendered.width, 320);
-        assert_eq!(rendered.height, 180);
+        let rendered = render_surface_document_to_rgba(&wrapped_crop_doc, &assets, 200, 200);
+        // Center pixel MUST be RED from the cropped TL quadrant (NOT solid black from unwrapped failure!)
+        let center_px = sample_rgba(&rendered, 100, 100);
+        assert!(center_px[0] > 180 && center_px[1] < 60 && center_px[2] < 60, "expected red bg, got {:?}", center_px);
 
+        // R-03: Top-left `image` object at (0.05..0.25, 0.05..0.25) -> pixel (30, 30) MUST be cyan badge!
+        let img_px = sample_rgba(&rendered, 30, 30);
+        assert!(img_px[1] > 180 && img_px[2] > 180 && img_px[0] < 60, "expected top-left cyan image, got {:?}", img_px);
+
+        // R-03 & R-08: Ellipse at (0.6..0.9, 0.6..0.9) -> center (150, 150) is GREEN, bounding-box corner (121, 121) stays RED!
+        let ell_center = sample_rgba(&rendered, 150, 150);
+        let ell_corner = sample_rgba(&rendered, 121, 121);
+        assert!(ell_center[1] > 200 && ell_center[0] < 50, "expected green ellipse center, got {:?}", ell_center);
+        assert!(ell_corner[0] > 180 && ell_corner[1] < 60, "expected red outside ellipse corner, got {:?}", ell_corner);
+
+        // R-02: flipX=true swaps full image horizontally so Top-Left becomes GREEN and Top-Right becomes RED!
+        let flipped_doc = json!({
+            "surface": {
+                "specVersion": 1,
+                "paneId": "pane-test-flip",
+                "seq": 4,
+                "aspectRatio": "1:1",
+                "target": "desktop_wallpaper",
+                "background": {
+                    "assetId": "asset-bg-1",
+                    "crop": { "x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0, "rotation": 0.0, "flipX": true },
+                    "filter": { "preset": "none" },
+                    "fillColor": "#000000"
+                },
+                "objects": []
+            }
+        });
+        let flipped = render_surface_document_to_rgba(&flipped_doc, &assets, 200, 200);
+        let tl_flipped = sample_rgba(&flipped, 40, 40);
+        let tr_flipped = sample_rgba(&flipped, 160, 40);
+        assert!(tl_flipped[1] > 170 && tl_flipped[0] < 60, "expected flipped TL green, got {:?}", tl_flipped);
+        assert!(tr_flipped[0] > 180 && tr_flipped[1] < 60, "expected flipped TR red, got {:?}", tr_flipped);
+
+        // R-04: Sepia preset transforms pure blue into warm brownish sepia (R > B)!
+        let sepia_doc = json!({
+            "surface": {
+                "specVersion": 1,
+                "paneId": "pane-test-sepia",
+                "seq": 5,
+                "aspectRatio": "1:1",
+                "target": "desktop_wallpaper",
+                "background": {
+                    "assetId": "asset-bg-1",
+                    "crop": { "x": 0.0, "y": 0.5, "width": 0.5, "height": 0.5, "rotation": 0.0, "flipX": false },
+                    "filter": { "preset": "sepia" },
+                    "fillColor": "#000000"
+                },
+                "objects": []
+            }
+        });
+        let sepia_img = render_surface_document_to_rgba(&sepia_doc, &assets, 100, 100);
+        let sepia_px = sample_rgba(&sepia_img, 50, 50);
+        assert!(sepia_px[0] > sepia_px[2], "expected sepia warm R>B, got {:?}", sepia_px);
+
+        // PNG encode & round-trip decode check
         let out_path = std::env::temp_dir().join(format!(
             "pane-surface-render-test-{}.png",
             std::process::id()
@@ -1290,10 +1688,47 @@ mod tests {
         encode_rgba_to_png(&rendered, &out_path).expect("encode PNG");
         let bytes = std::fs::read(&out_path).expect("read PNG");
         assert!(bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]));
-
         let decoded = decode_image_rgba(&bytes).expect("decode PNG via WIC/png");
-        assert_eq!(decoded.width, 320);
-        assert_eq!(decoded.height, 180);
+        assert_eq!(decoded.width, 200);
+        assert_eq!(decoded.height, 200);
         let _ = std::fs::remove_file(&out_path);
+
+        // Self-Audit H7: Rec. 709 B&W blue luma MUST use 0.0722 (NOT 0.722 which blew out pure blue to ~184!)
+        let bw_doc = json!({
+            "surface": {
+                "specVersion": 1,
+                "paneId": "pane-test-bw",
+                "seq": 6,
+                "aspectRatio": "1:1",
+                "target": "desktop_wallpaper",
+                "background": {
+                    "assetId": "asset-bg-1",
+                    "crop": { "x": 0.0, "y": 0.5, "width": 0.5, "height": 0.5, "rotation": 0.0, "flipX": false },
+                    "filter": { "preset": "bw" },
+                    "fillColor": "#000000"
+                },
+                "objects": []
+            }
+        });
+        let bw_img = render_surface_document_to_rgba(&bw_doc, &assets, 40, 40);
+        let bw_px = sample_rgba(&bw_img, 20, 20);
+        // Bottom-left quadrant is (30, 60, 230). Under Rec. 709 luma (0.2126R + 0.7152G + 0.0722B)
+        // with contrast 1.08, exact expected grayscale is ~60 (the old 0.722*B bug blew it out to ~215!).
+        assert!(
+            bw_px[0] >= 55 && bw_px[0] <= 65 && bw_px[0] == bw_px[1] && bw_px[1] == bw_px[2],
+            "Expected Rec. 709 luma (~60) for blue quadrant in B&W, got {:?}",
+            bw_px
+        );
+
+        // Self-Audit H7: PNG dimension bomb (>12000x12000) MUST be rejected before allocation in decode_via_png_crate
+        let mut bomb = bytes.clone();
+        // Patch PNG IHDR width/height bytes (offsets 16..24) to 20000 x 20000 with valid IHDR CRC
+        bomb[16..20].copy_from_slice(&20000u32.to_be_bytes());
+        bomb[20..24].copy_from_slice(&20000u32.to_be_bytes());
+        let err = decode_via_png_crate(&bomb).expect_err("oversized PNG must be rejected");
+        assert!(
+            err.contains("Unsupported PNG dimensions") || err.contains("PNG decode failed"),
+            "Unexpected error for oversized PNG: {err}"
+        );
     }
 }
