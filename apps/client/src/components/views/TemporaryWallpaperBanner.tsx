@@ -491,25 +491,31 @@ export function TemporaryWallpaperBanner({
                   type="button"
                   className="dela-button dela-button--secondary your-dela-btn"
                   disabled={isBusy}
+                  aria-label="Save"
+                  title="Save to gallery"
                   onClick={() => void handleSaveToGallery(rec)}
                 >
-                  <Download size={14} /> Save
+                  <Download size={16} strokeWidth={1.8} />
                 </button>
                 <button
                   type="button"
                   className="dela-button dela-button--secondary your-dela-btn"
                   disabled={isBusy}
+                  aria-label="Keep"
+                  title="Keep permanently"
                   onClick={() => setConfirmAction({ id: rec.id, kind: 'keep' })}
                 >
-                  <Pin size={14} /> Keep
+                  <Pin size={16} strokeWidth={1.8} />
                 </button>
                 <button
                   type="button"
                   className="dela-button dela-button--primary your-dela-btn"
                   disabled={isBusy}
+                  aria-label="Restore"
+                  title="Restore original wallpaper"
                   onClick={() => setConfirmAction({ id: rec.id, kind: 'restore' })}
                 >
-                  <RotateCcw size={14} /> Restore
+                  <RotateCcw size={16} strokeWidth={1.8} />
                 </button>
               </div>
             )}

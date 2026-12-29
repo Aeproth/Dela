@@ -398,7 +398,7 @@
 .studio-dock__btn[aria-expanded='true'] {
   background: var(--accent);
   color: var(--accent-foreground);
-  box-shadow: var(--accent-glow, 0 4px 12px rgba(0, 0, 0, 0.18));
+  box-shadow: var(--shadow-subtle);
 }
 
 .studio-dock__btn--danger:hover:not(:disabled) {
@@ -416,11 +416,11 @@
   margin: 0 auto;
   max-height: min(176px, 34dvh);
   padding: 8px 10px;
-  border-radius: var(--radius-md);
-  background: var(--bg-surface);
-  backdrop-filter: blur(18px) saturate(160%);
-  -webkit-backdrop-filter: blur(18px) saturate(160%);
-  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface-strong);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  border: 1px solid var(--border-hairline);
   box-shadow: var(--shadow-elevated);
   display: flex;
   flex-direction: column;
@@ -626,7 +626,7 @@
 
 .studio-canvas-anchor {
   position: relative;
-  border-radius: 20px;
+  border-radius: var(--radius-lg);
   overflow: hidden;
   box-shadow: var(--shadow-elevated);
   border: 1px solid var(--border-hairline);

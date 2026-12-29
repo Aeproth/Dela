@@ -9,14 +9,14 @@ export interface AvatarIdentity {
 }
 
 const DEFAULT_AVATAR_GRADIENTS: ReadonlyArray<readonly [string, string]> = [
-  ['#6366f1', '#4338ca'],
-  ['#0ea5e9', '#0369a1'],
-  ['#10b981', '#047857'],
-  ['#f59e0b', '#b45309'],
-  ['#ec4899', '#be185d'],
-  ['#8b5cf6', '#6d28d9'],
-  ['#14b8a6', '#0f766e'],
-  ['#f97316', '#c2410c'],
+  ['#f18470', '#f7b290'],
+  ['#4e9487', '#7ab5a9'],
+  ['#e5927c', '#f3b79b'],
+  ['#6a9a8b', '#93bdb0'],
+  ['#d9877b', '#efb1a3'],
+  ['#5b8c85', '#87b3ac'],
+  ['#e89a78', '#f5c09e'],
+  ['#6e948c', '#98bab3'],
 ];
 
 function hashIdentity(seed: string): number {
@@ -119,6 +119,7 @@ export function UserAvatar({
         fontSize,
         background: showImage ? 'var(--bg-surface-strong)' : getDefaultAvatarGradient(user),
         color: '#ffffff',
+        border: '1.5px solid rgba(255, 255, 255, 0.72)',
         overflow: 'hidden',
         opacity: loading && !showImage ? 0.85 : 1,
         transition: 'opacity 140ms ease',

@@ -7,9 +7,11 @@ import {
   Pause,
   Play,
   Search,
+  Share2,
   ShieldOff,
   UserMinus,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import type {
@@ -359,36 +361,35 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
       )}
 
       <div className="social-grid">
-        {/* Left Column: Search + Friends List */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          <section className="dela-card social-card">
-            <h3>Find Friends</h3>
-            <form
-              onSubmit={handleSearch}
-              style={{ display: 'flex', gap: 8, alignItems: 'center' }}
+        {/* Left Column: Search Pill + Single Friends Card */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <form onSubmit={handleSearch} className="glass-pill-form">
+            <Search size={16} strokeWidth={1.8} className="glass-pill-form__icon" />
+            <input
+              className="glass-pill-form__input"
+              aria-label="Search by username or display name"
+              placeholder="Search @username…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+            <button
+              type="submit"
+              className="glass-pill-form__submit"
+              aria-label="Search"
+              title="Search"
+              disabled={searching}
             >
-              <input
-                className="dela-input"
-                aria-label="Search by username or display name"
-                placeholder="Search @username or name…"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
-              <button
-                type="submit"
-                className="dela-button dela-button--primary"
-                disabled={searching}
-              >
-                <Search size={15} /> Search
-              </button>
-            </form>
+              <Search size={15} strokeWidth={1.9} />
+            </button>
+          </form>
 
-            {searchResults.length > 0 && (
+          {searchResults.length > 0 && (
+            <section className="dela-card social-card" aria-label="Search results">
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {searchResults.map((u) => (
                   <div key={u.id} className="person-row">
                     <div className="person-row__info">
-                      <UserAvatar user={u} size={36} className="avatar-circle--sm" />
+                      <UserAvatar user={u} size={38} className="avatar-circle--sm" />
                       <div style={{ minWidth: 0 }}>
                         <div className="person-row__name">{u.displayName}</div>
                         <div className="person-row__sub">@{u.username}</div>
@@ -420,26 +421,31 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
                       )}
                       <button
                         type="button"
-                        className="studio-icon-btn"
+                        className="circle-action-btn circle-action-btn--coral"
                         title="Block user"
                         aria-label={`Block ${u.username}`}
                         onClick={() => void handleBlock(u.id)}
                       >
-                        <Ban size={14} />
+                        <Ban size={14} strokeWidth={1.8} />
                       </button>
                     </div>
                   </div>
                 ))}
               </div>
-            )}
-          </section>
+            </section>
+          )}
 
           <section className="dela-card social-card">
-            <h3>Your Friends ({overview.friends.length})</h3>
+            <div className="social-card__head">
+              <h3 className="social-card__title">
+                <Users size={16} strokeWidth={1.8} /> Friends
+              </h3>
+              <span className="social-count-pill">{overview.friends.length}</span>
+            </div>
             {overview.friends.length === 0 ? (
               <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)' }}>
                 No friends connected yet. Search a username or share an invite code to
-                start sharing Delas and Sticky Notes.
+                start sharing Delas.
               </p>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -447,133 +453,105 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
                   const myPerm = f.myWallpaperPermission ?? 'active';
                   const isBusy = Boolean(busyActionIds[`perm:${f.user.id}`]);
                   return (
-                    <div
-                      key={f.friendshipId}
-                      className="person-row"
-                      style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}
-                    >
-                      <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          gap: 10,
-                        }}
-                      >
-                        <div className="person-row__info">
-                          <UserAvatar
-                            user={f.user}
-                            imageUrl={f.wallpaperThumbUrl ?? null}
-                            size={40}
-                            className="avatar-circle--sm"
-                          />
-                          <div style={{ minWidth: 0 }}>
-                            <div className="person-row__name">{f.user.displayName}</div>
-                            <div className="person-row__sub">
-                              @{f.user.username}
-                              {f.user.statusText ? ` · ${f.user.statusText}` : ''}
-                            </div>
+                    <div key={f.friendshipId} className="person-row">
+                      <div className="person-row__info">
+                        <UserAvatar
+                          user={f.user}
+                          imageUrl={f.wallpaperThumbUrl ?? null}
+                          size={42}
+                          className="avatar-circle--sm"
+                        />
+                        <div style={{ minWidth: 0 }}>
+                          <div className="person-row__name">{f.user.displayName}</div>
+                          <div className="person-row__sub">
+                            @{f.user.username}
+                            {myPerm === 'paused'
+                              ? ' · Paused'
+                              : myPerm === 'revoked'
+                                ? ' · Revoked'
+                                : ''}
                           </div>
                         </div>
-
-                        <span
-                          className={`dela-badge ${
-                            myPerm === 'active'
-                              ? 'dela-badge--green'
-                              : myPerm === 'paused'
-                                ? 'dela-badge--amber'
-                                : 'dela-badge--neutral'
-                          }`}
-                        >
-                          {myPerm === 'active'
-                            ? 'Sharing'
-                            : myPerm === 'paused'
-                              ? 'Paused'
-                              : 'Revoked'}
-                        </span>
                       </div>
 
-                      <div className="person-row__actions" style={{ justifyContent: 'space-between' }}>
-                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                          {myPerm === 'active' ? (
-                            <button
-                              type="button"
-                              className="dela-button dela-button--secondary"
-                              style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                              disabled={isBusy}
-                              aria-label={`Pause wallpaper sharing for ${f.user.username}`}
-                              onClick={() =>
-                                void handleSetWallpaperPermission(f, 'paused')
-                              }
-                            >
-                              <Pause size={12} /> Pause Sharing
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className="dela-button dela-button--primary"
-                              style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                              disabled={isBusy}
-                              aria-label={`Resume wallpaper sharing for ${f.user.username}`}
-                              onClick={() =>
-                                void handleSetWallpaperPermission(f, 'active')
-                              }
-                            >
-                              <Play size={12} />{' '}
-                              {myPerm === 'revoked' ? 'Allow Sharing' : 'Resume Sharing'}
-                            </button>
-                          )}
-
-                          {myPerm !== 'revoked' && (
-                            <button
-                              type="button"
-                              className="dela-button dela-button--ghost"
-                              style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                              disabled={isBusy}
-                              aria-label={`Revoke wallpaper sharing for ${f.user.username}`}
-                              onClick={() =>
-                                void handleSetWallpaperPermission(f, 'revoked')
-                              }
-                            >
-                              <ShieldOff size={12} /> Revoke
-                            </button>
-                          )}
-                        </div>
-
-                        <div style={{ display: 'flex', gap: 4 }}>
+                      <div className="person-row__actions">
+                        {myPerm === 'active' ? (
                           <button
                             type="button"
-                            className="studio-icon-btn"
-                            title="Remove friend (ends friendship)"
-                            aria-label={`Remove friend ${f.user.username}`}
-                            onClick={() => void handleRemoveFriend(f.user.id)}
-                          >
-                            <UserMinus size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            className="studio-icon-btn"
-                            title="Report user"
-                            aria-label={`Report ${f.user.username}`}
+                            className="circle-action-btn circle-action-btn--soft-teal"
+                            disabled={isBusy}
+                            title="Pause wallpaper sharing"
+                            aria-label={`Pause wallpaper sharing for ${f.user.username}`}
                             onClick={() =>
-                              setReportTarget({
-                                userId: f.user.id,
-                                username: f.user.username,
-                              })
+                              void handleSetWallpaperPermission(f, 'paused')
                             }
                           >
-                            <Flag size={14} />
+                            <Pause size={14} strokeWidth={1.9} />
                           </button>
+                        ) : (
                           <button
                             type="button"
-                            className="studio-icon-btn"
-                            title="Block user"
-                            aria-label={`Block ${f.user.username}`}
-                            onClick={() => void handleBlock(f.user.id)}
+                            className="circle-action-btn circle-action-btn--teal"
+                            disabled={isBusy}
+                            title={myPerm === 'revoked' ? 'Allow sharing' : 'Resume sharing'}
+                            aria-label={`Resume wallpaper sharing for ${f.user.username}`}
+                            onClick={() =>
+                              void handleSetWallpaperPermission(f, 'active')
+                            }
                           >
-                            <Ban size={14} />
+                            <Play size={14} strokeWidth={1.9} />
                           </button>
-                        </div>
+                        )}
+
+                        {myPerm !== 'revoked' && (
+                          <button
+                            type="button"
+                            className="circle-action-btn circle-action-btn--coral"
+                            disabled={isBusy}
+                            title="Revoke wallpaper permission"
+                            aria-label={`Revoke wallpaper sharing for ${f.user.username}`}
+                            onClick={() =>
+                              void handleSetWallpaperPermission(f, 'revoked')
+                            }
+                          >
+                            <ShieldOff size={14} strokeWidth={1.8} />
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          className="circle-action-btn circle-action-btn--coral"
+                          title="Block user"
+                          aria-label={`Block ${f.user.username}`}
+                          onClick={() => void handleBlock(f.user.id)}
+                        >
+                          <Ban size={14} strokeWidth={1.8} />
+                        </button>
+
+                        <button
+                          type="button"
+                          className="circle-action-btn circle-action-btn--neutral"
+                          title="Remove friend"
+                          aria-label={`Remove friend ${f.user.username}`}
+                          onClick={() => void handleRemoveFriend(f.user.id)}
+                        >
+                          <UserMinus size={14} strokeWidth={1.8} />
+                        </button>
+
+                        <button
+                          type="button"
+                          className="circle-action-btn circle-action-btn--neutral"
+                          title="Report user"
+                          aria-label={`Report ${f.user.username}`}
+                          onClick={() =>
+                            setReportTarget({
+                              userId: f.user.id,
+                              username: f.user.username,
+                            })
+                          }
+                        >
+                          <Flag size={13} strokeWidth={1.8} />
+                        </button>
                       </div>
                     </div>
                   );
@@ -583,42 +561,30 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
           </section>
         </div>
 
-        {/* Right Column: Requests, Invites & Blocked */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+        {/* Right Column: Incoming, Invite Codes & Blocked */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <section className="dela-card social-card">
-            <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              Incoming Requests ({overview.incomingRequests.length})
-              {overview.incomingRequests.length > 0 && (
+            <div className="social-card__head">
+              <h3 className="social-card__title">
+                <UserPlus size={16} strokeWidth={1.8} /> Incoming
+              </h3>
+              {overview.incomingRequests.length > 0 ? (
                 <span
+                  className="social-count-pill social-count-pill--alert"
                   aria-label={`${overview.incomingRequests.length} pending friend requests`}
-                  style={{
-                    minWidth: 20,
-                    height: 20,
-                    padding: '0 6px',
-                    borderRadius: 999,
-                    background: '#ff3b30',
-                    color: '#ffffff',
-                    fontSize: 11,
-                    fontWeight: 700,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
                 >
                   {overview.incomingRequests.length}
                 </span>
+              ) : (
+                <span className="social-count-pill">0</span>
               )}
-            </h3>
-            {overview.incomingRequests.length === 0 ? (
-              <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)' }}>
-                No pending incoming requests.
-              </p>
-            ) : (
+            </div>
+            {overview.incomingRequests.length > 0 && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {overview.incomingRequests.map((req) => (
                   <div key={req.id} className="person-row">
                     <div className="person-row__info">
-                      <UserAvatar user={req.user} size={36} className="avatar-circle--sm" />
+                      <UserAvatar user={req.user} size={38} className="avatar-circle--sm" />
                       <div>
                         <div className="person-row__name">{req.user.displayName}</div>
                         <div className="person-row__sub">@{req.user.username}</div>
@@ -636,12 +602,12 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
                       </button>
                       <button
                         type="button"
-                        className="dela-button dela-button--secondary"
-                        style={{ height: 32, padding: '0 10px', fontSize: 12 }}
+                        className="circle-action-btn circle-action-btn--neutral"
+                        aria-label={`Decline request from ${req.user.displayName}`}
                         disabled={Boolean(busyActionIds[req.id])}
                         onClick={() => void handleRespond(req.id, false)}
                       >
-                        <X size={13} /> Decline
+                        <X size={14} strokeWidth={1.8} />
                       </button>
                     </div>
                   </div>
@@ -651,9 +617,10 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
 
             {overview.outgoingRequests.length > 0 && (
               <>
-                <h3 style={{ marginTop: 8 }}>
-                  Sent Requests ({overview.outgoingRequests.length})
-                </h3>
+                <div className="social-card__head" style={{ marginTop: 4 }}>
+                  <h3 className="social-card__title">Sent</h3>
+                  <span className="social-count-pill">{overview.outgoingRequests.length}</span>
+                </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   {overview.outgoingRequests.map((req) => (
                     <div key={req.id} className="person-row">
@@ -680,41 +647,41 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
           </section>
 
           <section className="dela-card social-card">
-            <h3 style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <KeyRound size={15} /> Invite Codes
-            </h3>
+            <div className="social-card__head">
+              <h3 className="social-card__title">
+                <KeyRound size={16} strokeWidth={1.8} /> Invite Codes
+              </h3>
+            </div>
             <button
               type="button"
               className="dela-button dela-button--secondary"
+              style={{ width: '100%' }}
               onClick={() => void handleGenerateInvite()}
             >
-              Generate Shareable Code
+              <Share2 size={15} strokeWidth={1.8} /> Generate Code
             </button>
 
             {inviteCode && (
               <div className="dela-alert dela-alert--info">
-                Share code: <strong>{inviteCode.code}</strong> (valid 72h, up to{' '}
-                {inviteCode.maxUses} uses)
+                <strong>{inviteCode.code}</strong> · 72h ({inviteCode.maxUses} uses)
               </div>
             )}
 
-            <form
-              onSubmit={handleRedeemInvite}
-              style={{ display: 'flex', gap: 8, marginTop: 4 }}
-            >
+            <form onSubmit={handleRedeemInvite} className="glass-pill-form">
               <input
-                className="dela-input"
+                className="glass-pill-form__input"
                 aria-label="Enter invite code"
-                placeholder="DELA-XXXXXXXX"
+                placeholder="DELA-XXXXX"
                 value={redeemInput}
                 onChange={(e) => setRedeemInput(e.target.value)}
               />
               <button
                 type="submit"
-                className="dela-button dela-button--primary"
-                style={{ flexShrink: 0 }}
+                className="glass-pill-form__submit"
+                aria-label="Redeem"
+                title="Redeem invite code"
               >
-                Redeem
+                <KeyRound size={15} strokeWidth={1.9} />
               </button>
             </form>
           </section>

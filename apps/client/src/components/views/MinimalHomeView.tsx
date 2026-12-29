@@ -1,13 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Bell,
   ChevronRight,
+  Home,
   Layers,
   Moon,
+  PlusCircle,
   Search,
   Settings,
-  Sparkles,
-  StickyNote,
+  Sun,
   UserPlus,
   Users,
   X,
@@ -637,13 +639,91 @@ export function MinimalHomeView({
     );
   }
 
+  const friends = friendsOverview?.friends ?? [];
+  const incomingFriendRequests = friendsOverview?.incomingRequests ?? [];
+
+  const renderFloatingBottomNav = () => (
+    <nav className="floating-bottom-nav" aria-label="Main navigation">
+      <button
+        type="button"
+        className={`floating-bottom-nav__btn${secondaryView === null ? ' floating-bottom-nav__btn--active' : ''}`}
+        aria-label="Home"
+        aria-current={secondaryView === null ? 'page' : undefined}
+        onClick={() => {
+          setSecondaryViewStack([]);
+          void refreshHomeData();
+        }}
+      >
+        <Home size={20} strokeWidth={1.8} />
+        {secondaryView === null && <span className="floating-bottom-nav__dot" />}
+      </button>
+
+      <button
+        type="button"
+        className={`floating-bottom-nav__btn${secondaryView === 'friends' ? ' floating-bottom-nav__btn--active' : ''}`}
+        aria-label="Friends, Invites and Safety"
+        aria-current={secondaryView === 'friends' ? 'page' : undefined}
+        onClick={() => openSecondaryView('friends')}
+      >
+        <Users size={20} strokeWidth={1.8} />
+        {incomingFriendRequests.length > 0 && (
+          <span
+            className="floating-bottom-nav__badge"
+            aria-label={`${incomingFriendRequests.length} pending friend requests`}
+          >
+            {incomingFriendRequests.length > 9 ? '9+' : incomingFriendRequests.length}
+          </span>
+        )}
+        {secondaryView === 'friends' && <span className="floating-bottom-nav__dot" />}
+      </button>
+
+      <button
+        type="button"
+        className="floating-bottom-nav__btn"
+        aria-label="Open Studio"
+        title="Open your canvas"
+        onClick={() => void handleOpenPersonalCanvas()}
+      >
+        <PlusCircle size={21} strokeWidth={1.8} />
+      </button>
+
+      <button
+        type="button"
+        className={`floating-bottom-nav__btn${secondaryView === 'notes' ? ' floating-bottom-nav__btn--active' : ''}`}
+        aria-label="Notifications"
+        aria-current={secondaryView === 'notes' ? 'page' : undefined}
+        onClick={() => openSecondaryView('notes')}
+      >
+        <Bell size={20} strokeWidth={1.8} />
+        {unreadNotesCount > 0 && (
+          <span className="floating-bottom-nav__badge">
+            {unreadNotesCount > 9 ? '9+' : unreadNotesCount}
+          </span>
+        )}
+        {secondaryView === 'notes' && <span className="floating-bottom-nav__dot" />}
+      </button>
+
+      <button
+        type="button"
+        className={`floating-bottom-nav__btn${secondaryView === 'settings' ? ' floating-bottom-nav__btn--active' : ''}`}
+        aria-label="Settings"
+        aria-current={secondaryView === 'settings' ? 'page' : undefined}
+        onClick={() => openSecondaryView('settings')}
+      >
+        <Settings size={20} strokeWidth={1.8} />
+        {secondaryView === 'settings' && <span className="floating-bottom-nav__dot" />}
+      </button>
+    </nav>
+  );
+
   // Secondary full-featured views (Sticky Notes, Friends & Safety, Group Delas, Settings)
   if (secondaryView) {
+    // Friends screen renders its own single "Friends" card heading — omit redundant top label
     const viewTitle =
       secondaryView === 'notes'
         ? 'Sticky Notes'
         : secondaryView === 'friends'
-          ? 'Friends'
+          ? ''
           : secondaryView === 'delas'
             ? 'All Delas'
             : 'Settings';
@@ -654,14 +734,15 @@ export function MinimalHomeView({
           <button
             type="button"
             className="studio-icon-btn"
+            aria-label="Back"
             onClick={() => {
               popSecondaryView();
               void refreshHomeData();
             }}
           >
-            <ArrowLeft size={16} /> Back
+            <ArrowLeft size={16} strokeWidth={1.8} /> Back
           </button>
-          <span className="minimal-settings-title">{viewTitle}</span>
+          {viewTitle && <span className="minimal-settings-title">{viewTitle}</span>}
           {secondaryView === 'settings' ? (
             <button
               type="button"
@@ -669,10 +750,27 @@ export function MinimalHomeView({
               onClick={() => openSecondaryView('delas')}
               title="Manage all personal and group shared Delas"
             >
-              <Layers size={15} /> All Delas
+              <Layers size={15} strokeWidth={1.8} /> All Delas
             </button>
           ) : (
-            <div style={{ width: 64 }} />
+            <button
+              type="button"
+              className="minimal-icon-btn"
+              style={{ position: 'relative' }}
+              onClick={() => openSecondaryView('notes')}
+              aria-label="Sticky Notes"
+              title="Sticky Notes & Notifications"
+            >
+              <Bell size={18} strokeWidth={1.8} />
+              {unreadNotesCount > 0 && (
+                <span
+                  className="notif-badge-dot"
+                  aria-label={`${unreadNotesCount} unread sticky notes`}
+                >
+                  {unreadNotesCount > 9 ? '9+' : unreadNotesCount}
+                </span>
+              )}
+            </button>
           )}
         </div>
         <div className="minimal-settings-body">
@@ -713,12 +811,10 @@ export function MinimalHomeView({
             />
           )}
         </div>
+        {renderFloatingBottomNav()}
       </div>
     );
   }
-
-  const friends = friendsOverview?.friends ?? [];
-  const incomingFriendRequests = friendsOverview?.incomingRequests ?? [];
 
   const queryLower = searchQuery.trim().toLowerCase();
   const filteredFriends = queryLower
@@ -771,92 +867,33 @@ export function MinimalHomeView({
             <button
               type="button"
               className="minimal-icon-btn"
-              style={{ position: 'relative' }}
-              onClick={() => openSecondaryView('notes')}
-              aria-label="Sticky Notes"
-              title="Sticky Notes"
-            >
-              <StickyNote size={18} />
-              {unreadNotesCount > 0 && (
-                <span
-                  aria-label={`${unreadNotesCount} unread sticky notes`}
-                  style={{
-                    position: 'absolute',
-                    top: -3,
-                    right: -3,
-                    minWidth: 16,
-                    height: 16,
-                    padding: '0 4px',
-                    borderRadius: 999,
-                    background: '#ff3b30',
-                    color: '#ffffff',
-                    fontSize: 10,
-                    fontWeight: 700,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  {unreadNotesCount > 9 ? '9+' : unreadNotesCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              className="minimal-icon-btn"
-              style={{ position: 'relative' }}
-              onClick={() => openSecondaryView('friends')}
-              aria-label="Friends, Invites and Safety"
-              title="Friends, Requests & Sharing"
-            >
-              <Users size={18} />
-              {incomingFriendRequests.length > 0 && (
-                <span
-                  aria-label={`${incomingFriendRequests.length} pending friend requests`}
-                  style={{
-                    position: 'absolute',
-                    top: -3,
-                    right: -3,
-                    minWidth: 16,
-                    height: 16,
-                    padding: '0 4px',
-                    borderRadius: 999,
-                    background: '#ff3b30',
-                    color: '#ffffff',
-                    fontSize: 10,
-                    fontWeight: 700,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  {incomingFriendRequests.length > 9
-                    ? '9+'
-                    : incomingFriendRequests.length}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              className="minimal-icon-btn"
               onClick={onToggleTheme}
               aria-label={`Switch to ${getThemeOption(getNextTheme(activeTheme)).label} theme`}
               title={`Theme: ${getThemeOption(activeTheme).label} (tap for ${getThemeOption(getNextTheme(activeTheme)).label})`}
             >
-              {activeTheme === 'aurora' || activeTheme === 'dark' ? (
-                <Sparkles size={18} />
+              {getThemeOption(activeTheme).isLight ? (
+                <Moon size={17} strokeWidth={1.8} />
               ) : (
-                <Moon size={18} />
+                <Sun size={17} strokeWidth={1.8} />
               )}
             </button>
             <button
               type="button"
               className="minimal-icon-btn"
-              onClick={() => openSecondaryView('settings')}
-              aria-label="Settings"
-              title="Settings & Permissions"
+              style={{ position: 'relative' }}
+              onClick={() => openSecondaryView('notes')}
+              aria-label="Sticky Notes"
+              title="Sticky Notes & Notifications"
             >
-              <Settings size={18} />
+              <Bell size={18} strokeWidth={1.8} />
+              {unreadNotesCount > 0 && (
+                <span
+                  className="notif-badge-dot"
+                  aria-label={`${unreadNotesCount} unread sticky notes`}
+                >
+                  {unreadNotesCount > 9 ? '9+' : unreadNotesCount}
+                </span>
+              )}
             </button>
           </div>
         </header>
@@ -978,12 +1015,12 @@ export function MinimalHomeView({
 
         {/* Single Clean Search Bar */}
         <div className="minimal-search-wrap">
-          <Search size={17} className="minimal-search-icon" />
+          <Search size={16} strokeWidth={1.8} className="minimal-search-icon" />
           <input
             type="search"
             className="minimal-search-input"
             aria-label="Search friends"
-            placeholder="Search friends or @username…"
+            placeholder="Search…"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
           />
@@ -994,9 +1031,12 @@ export function MinimalHomeView({
               onClick={() => setSearchQuery('')}
               aria-label="Clear search"
             >
-              <X size={15} />
+              <X size={15} strokeWidth={1.8} />
             </button>
           )}
+          <span className="minimal-search-badge" aria-hidden="true">
+            <Search size={15} strokeWidth={1.9} />
+          </span>
         </div>
 
         {/* Simple Friend List (each accepted friend's circular avatar displays their latest active wallpaper thumbnail) */}
@@ -1114,6 +1154,7 @@ export function MinimalHomeView({
           </section>
         )}
       </div>
+      {renderFloatingBottomNav()}
     </div>
   );
 }
