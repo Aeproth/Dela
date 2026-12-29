@@ -17,7 +17,7 @@ import {
   type StickyCanvasObject,
   type StrokeObject,
   type TextObject,
-} from '@pane/shared';
+} from '@dela/shared';
 
 export const DEFAULT_IMAGE_FILTER: ImageFilterSettings = {
   preset: 'none',
@@ -73,8 +73,8 @@ export function clearFisheyeCanvasCache(): void {
 
 /**
  * Computes a cached true optical convex Fisheye warp of a cropped HTMLImageElement region.
- * Uses the exact same deterministic radial barrel distortion (`applyFisheyeToRgba` from `@pane/shared`)
- * as Android native `PaneCanvasRenderer`, ensuring WYSIWYG parity across live preview, PNG export,
+ * Uses the exact same deterministic radial barrel distortion (`applyFisheyeToRgba` from `@dela/shared`)
+ * as Android native `DelaCanvasRenderer`, ensuring WYSIWYG parity across live preview, PNG export,
  * Windows Desktop wallpaper, and Android WallpaperManager.
  */
 export function getFisheyeWarpedSource(
@@ -361,7 +361,7 @@ export interface NormalizedBounds {
 }
 
 export const EMOJI_FONT_FAMILY =
-  '"PaneNotoColorEmoji", "Noto Color Emoji", "Segoe UI Emoji", "Apple Color Emoji", sans-serif';
+  '"DelaNotoColorEmoji", "Noto Color Emoji", "Segoe UI Emoji", "Apple Color Emoji", sans-serif';
 
 let emojiFontLoadPromise: Promise<void> | null = null;
 
@@ -375,7 +375,7 @@ export function ensureEmojiFontLoaded(): Promise<void> {
   }
   if (!emojiFontLoadPromise) {
     emojiFontLoadPromise = document.fonts
-      .load('32px "PaneNotoColorEmoji"', '😀❤️✨')
+      .load('32px "DelaNotoColorEmoji"', '😀❤️✨')
       .then(() => undefined)
       .catch(() => undefined);
   }
@@ -388,14 +388,14 @@ export function getFontCss(
 ): string {
   switch (family) {
     case 'serif':
-      return `600 ${pxSize}px Georgia, "Times New Roman", "Noto Serif", "PaneNotoColorEmoji", "Noto Color Emoji", serif`;
+      return `600 ${pxSize}px Georgia, "Times New Roman", "Noto Serif", "DelaNotoColorEmoji", "Noto Color Emoji", serif`;
     case 'mono':
-      return `600 ${pxSize}px "Cascadia Code", "SF Mono", Consolas, "Roboto Mono", "PaneNotoColorEmoji", "Noto Color Emoji", monospace`;
+      return `600 ${pxSize}px "Cascadia Code", "SF Mono", Consolas, "Roboto Mono", "DelaNotoColorEmoji", "Noto Color Emoji", monospace`;
     case 'handwritten':
-      return `italic 600 ${pxSize}px "Segoe Script", "Bradley Hand", "Brush Script MT", "Comic Sans MS", "PaneNotoColorEmoji", "Noto Color Emoji", cursive`;
+      return `italic 600 ${pxSize}px "Segoe Script", "Bradley Hand", "Brush Script MT", "Comic Sans MS", "DelaNotoColorEmoji", "Noto Color Emoji", cursive`;
     case 'sans':
     default:
-      return `700 ${pxSize}px -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, "PaneNotoColorEmoji", "Noto Color Emoji", sans-serif`;
+      return `700 ${pxSize}px -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, "DelaNotoColorEmoji", "Noto Color Emoji", sans-serif`;
   }
 }
 

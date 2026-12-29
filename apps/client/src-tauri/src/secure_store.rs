@@ -110,9 +110,9 @@ pub mod windows_dpapi {
         MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
     };
 
-    const FILE_MAGIC: &[u8] = b"PANE_DPAPI_V1\0";
-    const APP_ENTROPY: &[u8] = b"pane-auth-tokens-dpapi-v1";
-    const PENDING_LOGOUT_MAGIC: &[u8] = b"PANE_DPAPI_LOGOUT_V1\0";
+    const FILE_MAGIC: &[u8] = b"DELA_DPAPI_V1\0";
+    const APP_ENTROPY: &[u8] = b"dela-auth-tokens-dpapi-v1";
+    const PENDING_LOGOUT_MAGIC: &[u8] = b"DELA_DPAPI_LOGOUT_V1\0";
     const MAX_PENDING_LOGOUT_REVOCATIONS: usize = 16;
     const BACKEND_NAME: &str = "windows-dpapi";
     const DEFAULT_MAX_TRANSIENT_RETRIES: usize = 2;
@@ -134,11 +134,11 @@ pub mod windows_dpapi {
     pub fn auth_vault_mutex_name() -> &'static str {
         #[cfg(debug_assertions)]
         {
-            "Local\\PaneAuthVaultMutex_Test"
+            "Local\\DelaAuthVaultMutex_Test"
         }
         #[cfg(not(debug_assertions))]
         {
-            "Local\\PaneAuthVaultMutex_Prod"
+            "Local\\DelaAuthVaultMutex_Prod"
         }
     }
 
@@ -1090,11 +1090,11 @@ pub mod windows_dpapi {
     pub fn auth_refresh_mutex_name() -> &'static str {
         #[cfg(debug_assertions)]
         {
-            "Local\\PaneAuthRefreshMutex_Test"
+            "Local\\DelaAuthRefreshMutex_Test"
         }
         #[cfg(not(debug_assertions))]
         {
-            "Local\\PaneAuthRefreshMutex_Prod"
+            "Local\\DelaAuthRefreshMutex_Prod"
         }
     }
 
@@ -1489,7 +1489,7 @@ mod tests {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         std::env::temp_dir().join(format!(
-            "pane-dpapi-test-{label}-{}-{nanos}.dpapi",
+            "dela-dpapi-test-{label}-{}-{nanos}.dpapi",
             std::process::id()
         ))
     }
@@ -1696,7 +1696,7 @@ mod tests {
         save_tokens_to_path(&path, &rotated).expect("save rotated tokens");
 
         // Caller presents older failed v1 tokens -> locked refresh MUST adopt v2 from DPAPI
-        // directly under Local\PaneAuthRefreshMutex_* without hitting network!
+        // directly under Local\DelaAuthRefreshMutex_* without hitting network!
         let outcome = refresh_tokens_locked(
             &path,
             "http://127.0.0.1:1",
@@ -1739,8 +1739,8 @@ mod tests {
             .unwrap_or(0);
         let pid = std::process::id();
         (
-            format!("Local\\PaneTestRefresh_{label}_{pid}_{nanos}"),
-            format!("Local\\PaneTestVault_{label}_{pid}_{nanos}"),
+            format!("Local\\DelaTestRefresh_{label}_{pid}_{nanos}"),
+            format!("Local\\DelaTestVault_{label}_{pid}_{nanos}"),
         )
     }
 
@@ -2180,7 +2180,7 @@ mod tests {
         };
         let (refresh_mtx, vault_mtx) = unique_test_mutexes("orphan_mid_refresh");
         let path = std::env::temp_dir().join(format!(
-            "pane-self-audit-orphan-{}-{}.dpapi",
+            "dela-self-audit-orphan-{}-{}.dpapi",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)

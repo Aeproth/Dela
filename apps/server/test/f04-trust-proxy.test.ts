@@ -3,22 +3,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import type { WsServerMessage } from '@pane/shared';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import type { WsServerMessage } from '@dela/shared';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 import { parseTrustedProxyList } from '../src/security/trust-proxy.js';
 
 describe('F-04 — Strict trustProxy Restriction (Anti-Spoofing, Cloudflare Tunnel, LAN & WSS)', () => {
-  const servers: BuiltPaneServer[] = [];
+  const servers: BuiltDelaServer[] = [];
   const tempDirs: string[] = [];
 
   async function createTestServer(
     overrides: Parameters<typeof buildApp>[0] = {},
-  ): Promise<BuiltPaneServer> {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-f04-'));
+  ): Promise<BuiltDelaServer> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-f04-'));
     tempDirs.push(dir);
     const server = await buildApp({
       dataDir: dir,
-      dbPath: path.join(dir, 'pane.db'),
+      dbPath: path.join(dir, 'dela.db'),
       uploadsDir: path.join(dir, 'uploads'),
       authRateLimitMax: 3,
       authRateLimitWindowMs: 60_000,
@@ -142,7 +142,7 @@ describe('F-04 — Strict trustProxy Restriction (Anti-Spoofing, Cloudflare Tunn
       headers: { origin: 'http://192.168.3.99:5173' },
       payload: {
         username: 'lanuser',
-        email: 'lan@pane.test',
+        email: 'lan@dela.test',
         password: 'super-strong-password-123',
         displayName: 'LAN User',
       },
@@ -203,7 +203,7 @@ describe('F-04 — Strict trustProxy Restriction (Anti-Spoofing, Cloudflare Tunn
       },
       payload: {
         username: 'cfuser',
-        email: 'cfuser@pane.test',
+        email: 'cfuser@dela.test',
         password: 'super-strong-password-123',
         displayName: 'Cloudflare User',
       },
@@ -253,7 +253,7 @@ describe('F-04 — Strict trustProxy Restriction (Anti-Spoofing, Cloudflare Tunn
       },
       payload: {
         username: 'wsuser',
-        email: 'wsuser@pane.test',
+        email: 'wsuser@dela.test',
         password: 'super-strong-password-123',
         displayName: 'WS User',
       },

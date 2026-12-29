@@ -2,7 +2,7 @@
  * Uses native system Noto Color Emoji on Android (zero extra RAM) and falls back to the bundled
  * COLRv1 vector font on Windows/Desktop so emojis look consistent across Android and Windows. */
 @font-face {
-  font-family: 'PaneNotoColorEmoji';
+  font-family: 'DelaNotoColorEmoji';
   src:
     local('Noto Color Emoji'),
     url('/fonts/Noto-COLRv1.ttf') format('truetype');
@@ -51,9 +51,9 @@
   --shadow-subtle: 0 4px 20px rgba(0, 0, 0, 0.46), 0 0 1px rgba(45, 212, 191, 0.22);
   --shadow-elevated: 0 22px 54px rgba(0, 0, 0, 0.65), 0 0 26px rgba(45, 212, 191, 0.14);
 
-  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI Variable', 'Segoe UI', Inter, system-ui, 'PaneNotoColorEmoji', 'Noto Color Emoji', sans-serif;
-  --font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI Variable Display', 'Segoe UI', Inter, system-ui, 'PaneNotoColorEmoji', 'Noto Color Emoji', sans-serif;
-  --font-emoji: 'PaneNotoColorEmoji', 'Noto Color Emoji', 'Segoe UI Emoji', 'Apple Color Emoji', sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI Variable', 'Segoe UI', Inter, system-ui, 'DelaNotoColorEmoji', 'Noto Color Emoji', sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI Variable Display', 'Segoe UI', Inter, system-ui, 'DelaNotoColorEmoji', 'Noto Color Emoji', sans-serif;
+  --font-emoji: 'DelaNotoColorEmoji', 'Noto Color Emoji', 'Segoe UI Emoji', 'Apple Color Emoji', sans-serif;
 
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
 }

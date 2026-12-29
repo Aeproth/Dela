@@ -3,7 +3,7 @@ use tauri::Url;
 
 /// Optional build-time default server URL (used only when no runtime server URL is saved).
 pub fn build_default_server_url() -> Option<&'static str> {
-    option_env!("PANE_DEFAULT_SERVER_URL")
+    option_env!("DELA_DEFAULT_SERVER_URL")
         .or(option_env!("VITE_API_BASE_URL"))
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -77,7 +77,7 @@ fn is_private_or_loopback_host(host: &str) -> bool {
     false
 }
 
-/// Validates and normalizes a Pane server URL to a strict canonical origin (`scheme://host[:port]`).
+/// Validates and normalizes a Dela server URL to a strict canonical origin (`scheme://host[:port]`).
 ///
 /// Security guarantees:
 /// - Strips invisible Unicode format characters (BOM / zero-width copy-paste artifacts from mobile).
@@ -107,7 +107,7 @@ pub fn normalize_configured_server_origin(
     }
 
     let parsed = Url::parse(trimmed)
-        .map_err(|_| "Server URL must include https:// (for example, https://pane.example.com)".to_string())?;
+        .map_err(|_| "Server URL must include https:// (for example, https://dela.example.com)".to_string())?;
 
     match parsed.scheme() {
         "https" => {}
@@ -193,7 +193,7 @@ pub fn resolve_effective_server_origin(
     normalize_configured_server_origin(candidate, allow_http_cleartext).ok()
 }
 
-/// Applies the configured Pane server's exact HTTPS + WSS origins to a production CSP string.
+/// Applies the configured Dela server's exact HTTPS + WSS origins to a production CSP string.
 ///
 /// - Never adds bare `https:`, `wss:`, `http:`, `ws:`, or `*` wildcards.
 /// - Strips any accidental bare `https:` / `wss:` / `*` tokens from `connect-src` in release mode.
@@ -311,10 +311,10 @@ mod tests {
 
         let custom_domain_csp = apply_resolved_origin_to_csp(
             BASE_RELEASE_CSP,
-            Some("https://pane.example.com:8443/"),
+            Some("https://dela.example.com:8443/"),
             false,
         );
-        assert!(custom_domain_csp.contains("https://pane.example.com:8443 wss://pane.example.com:8443"));
+        assert!(custom_domain_csp.contains("https://dela.example.com:8443 wss://dela.example.com:8443"));
         assert!(!custom_domain_csp.contains("trycloudflare.com"));
     }
 
@@ -353,25 +353,25 @@ mod tests {
     #[test]
     fn blocks_csp_injection_credentials_and_wildcards_in_server_url() {
         assert!(normalize_configured_server_origin(
-            "https://pane.example.com; script-src 'unsafe-inline'",
+            "https://dela.example.com; script-src 'unsafe-inline'",
             false
         )
         .is_err());
-        assert!(normalize_configured_server_origin("https://user:pass@pane.example.com", false).is_err());
+        assert!(normalize_configured_server_origin("https://user:pass@dela.example.com", false).is_err());
         assert!(normalize_configured_server_origin("https://*.trycloudflare.com", false).is_err());
         assert!(normalize_configured_server_origin("javascript:alert(1)", false).is_err());
-        assert!(normalize_configured_server_origin("https://pane.example.com\r\nX-Inject: 1", false).is_err());
+        assert!(normalize_configured_server_origin("https://dela.example.com\r\nX-Inject: 1", false).is_err());
 
         // Also strips any accidental bare scheme wildcards from an incoming base policy in release
         let leaky_base = "default-src 'self'; connect-src 'self' ipc: https: wss: *; object-src 'none'";
         let sanitized = apply_resolved_origin_to_csp(
             leaky_base,
-            Some("https://pane.example.com"),
+            Some("https://dela.example.com"),
             false,
         );
         assert_eq!(
             sanitized,
-            "default-src 'self'; connect-src 'self' ipc: https://pane.example.com wss://pane.example.com; object-src 'none'"
+            "default-src 'self'; connect-src 'self' ipc: https://dela.example.com wss://dela.example.com; object-src 'none'"
         );
     }
 
@@ -448,7 +448,7 @@ mod tests {
         // Arbitrary public HTTP hosts MUST still be rejected even in debug/test builds
         for public_http in [
             "http://example.com:4100",
-            "http://pane.example.com",
+            "http://dela.example.com",
             "http://8.8.8.8:4100",
             "http://1.1.1.1:4100",
             "http://11.0.0.1:4100",

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { PlatformCapabilities } from '@pane/shared';
+import type { PlatformCapabilities } from '@dela/shared';
 import { AuthScreen } from './components/auth/AuthScreen.js';
 import { MinimalHomeView } from './components/views/MinimalHomeView.js';
 import {
@@ -35,16 +35,16 @@ import {
   getThemeOption,
   loadSavedTheme,
   saveAndApplyTheme,
-  type PaneTheme,
+  type DelaTheme,
 } from './lib/theme.js';
 
-function PaneAppContent() {
+function DelaAppContent() {
   const { user, loading } = useAuth();
-  const [requestedPaneId, setRequestedPaneId] = useState<string | null>(null);
+  const [requestedDelaId, setRequestedDelaId] = useState<string | null>(null);
   const [capabilities, setCapabilities] = useState<PlatformCapabilities | null>(null);
   const [realtimeStatus, setRealtimeStatus] =
     useState<RealtimeStatus>('disconnected');
-  const [theme, setTheme] = useState<PaneTheme>(() => loadSavedTheme());
+  const [theme, setTheme] = useState<DelaTheme>(() => loadSavedTheme());
 
   useEffect(() => {
     applyThemeToDocument(theme);
@@ -54,7 +54,7 @@ function PaneAppContent() {
     }
   }, [theme, capabilities?.os]);
 
-  function handleExplicitSelectTheme(next: PaneTheme) {
+  function handleExplicitSelectTheme(next: DelaTheme) {
     const applied = saveAndApplyTheme(next);
     setTheme(applied);
   }
@@ -67,16 +67,16 @@ function PaneAppContent() {
     void getPlatformCapabilities().then(setCapabilities);
   }, []);
 
-  // Listen for "Open Pane" requests emitted by the floating desktop Sticky Note overlay
+  // Listen for "Open Dela" requests emitted by the floating desktop Sticky Note overlay
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     void import('@tauri-apps/api/event').then(async ({ listen }) => {
       if (cancelled) return;
-      const fn = await listen<string>('pane:open-pane', (ev) => {
+      const fn = await listen<string>('dela:open-dela', (ev) => {
         if (ev.payload) {
-          setRequestedPaneId(ev.payload);
+          setRequestedDelaId(ev.payload);
         }
       });
       if (cancelled) {
@@ -125,7 +125,7 @@ function PaneAppContent() {
     }
 
     if (!user) {
-      setRequestedPaneId(null);
+      setRequestedDelaId(null);
       backgroundSync.stop();
       realtimeClient.disconnect();
       // NEVER wipe Android native Keystore/WorkManager here! During app startup (`loading=true`)
@@ -135,7 +135,7 @@ function PaneAppContent() {
         void clearLatestOverlayNote().catch(() => {});
         void hideStickyOverlay().catch(() => {});
         void import('@tauri-apps/api/event')
-          .then(({ emit }) => emit('pane:sticky-overlay-reset', {}))
+          .then(({ emit }) => emit('dela:sticky-overlay-reset', {}))
           .catch(() => {});
       }
       return unsubStatus;
@@ -303,7 +303,7 @@ function PaneAppContent() {
     return (
       <main className="auth-page">
         <div style={{ fontSize: 14, color: 'var(--text-secondary)' }}>
-          Restoring Pane session…
+          Restoring Dela session…
         </div>
       </main>
     );
@@ -321,8 +321,8 @@ function PaneAppContent() {
       theme={theme}
       onSelectTheme={handleExplicitSelectTheme}
       onToggleTheme={handleExplicitToggleTheme}
-      initialPaneId={requestedPaneId}
-      onConsumeInitialPane={() => setRequestedPaneId(null)}
+      initialDelaId={requestedDelaId}
+      onConsumeInitialDela={() => setRequestedDelaId(null)}
     />
   );
 }
@@ -330,7 +330,7 @@ function PaneAppContent() {
 export function App() {
   return (
     <AuthProvider>
-      <PaneAppContent />
+      <DelaAppContent />
     </AuthProvider>
   );
 }

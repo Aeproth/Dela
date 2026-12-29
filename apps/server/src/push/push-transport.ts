@@ -2,7 +2,7 @@ import type {
   DeviceTrustGrantRecord,
   PushProvider,
   StickyNoteRecord,
-} from '@pane/shared';
+} from '@dela/shared';
 import type { DeviceRepository, DeviceRow } from '../repositories/device-repository.js';
 import type { TrustGrantRepository } from '../repositories/trust-grant-repository.js';
 import { ApnsPushTransport } from './apns-provider.js';
@@ -12,11 +12,11 @@ export interface PushWakeupPayload {
   deviceId: string;
   ownerUserId: string;
   grantId: string;
-  paneId: string;
+  delaId: string;
   seq: number;
   actorId: string;
   senderDisplayName?: string;
-  reason: 'pane_ops' | 'wallpaper_change' | 'manual_sync';
+  reason: 'dela_ops' | 'wallpaper_change' | 'manual_sync';
   debounceMs: number;
   syncUpdatedAt?: string;
   deliveryId?: string;
@@ -163,7 +163,7 @@ export class FcmPushTransport implements PushTransport {
       type: 'device_surface_update',
       deviceId: payload.deviceId,
       grantId: payload.grantId,
-      paneId: payload.paneId,
+      delaId: payload.delaId,
       seq: String(payload.seq),
       actorId: payload.actorId,
       reason: payload.reason,
@@ -204,11 +204,11 @@ export class FcmPushTransport implements PushTransport {
         token: device.push_token,
         android: {
           priority: 'HIGH',
-          collapse_key: `pane_${payload.paneId}`,
+          collapse_key: `dela_${payload.delaId}`,
           ttl: `${ttlSeconds}s`,
         },
         // Data-only payload (no `notification` block) so Android invokes
-        // PaneFirebaseMessagingService.onMessageReceived even when backgrounded or swiped away,
+        // DelaFirebaseMessagingService.onMessageReceived even when backgrounded or swiped away,
         // which immediately enqueues an expedited WorkManager job. Privacy-first: no senderName
         // or signed image URL is embedded in FCM; the worker fetches over authenticated HTTPS.
         data,
@@ -239,7 +239,7 @@ export class FcmPushTransport implements PushTransport {
         delivered: false,
         queuedForReconnect: true,
         reason:
-          'FCM transport not configured on server (set PANE_FCM_SERVICE_ACCOUNT_PATH or PANE_FCM_SERVICE_ACCOUNT_JSON)',
+          'FCM transport not configured on server (set DELA_FCM_SERVICE_ACCOUNT_PATH or DELA_FCM_SERVICE_ACCOUNT_JSON)',
       };
     }
 
@@ -354,7 +354,7 @@ export class FcmPushTransport implements PushTransport {
           // Silent control message (never posts a user-visible notification) -> use NORMAL
           // priority so it never hurts Android's rolling 7-day high-priority FCM reputation.
           priority: 'NORMAL',
-          collapse_key: `pane_revoke_${params.grantId}`,
+          collapse_key: `dela_revoke_${params.grantId}`,
           ttl: '3600s',
         },
         data: {
@@ -376,11 +376,11 @@ export class FcmPushTransport implements PushTransport {
         token: device.push_token,
         android: {
           priority: 'HIGH',
-          collapse_key: `pane_sticky_${params.noteId}`,
+          collapse_key: `dela_sticky_${params.noteId}`,
           ttl: '86400s',
         },
         // Privacy-first wakeup only: never send message text or sender identity via Google FCM.
-        // The Android app fetches the note securely over authenticated HTTPS from Pane server.
+        // The Android app fetches the note securely over authenticated HTTPS from Dela server.
         data: {
           type: 'sticky_note_received',
           deviceId: device.id,
@@ -392,7 +392,7 @@ export class FcmPushTransport implements PushTransport {
 }
 
 /**
- * Coordinates surface update wakeups across all authorized devices linked to a Pane.
+ * Coordinates surface update wakeups across all authorized devices linked to a Dela.
  * Always persists pending sync state FIRST for offline recovery, uses an active WebSocket
  * immediately when connected (zero duplicate push), and routes to FCM (when configured)
  * to wake closed Android devices across different networks over the internet.
@@ -455,11 +455,11 @@ export class SurfacePushDispatcher {
     device: DeviceRow;
     ownerUserId: string;
     grantId: string;
-    paneId: string;
+    delaId: string;
     seq: number;
     actorId: string;
     senderDisplayName?: string;
-    reason: 'pane_ops' | 'wallpaper_change' | 'manual_sync';
+    reason: 'dela_ops' | 'wallpaper_change' | 'manual_sync';
     debounceMs?: number;
     deliveryId?: string;
     tempWallpaperId?: string;
@@ -470,20 +470,20 @@ export class SurfacePushDispatcher {
     expiresAt?: string | null;
   }): Promise<PushDispatchResult> {
     // Mark pending FIRST so offline devices always catch up cleanly with a monotonic sync marker
-    const syncUpdatedAt = this.devices.markPendingSync(params.device.id, params.paneId);
+    const syncUpdatedAt = this.devices.markPendingSync(params.device.id, params.delaId);
 
     const payload: PushWakeupPayload = {
       deviceId: params.device.id,
       ownerUserId: params.ownerUserId,
       grantId: params.grantId,
-      paneId: params.paneId,
+      delaId: params.delaId,
       seq: params.seq,
       actorId: params.actorId,
       ...(params.senderDisplayName ? { senderDisplayName: params.senderDisplayName } : {}),
       reason: params.reason,
       debounceMs: params.debounceMs ?? params.device.debounce_ms,
       syncUpdatedAt,
-      deliveryId: params.deliveryId ?? params.tempWallpaperId ?? `${params.paneId}:${params.seq}:${syncUpdatedAt}`,
+      deliveryId: params.deliveryId ?? params.tempWallpaperId ?? `${params.delaId}:${params.seq}:${syncUpdatedAt}`,
       ...(params.tempWallpaperId ? { tempWallpaperId: params.tempWallpaperId } : {}),
       ...(params.tempWallpaperVersion !== undefined
         ? { tempWallpaperVersion: params.tempWallpaperVersion }
@@ -568,11 +568,11 @@ export class SurfacePushDispatcher {
   }
 
   /**
-   * Explicit manual "Send Pane" delivery to all active one-time-approved devices
+   * Explicit manual "Send Dela" delivery to all active one-time-approved devices
    * owned by `recipientUserId` for sender `actorId`.
    */
-  public async sendPaneToAuthorizedDevices(params: {
-    paneId: string;
+  public async sendDelaToAuthorizedDevices(params: {
+    delaId: string;
     actorId: string;
     senderDisplayName?: string;
     recipientUserId: string;
@@ -604,14 +604,14 @@ export class SurfacePushDispatcher {
     } | null;
   }): Promise<Array<{ target: ReturnType<TrustGrantRepository['findActiveTargetsForManualSend']>[number]; result: PushDispatchResult; tempWallpaper?: { id: string; version: number; originalAssetId: string | null; originalWallpaperVersion: number; durationMs?: number; expiresAt?: string | null; skipDispatch?: boolean; alreadyPending?: boolean; alreadyFinalizedAs?: 'applied' | 'declined' | 'superseded' } | null }>> {
     const targets = this.trustGrants.findActiveTargetsForManualSend({
-      paneId: params.paneId,
+      delaId: params.delaId,
       actorUserId: params.actorId,
       recipientUserId: params.recipientUserId,
     });
 
     for (const target of targets) {
-      // Only bind if the grant has never been bound yet; never silently move an existing grant to another Pane
-      this.trustGrants.bindGrantToPaneIfUnbound(target.grantId, params.paneId);
+      // Only bind if the grant has never been bound yet; never silently move an existing grant to another Dela
+      this.trustGrants.bindGrantToDelaIfUnbound(target.grantId, params.delaId);
     }
 
     return Promise.all(
@@ -645,7 +645,7 @@ export class SurfacePushDispatcher {
           device: target.device,
           ownerUserId: target.ownerUserId,
           grantId: target.grantId,
-          paneId: params.paneId,
+          delaId: params.delaId,
           seq: params.seq,
           actorId: params.actorId,
           ...(params.senderDisplayName ? { senderDisplayName: params.senderDisplayName } : {}),
@@ -668,14 +668,14 @@ export class SurfacePushDispatcher {
     );
   }
 
-  public async notifyAuthorizedDevicesForPane(params: {
-    paneId: string;
+  public async notifyAuthorizedDevicesForDela(params: {
+    delaId: string;
     actorId: string;
     seq: number;
-    reason: 'pane_ops' | 'wallpaper_change' | 'manual_sync';
+    reason: 'dela_ops' | 'wallpaper_change' | 'manual_sync';
   }): Promise<PushDispatchResult[]> {
-    const targets = this.trustGrants.findActiveTargetsForPaneEdit(
-      params.paneId,
+    const targets = this.trustGrants.findActiveTargetsForDelaEdit(
+      params.delaId,
       params.actorId,
     );
 
@@ -685,7 +685,7 @@ export class SurfacePushDispatcher {
           device: target.device,
           ownerUserId: target.ownerUserId,
           grantId: target.grantId,
-          paneId: target.paneId,
+          delaId: target.delaId,
           seq: params.seq,
           actorId: params.actorId,
           reason: params.reason,

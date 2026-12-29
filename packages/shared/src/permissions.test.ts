@@ -1,35 +1,35 @@
 import { describe, expect, it } from 'vitest';
 import {
-  canDrawOnPane,
+  canDrawOnDela,
   canManageMembers,
   canModifyWallpaper,
   canRemoteUpdateDevice,
-  canSendStickyToPane,
-  canViewPane,
+  canSendStickyToDela,
+  canViewDela,
 } from './permissions.js';
 
 describe('permissions matrix', () => {
   it('denies all actions to non-members', () => {
-    expect(canViewPane(null)).toBe(false);
-    expect(canDrawOnPane(null)).toBe(false);
-    expect(canSendStickyToPane(null)).toBe(false);
+    expect(canViewDela(null)).toBe(false);
+    expect(canDrawOnDela(null)).toBe(false);
+    expect(canSendStickyToDela(null)).toBe(false);
     expect(canModifyWallpaper(null)).toBe(false);
     expect(canManageMembers(null)).toBe(false);
   });
 
   it('enforces viewer vs sticky_only vs editor vs owner capabilities', () => {
     const viewer = { role: 'viewer' as const, canChangeWallpaper: false };
-    expect(canViewPane(viewer)).toBe(true);
-    expect(canDrawOnPane(viewer)).toBe(false);
-    expect(canSendStickyToPane(viewer)).toBe(false);
+    expect(canViewDela(viewer)).toBe(true);
+    expect(canDrawOnDela(viewer)).toBe(false);
+    expect(canSendStickyToDela(viewer)).toBe(false);
     expect(canModifyWallpaper(viewer)).toBe(false);
 
     const sticky = { role: 'sticky_only' as const, canChangeWallpaper: false };
-    expect(canDrawOnPane(sticky)).toBe(false);
-    expect(canSendStickyToPane(sticky)).toBe(true);
+    expect(canDrawOnDela(sticky)).toBe(false);
+    expect(canSendStickyToDela(sticky)).toBe(true);
 
     const editorNoWall = { role: 'editor' as const, canChangeWallpaper: false };
-    expect(canDrawOnPane(editorNoWall)).toBe(true);
+    expect(canDrawOnDela(editorNoWall)).toBe(true);
     expect(canModifyWallpaper(editorNoWall)).toBe(false);
 
     const editorWithWall = { role: 'editor' as const, canChangeWallpaper: true };

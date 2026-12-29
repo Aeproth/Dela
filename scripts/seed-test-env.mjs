@@ -1,24 +1,24 @@
 /**
- * Idempotent local test-data seeder for the isolated Pane test server (port 4100).
+ * Idempotent local test-data seeder for the isolated Dela test server (port 4100).
  * SAFETY: Strictly refuses port 4000 so it can NEVER touch the active production server.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 
-const baseUrl = (process.env.PANE_TEST_SERVER_URL || 'http://127.0.0.1:4100').replace(/\/$/, '');
+const baseUrl = (process.env.DELA_TEST_SERVER_URL || 'http://127.0.0.1:4100').replace(/\/$/, '');
 const parsed = new URL(baseUrl);
 if (parsed.port === '4000' || (!parsed.port && parsed.hostname === '127.0.0.1')) {
   console.error('SAFETY ABORT: Refusing to seed port 4000 (production server).');
   process.exit(2);
 }
 
-const outPath = process.env.PANE_TEST_ACCOUNTS_FILE || '';
-const TEST_PASSWORD = process.env.PANE_TEST_DEFAULT_PASSWORD || 'test123';
+const outPath = process.env.DELA_TEST_ACCOUNTS_FILE || '';
+const TEST_PASSWORD = process.env.DELA_TEST_DEFAULT_PASSWORD || 'test123';
 
 const ACCOUNTS = [
-  { username: 'mobil', email: 'test_android@pane.local', displayName: 'Mobil' },
-  { username: 'windows', email: 'test_windows@pane.local', displayName: 'Windows' },
-  { username: 'test_delete', email: 'test_delete@pane.local', displayName: 'Test Disposable Account', password: process.env.PANE_TEST_DELETE_PASSWORD || 'PaneTestLocal123!' },
+  { username: 'mobil', email: 'test_android@dela.local', displayName: 'Mobil' },
+  { username: 'windows', email: 'test_windows@dela.local', displayName: 'Windows' },
+  { username: 'test_delete', email: 'test_delete@dela.local', displayName: 'Test Disposable Account', password: process.env.DELA_TEST_DELETE_PASSWORD || 'DelaTestLocal123!' },
 ];
 
 async function reqJson(method, urlPath, { token, body } = {}) {
@@ -108,14 +108,14 @@ async function main() {
   await ensureFriends(androidUser, winUser);
   await ensureFriends(androidUser, delUser);
 
-  // Create shared 1:1 Pane between test_android and test_windows
-  const paneRes = await reqJson('POST', `/api/panes/with-friend/${winUser.user.id}`, {
+  // Create shared 1:1 Dela between test_android and test_windows
+  const delaRes = await reqJson('POST', `/api/delas/with-friend/${winUser.user.id}`, {
     token: androidUser.tokens.accessToken,
   });
-  const sharedPane = paneRes.json?.pane;
+  const sharedDela = delaRes.json?.dela;
 
-  if (sharedPane && (sharedPane.ops?.length ?? 0) === 0) {
-    await reqJson('POST', `/api/panes/${sharedPane.id}/ops`, {
+  if (sharedDela && (sharedDela.ops?.length ?? 0) === 0) {
+    await reqJson('POST', `/api/delas/${sharedDela.id}/ops`, {
       token: winUser.tokens.accessToken,
       body: {
         ops: [
@@ -129,8 +129,8 @@ async function main() {
                 id: 'seed-sticky-obj-1',
                 type: 'sticky_note',
                 authorId: winUser.user.id,
-                title: 'Welcome to Pane Test',
-                content: 'Draw back or tap Send Pane to test!',
+                title: 'Welcome to Dela Test',
+                content: 'Draw back or tap Send Dela to test!',
                 colorTheme: 'cream',
                 backgroundColor: null,
                 textColor: null,
@@ -164,7 +164,7 @@ async function main() {
       token: winUser.tokens.accessToken,
       body: {
         recipientId: androidUser.user.id,
-        paneId: sharedPane?.id ?? null,
+        delaId: sharedDela?.id ?? null,
         textContent: 'Starter test sticky note from Test Windows!',
         colorTheme: 'sky',
         drawingOps: [],
@@ -183,7 +183,7 @@ async function main() {
       displayName: a.displayName,
       userId: users[a.username].user.id,
     })),
-    sharedPaneId: sharedPane?.id ?? null,
+    sharedDelaId: sharedDela?.id ?? null,
   };
 
   if (outPath) {

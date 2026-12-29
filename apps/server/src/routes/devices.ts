@@ -3,12 +3,12 @@ import {
   deviceSyncAckSchema,
   registerDeviceSchema,
   updateDevicePushTokenSchema,
-} from '@pane/shared';
+} from '@dela/shared';
 import type { SurfacePushDispatcher } from '../push/push-transport.js';
 import type { RealtimeWsHub } from '../realtime/ws-hub.js';
 import type { DeviceRepository } from '../repositories/device-repository.js';
 import type { FriendRepository } from '../repositories/friend-repository.js';
-import type { PaneRepository } from '../repositories/pane-repository.js';
+import type { DelaRepository } from '../repositories/dela-repository.js';
 import type { SessionRepository } from '../repositories/session-repository.js';
 import type { TrustGrantRepository } from '../repositories/trust-grant-repository.js';
 import type { WallpaperLifecycleRepository } from '../repositories/wallpaper-lifecycle-repository.js';
@@ -19,7 +19,7 @@ interface DeviceRouteDeps {
   friends: FriendRepository;
   sessions?: SessionRepository;
   trustGrants?: TrustGrantRepository;
-  panes?: PaneRepository;
+  delas?: DelaRepository;
   wallpapers?: WallpaperLifecycleRepository;
   wsHub: RealtimeWsHub;
   surfaceDispatcher?: SurfacePushDispatcher;
@@ -248,15 +248,15 @@ export function registerDeviceRoutes(
         });
         for (const rec of newlyReceived) {
           const notifyIds = new Set<string>([rec.senderUserId]);
-          if (deps.panes) {
-            for (const m of deps.panes.listMembers(rec.paneId)) {
+          if (deps.delas) {
+            for (const m of deps.delas.listMembers(rec.delaId)) {
               if (m.userId !== userId) notifyIds.add(m.userId);
             }
           }
           if (notifyIds.size > 0) {
             deps.wsHub.notifyDeliveryStatus(Array.from(notifyIds), {
-              paneId: rec.paneId,
-              seq: rec.paneSeq,
+              delaId: rec.delaId,
+              seq: rec.delaSeq,
               recipientUserId: userId,
               deviceId: id,
               ...(deviceRow ? { deviceName: deviceRow.device_name } : {}),
@@ -288,9 +288,9 @@ export function registerDeviceRoutes(
         });
       }
 
-      // H-02: Verify caller is a member of `paneId` before mutating sync state or broadcasting
-      if (deps.panes && !deps.panes.findByIdForUser(parsed.data.paneId, userId)) {
-        return reply.code(404).send({ error: 'Pane not found' });
+      // H-02: Verify caller is a member of `delaId` before mutating sync state or broadcasting
+      if (deps.delas && !deps.delas.findByIdForUser(parsed.data.delaId, userId)) {
+        return reply.code(404).send({ error: 'Dela not found' });
       }
 
       const deviceCheck = deps.devices.findActiveRawById(id);
@@ -303,17 +303,17 @@ export function registerDeviceRoutes(
       let temporaryWallpaper = null;
       let alreadyApplied = false;
       if (deps.wallpapers) {
-        const latestPending = deps.wallpapers.findLatestPendingForDevicePane(
+        const latestPending = deps.wallpapers.findLatestPendingForDeviceDela(
           id,
-          parsed.data.paneId,
+          parsed.data.delaId,
         );
         const fallbackTempId =
-          latestPending && latestPending.paneSeq <= parsed.data.appliedSeq
+          latestPending && latestPending.delaSeq <= parsed.data.appliedSeq
             ? latestPending.id
             : null;
         const targetTempId = parsed.data.tempWallpaperId ?? fallbackTempId;
         if (targetTempId) {
-          const scope = { expectedDeviceId: id, expectedPaneId: parsed.data.paneId };
+          const scope = { expectedDeviceId: id, expectedDelaId: parsed.data.delaId };
           if (parsed.data.status === 'superseded') {
             const supRes = deps.wallpapers.markSuperseded(
               targetTempId,
@@ -371,14 +371,14 @@ export function registerDeviceRoutes(
         if (temporaryWallpaper) {
           notifyUserIds.add(temporaryWallpaper.senderUserId);
         }
-        if (deps.panes) {
-          for (const m of deps.panes.listMembers(parsed.data.paneId)) {
+        if (deps.delas) {
+          for (const m of deps.delas.listMembers(parsed.data.delaId)) {
             notifyUserIds.add(m.userId);
           }
         }
         const deviceRow = deps.devices.findActiveRawById(id);
         deps.wsHub.notifyDeliveryStatus(Array.from(notifyUserIds), {
-          paneId: parsed.data.paneId,
+          delaId: parsed.data.delaId,
           seq: parsed.data.appliedSeq,
           recipientUserId: userId,
           deviceId: id,

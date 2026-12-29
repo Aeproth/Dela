@@ -15,8 +15,8 @@ import {
   type CanvasOp,
   type StrokeObject,
   type WsServerMessage,
-} from '@pane/shared';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+} from '@dela/shared';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 
 interface TestUser {
   id: string;
@@ -157,16 +157,16 @@ function makeStroke(
   };
 }
 
-describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & Sticky Notes', () => {
+describe('Dela Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & Sticky Notes', () => {
   let tempDir: string;
-  let server: BuiltPaneServer;
+  let server: BuiltDelaServer;
   let baseUrl: string;
   let baseWsUrl: string;
 
   async function bootServer(overrides: Record<string, unknown> = {}) {
     server = await buildApp({
       dataDir: tempDir,
-      dbPath: path.join(tempDir, 'pane.db'),
+      dbPath: path.join(tempDir, 'dela.db'),
       uploadsDir: path.join(tempDir, 'uploads'),
       authRateLimitMax: 200,
       ...overrides,
@@ -227,7 +227,7 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
   }
 
   beforeEach(async () => {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-phase3-'));
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-phase3-'));
     await bootServer();
   });
 
@@ -237,7 +237,7 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
   });
 
   it('rejects unauthenticated and tampered WebSocket handshakes and enforces WS rate limits & payload caps', async () => {
-    const alice = await register('alice_sec', 'alice_sec@pane.test', 'Alice');
+    const alice = await register('alice_sec', 'alice_sec@dela.test', 'Alice');
 
     expect(await expectWsRejected(baseWsUrl)).toBe(401);
     expect(await expectWsRejected(baseWsUrl, 'not.a.valid.jwt')).toBe(401);
@@ -274,9 +274,9 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
   });
 
   it('supports friend search, requests, decline/resend, invite codes, removal, blocking, and reporting', async () => {
-    const alice = await register('alice', 'alice@pane.test', 'Alice Wonder');
-    const bob = await register('bob', 'bob@pane.test', 'Bob Builder');
-    const charlie = await register('charlie', 'charlie@pane.test', 'Charlie');
+    const alice = await register('alice', 'alice@dela.test', 'Alice Wonder');
+    const bob = await register('bob', 'bob@dela.test', 'Bob Builder');
+    const charlie = await register('charlie', 'charlie@dela.test', 'Charlie');
 
     // Search finds Bob
     const searchRes = await fetch(`${baseUrl}/api/users/search?q=bob`, {
@@ -407,12 +407,12 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
   });
 
   it('synchronizes real-time drawings, presence, simultaneous edits, collaborator-safe undo/redo, and server-side permission revocation across two simultaneous WebSocket clients', async () => {
-    const alice = await register('alice_rt', 'alice_rt@pane.test', 'Alice');
-    const bob = await register('bob_rt', 'bob_rt@pane.test', 'Bob');
-    const charlie = await register('charlie_rt', 'charlie_rt@pane.test', 'Charlie');
+    const alice = await register('alice_rt', 'alice_rt@dela.test', 'Alice');
+    const bob = await register('bob_rt', 'bob_rt@dela.test', 'Bob');
+    const charlie = await register('charlie_rt', 'charlie_rt@dela.test', 'Charlie');
 
-    // Alice creates a private pane
-    const createPane = await fetch(`${baseUrl}/api/panes`, {
+    // Alice creates a private dela
+    const createDela = await fetch(`${baseUrl}/api/delas`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -420,10 +420,10 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
       },
       body: JSON.stringify({ title: 'Shared Wall', kind: 'blank', aspectRatio: '9:16' }),
     });
-    const { pane } = (await createPane.json()) as { pane: { id: string } };
+    const { dela } = (await createDela.json()) as { dela: { id: string } };
 
     // Alice CANNOT invite Bob before they are friends!
-    const nonFriendInvite = await fetch(`${baseUrl}/api/panes/${pane.id}/members`, {
+    const nonFriendInvite = await fetch(`${baseUrl}/api/delas/${dela.id}/members`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -435,7 +435,7 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
 
     // Become friends and invite Bob as editor
     await makeFriends(alice, bob);
-    const inviteBob = await fetch(`${baseUrl}/api/panes/${pane.id}/members`, {
+    const inviteBob = await fetch(`${baseUrl}/api/delas/${dela.id}/members`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -451,8 +451,8 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
     const wsCharlie = await connectWs(baseWsUrl, charlie.accessToken);
 
     try {
-      // Unauthorized Charlie MUST be blocked from joining or editing Alice's pane
-      wsCharlie.send({ type: 'join_pane', paneId: pane.id, lastSeq: 0 });
+      // Unauthorized Charlie MUST be blocked from joining or editing Alice's dela
+      wsCharlie.send({ type: 'join_dela', delaId: dela.id, lastSeq: 0 });
       const charlieJoinErr = await wsCharlie.waitFor(
         (m) => m.type === 'error' && m.code === 'FORBIDDEN',
       );
@@ -460,7 +460,7 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
 
       wsCharlie.send({
         type: 'submit_ops',
-        paneId: pane.id,
+        delaId: dela.id,
         ops: [
           {
             opId: 'charlie-op',
@@ -478,13 +478,13 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
       );
       expect(charlieSubmitErr.type).toBe('error');
 
-      // Alice and Bob join the same Pane room simultaneously
-      wsAlice.send({ type: 'join_pane', paneId: pane.id, lastSeq: 0 });
-      await wsAlice.waitFor((m) => m.type === 'pane_joined');
+      // Alice and Bob join the same Dela room simultaneously
+      wsAlice.send({ type: 'join_dela', delaId: dela.id, lastSeq: 0 });
+      await wsAlice.waitFor((m) => m.type === 'dela_joined');
 
-      wsBob.send({ type: 'join_pane', paneId: pane.id, lastSeq: 0 });
-      const bobJoined = await wsBob.waitFor((m) => m.type === 'pane_joined');
-      if (bobJoined.type !== 'pane_joined') throw new Error('Expected pane_joined');
+      wsBob.send({ type: 'join_dela', delaId: dela.id, lastSeq: 0 });
+      const bobJoined = await wsBob.waitFor((m) => m.type === 'dela_joined');
+      if (bobJoined.type !== 'dela_joined') throw new Error('Expected dela_joined');
       expect(bobJoined.presence.map((p) => p.userId).sort()).toEqual(
         [alice.id, bob.id].sort(),
       );
@@ -497,7 +497,7 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
 
       // Alice sends live_stroke preview -> Bob sees it in real time!
       const strokeA = makeStroke('stroke-a1', alice.id, '#ff2d55');
-      wsAlice.send({ type: 'live_stroke', paneId: pane.id, stroke: strokeA });
+      wsAlice.send({ type: 'live_stroke', delaId: dela.id, stroke: strokeA });
       const bobLivePreview = await wsBob.waitFor(
         (m) => m.type === 'live_stroke_update' && m.userId === alice.id,
       );
@@ -510,7 +510,7 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
 
       wsAlice.send({
         type: 'submit_ops',
-        paneId: pane.id,
+        delaId: dela.id,
         ops: [
           {
             opId: 'op-a1',
@@ -525,7 +525,7 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
 
       wsBob.send({
         type: 'submit_ops',
-        paneId: pane.id,
+        delaId: dela.id,
         ops: [
           {
             opId: 'op-b1',
@@ -553,7 +553,7 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
       // Collaborator-safe Undo: Alice undoes stroke A1 -> Bob sees A1 removed while B1 stays!
       let idN = 0;
       const undoA = buildUndoOps(histA, {
-        paneId: pane.id,
+        delaId: dela.id,
         actorId: alice.id,
         createId: () => `undo-a-${++idN}`,
       });
@@ -561,7 +561,7 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
 
       wsAlice.send({
         type: 'submit_ops',
-        paneId: pane.id,
+        delaId: dela.id,
         ops: undoA.ops.map((o) => ({
           opId: o.opId,
           clientOpId: o.clientOpId,
@@ -578,12 +578,12 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
       );
 
       // Verify state in server DB: ONLY stroke-b1 visible
-      const stateAfterUndo = await fetch(`${baseUrl}/api/panes/${pane.id}`, {
+      const stateAfterUndo = await fetch(`${baseUrl}/api/delas/${dela.id}`, {
         headers: { Authorization: `Bearer ${bob.accessToken}` },
       });
       const reducedAfterUndo = reduceCanvasOps(
-        pane.id,
-        (await stateAfterUndo.json()).pane.ops as CanvasOp[],
+        dela.id,
+        (await stateAfterUndo.json()).dela.ops as CanvasOp[],
       );
       expect(getVisibleCanvasObjects(reducedAfterUndo).map((o) => o.id)).toEqual([
         strokeB.id,
@@ -591,13 +591,13 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
 
       // Alice redoes stroke A1 -> Bob receives restore_object and BOTH strokes are visible!
       const redoA = buildRedoOps(histA, {
-        paneId: pane.id,
+        delaId: dela.id,
         actorId: alice.id,
         createId: () => `redo-a-${++idN}`,
       });
       wsAlice.send({
         type: 'submit_ops',
-        paneId: pane.id,
+        delaId: dela.id,
         ops: redoA.ops.map((o) => ({
           opId: o.opId,
           clientOpId: o.clientOpId,
@@ -614,7 +614,7 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
 
       // Permission downgrade live enforcement: Alice downgrades Bob from editor -> viewer
       const downgradeRes = await fetch(
-        `${baseUrl}/api/panes/${pane.id}/members/${bob.id}`,
+        `${baseUrl}/api/delas/${dela.id}/members/${bob.id}`,
         {
           method: 'PATCH',
           headers: {
@@ -629,7 +629,7 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
       const permUpdate = await wsBob.waitFor((m) => m.type === 'permission_updated');
       expect(permUpdate).toMatchObject({
         type: 'permission_updated',
-        paneId: pane.id,
+        delaId: dela.id,
         role: 'viewer',
       });
 
@@ -637,7 +637,7 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
       const prevBobLen = wsBob.messages.length;
       wsBob.send({
         type: 'submit_ops',
-        paneId: pane.id,
+        delaId: dela.id,
         ops: [
           {
             opId: 'bob-denied-op',
@@ -655,7 +655,7 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
       );
       expect(bobDeniedWs.type).toBe('error');
 
-      const bobDeniedRest = await fetch(`${baseUrl}/api/panes/${pane.id}/ops`, {
+      const bobDeniedRest = await fetch(`${baseUrl}/api/delas/${dela.id}/ops`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -689,7 +689,7 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
       const revoked = await wsBob.waitFor((m) => m.type === 'permission_revoked');
       expect(revoked).toMatchObject({
         type: 'permission_revoked',
-        paneId: pane.id,
+        delaId: dela.id,
       });
 
       // Avoid unused var warning
@@ -702,21 +702,21 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
   });
 
   it('recovers cleanly from offline disconnection, syncs missed ops, deduplicates retries, and persists across server restart', async () => {
-    const alice = await register('alice_off', 'alice_off@pane.test', 'Alice');
-    const bob = await register('bob_off', 'bob_off@pane.test', 'Bob');
+    const alice = await register('alice_off', 'alice_off@dela.test', 'Alice');
+    const bob = await register('bob_off', 'bob_off@dela.test', 'Bob');
     await makeFriends(alice, bob);
 
-    const createPane = await fetch(`${baseUrl}/api/panes`, {
+    const createDela = await fetch(`${baseUrl}/api/delas`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${alice.accessToken}`,
       },
-      body: JSON.stringify({ title: 'Offline Sync Pane', kind: 'blank' }),
+      body: JSON.stringify({ title: 'Offline Sync Dela', kind: 'blank' }),
     });
-    const { pane } = (await createPane.json()) as { pane: { id: string } };
+    const { dela } = (await createDela.json()) as { dela: { id: string } };
 
-    await fetch(`${baseUrl}/api/panes/${pane.id}/members`, {
+    await fetch(`${baseUrl}/api/delas/${dela.id}/members`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -729,16 +729,16 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
     let wsBob = await connectWs(baseWsUrl, bob.accessToken);
 
     try {
-      wsAlice.send({ type: 'join_pane', paneId: pane.id, lastSeq: 0 });
-      await wsAlice.waitFor((m) => m.type === 'pane_joined');
-      wsBob.send({ type: 'join_pane', paneId: pane.id, lastSeq: 0 });
-      await wsBob.waitFor((m) => m.type === 'pane_joined');
+      wsAlice.send({ type: 'join_dela', delaId: dela.id, lastSeq: 0 });
+      await wsAlice.waitFor((m) => m.type === 'dela_joined');
+      wsBob.send({ type: 'join_dela', delaId: dela.id, lastSeq: 0 });
+      await wsBob.waitFor((m) => m.type === 'dela_joined');
 
       // Initial op seq 1 synced to both
       const s1 = makeStroke('s1', alice.id);
       wsAlice.send({
         type: 'submit_ops',
-        paneId: pane.id,
+        delaId: dela.id,
         ops: [
           {
             opId: 'op-1',
@@ -761,7 +761,7 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
       const s3 = makeStroke('s3', alice.id);
       wsAlice.send({
         type: 'submit_ops',
-        paneId: pane.id,
+        delaId: dela.id,
         ops: [
           {
             opId: 'op-2',
@@ -785,9 +785,9 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
 
       // Bob reconnects with his stale bobLastSeq -> receives Alice's missed ops [s2, s3] immediately!
       wsBob = await connectWs(baseWsUrl, bob.accessToken);
-      wsBob.send({ type: 'join_pane', paneId: pane.id, lastSeq: bobLastSeq });
-      const rejoined = await wsBob.waitFor((m) => m.type === 'pane_joined');
-      if (rejoined.type !== 'pane_joined') throw new Error('expected pane_joined');
+      wsBob.send({ type: 'join_dela', delaId: dela.id, lastSeq: bobLastSeq });
+      const rejoined = await wsBob.waitFor((m) => m.type === 'dela_joined');
+      if (rejoined.type !== 'dela_joined') throw new Error('expected dela_joined');
       expect(rejoined.missedOps.map((o) => o.targetObjectId)).toEqual(['s2', 's3']);
 
       // Bob flushes his offline queued op (s4) TWICE (simulating network duplicate retry!)
@@ -799,7 +799,7 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
         targetObjectId: s4.id,
         payload: { object: s4 },
       };
-      wsBob.send({ type: 'submit_ops', paneId: pane.id, ops: [offlineOp] });
+      wsBob.send({ type: 'submit_ops', delaId: dela.id, ops: [offlineOp] });
       const aliceGotS4 = await wsAlice.waitFor(
         (m) => m.type === 'ops_broadcast' && m.ops.some((o) => o.targetObjectId === 's4'),
       );
@@ -808,7 +808,7 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
 
       // Duplicate submission with SAME clientOpId MUST NOT increment seq or duplicate op
       const bobLenBeforeDup = wsBob.messages.length;
-      wsBob.send({ type: 'submit_ops', paneId: pane.id, ops: [offlineOp] });
+      wsBob.send({ type: 'submit_ops', delaId: dela.id, ops: [offlineOp] });
       const dupAck = await wsBob.waitFor(
         (m) => m.type === 'ops_broadcast',
         5000,
@@ -824,15 +824,15 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
       await server.close();
       await bootServer();
 
-      const afterRestart = await fetch(`${baseUrl}/api/panes/${pane.id}`, {
+      const afterRestart = await fetch(`${baseUrl}/api/delas/${dela.id}`, {
         headers: { Authorization: `Bearer ${alice.accessToken}` },
       });
-      const restoredOps = (await afterRestart.json()).pane.ops as CanvasOp[];
+      const restoredOps = (await afterRestart.json()).dela.ops as CanvasOp[];
       expect(restoredOps).toHaveLength(4);
 
       const finalState = restoredOps.reduce(
         applyCanvasOp,
-        createEmptyCanvasState(pane.id),
+        createEmptyCanvasState(dela.id),
       );
       expect(getVisibleCanvasObjects(finalState).map((o) => o.id)).toEqual([
         's1',
@@ -847,9 +847,9 @@ describe('Pane Server — Phase 3 Social, Real-Time WebSockets, Offline Sync & S
   });
 
   it('delivers Sticky Notes with permissions, offline queuing, real-time WS push, and read receipts without modifying wallpapers', async () => {
-    const alice = await register('alice_sn', 'alice_sn@pane.test', 'Alice');
-    const bob = await register('bob_sn', 'bob_sn@pane.test', 'Bob');
-    const stranger = await register('stranger_sn', 'stranger_sn@pane.test', 'Stranger');
+    const alice = await register('alice_sn', 'alice_sn@dela.test', 'Alice');
+    const bob = await register('bob_sn', 'bob_sn@dela.test', 'Bob');
+    const stranger = await register('stranger_sn', 'stranger_sn@dela.test', 'Stranger');
 
     // Stranger CANNOT send a sticky note to Bob!
     const deniedNote = await fetch(`${baseUrl}/api/sticky-notes`, {

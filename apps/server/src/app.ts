@@ -7,7 +7,7 @@ import {
   loadConfig,
   type ServerConfig,
 } from './config.js';
-import { PaneDatabase } from './db/database.js';
+import { DelaDatabase } from './db/database.js';
 import {
   ApnsAuthProvider,
   ApnsPushTransport,
@@ -25,7 +25,7 @@ import { AssetRepository } from './repositories/asset-repository.js';
 import { CanvasOpRepository } from './repositories/canvas-op-repository.js';
 import { DeviceRepository } from './repositories/device-repository.js';
 import { FriendRepository } from './repositories/friend-repository.js';
-import { PaneRepository } from './repositories/pane-repository.js';
+import { DelaRepository } from './repositories/dela-repository.js';
 import { SessionRepository } from './repositories/session-repository.js';
 import { StickyNoteRepository } from './repositories/sticky-note-repository.js';
 import { TrustGrantRepository } from './repositories/trust-grant-repository.js';
@@ -40,7 +40,7 @@ import { registerDeviceRoutes } from './routes/devices.js';
 import { registerFriendRoutes } from './routes/friends.js';
 import { registerHealthRoutes } from './routes/health.js';
 import { LEGAL_HTML_CSP, registerLegalRoutes } from './routes/legal.js';
-import { registerPaneRoutes } from './routes/panes.js';
+import { registerDelaRoutes } from './routes/delas.js';
 import { registerProfileRoutes } from './routes/profile.js';
 import { registerStickyNoteRoutes } from './routes/sticky-notes.js';
 import { registerTrustGrantRoutes } from './routes/trust-grants.js';
@@ -51,9 +51,9 @@ import { buildFastifyTrustProxyOption } from './security/trust-proxy.js';
 import { WsTicketStore } from './security/ws-ticket-store.js';
 import { LocalMediaStorage } from './storage/media-storage.js';
 
-export interface BuiltPaneServer {
+export interface BuiltDelaServer {
   app: FastifyInstance;
-  db: PaneDatabase;
+  db: DelaDatabase;
   config: ServerConfig;
   wsHub: RealtimeWsHub;
   wsTickets: WsTicketStore;
@@ -70,7 +70,7 @@ export interface BuildAppOptions {
 export async function buildApp(
   configOverrides: Partial<ServerConfig> = {},
   options: BuildAppOptions = {},
-): Promise<BuiltPaneServer> {
+): Promise<BuiltDelaServer> {
   const config = loadConfig(configOverrides);
   const isTestRuntime =
     Boolean(process.env.VITEST) || process.env.NODE_ENV === 'test';
@@ -94,14 +94,14 @@ export async function buildApp(
       config.isTestMode && apnsAuthProvider.isConfigured() && !apnsAuthConfig.useSandbox,
   });
 
-  const db = new PaneDatabase(config.dbPath);
+  const db = new DelaDatabase(config.dbPath);
   const storage = new LocalMediaStorage(config.uploadsDir);
 
   const users = new UserRepository(db);
   const sessions = new SessionRepository(db, options.now);
   const assets = new AssetRepository(db);
   const friends = new FriendRepository(db, options.now);
-  const panes = new PaneRepository(db);
+  const delas = new DelaRepository(db);
   const canvasOps = new CanvasOpRepository(db);
   const stickyNotes = new StickyNoteRepository(db, options.now);
   const devices = new DeviceRepository(db);
@@ -121,7 +121,7 @@ export async function buildApp(
     users,
     sessions,
     wsTickets,
-    panes,
+    delas,
     canvasOps,
     assets,
     stickyNotes,
@@ -160,8 +160,8 @@ export async function buildApp(
   );
 
   // Note: Live in-app collaboration (ops_broadcast) stays active inside wsHub,
-  // while remote OS wallpaper updates are dispatched strictly on manual "Send Pane"
-  // (POST /api/panes/:id/send) or when approving a pending Send Pane request.
+  // while remote OS wallpaper updates are dispatched strictly on manual "Send Dela"
+  // (POST /api/delas/:id/send) or when approving a pending Send Dela request.
 
   const app = Fastify({
     logger: false,
@@ -183,7 +183,7 @@ export async function buildApp(
     },
     credentials: true,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Pane-Refresh-Token'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Dela-Refresh-Token'],
   });
 
   await app.register(multipart, {
@@ -287,7 +287,7 @@ export async function buildApp(
     friends,
     sessions,
     trustGrants,
-    panes,
+    delas,
     wallpapers,
     wsHub,
     surfaceDispatcher,
@@ -297,15 +297,15 @@ export async function buildApp(
     devices,
     trustGrants,
     friends,
-    panes,
+    delas,
     wallpapers,
     wsHub,
     surfaceDispatcher,
     requireAuth,
   });
-  registerPaneRoutes(app, {
+  registerDelaRoutes(app, {
     config,
-    panes,
+    delas,
     canvasOps,
     assets,
     storage,
@@ -331,7 +331,7 @@ export async function buildApp(
   registerStickyNoteRoutes(app, {
     stickyNotes,
     friends,
-    panes,
+    delas,
     assets,
     storage,
     wsHub,

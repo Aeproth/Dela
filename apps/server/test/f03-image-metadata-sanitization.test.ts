@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import { afterEach, describe, expect, it } from 'vitest';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 import {
   assertMetadataStripped,
   parseExifOrientation,
@@ -15,7 +15,7 @@ function buildMultipart(
   contentType: string,
   content: Buffer,
 ): { payload: Buffer; boundary: string } {
-  const boundary = `----PaneF03Boundary${crypto.randomBytes(6).toString('hex')}`;
+  const boundary = `----DelaF03Boundary${crypto.randomBytes(6).toString('hex')}`;
   const header = Buffer.from(
     `--${boundary}\r\n` +
       `Content-Disposition: form-data; name="file"; filename="${filename}"\r\n` +
@@ -255,19 +255,19 @@ interface AuthResult {
 }
 
 describe('F-03 — EXIF, GPS, XMP, IPTC & Personal Metadata Sanitization + Orientation & Alpha Preservation', () => {
-  const servers: BuiltPaneServer[] = [];
+  const servers: BuiltDelaServer[] = [];
   const tempDirs: string[] = [];
 
   async function createTestServer(): Promise<{
-    server: BuiltPaneServer;
+    server: BuiltDelaServer;
     uploadsDir: string;
   }> {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-f03-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-f03-'));
     tempDirs.push(dir);
     const uploadsDir = path.join(dir, 'uploads');
     const server = await buildApp({
       dataDir: dir,
-      dbPath: path.join(dir, 'pane.db'),
+      dbPath: path.join(dir, 'dela.db'),
       uploadsDir,
       authRateLimitMax: 200,
       assetUploadBurstMax: 50,
@@ -278,7 +278,7 @@ describe('F-03 — EXIF, GPS, XMP, IPTC & Personal Metadata Sanitization + Orien
   }
 
   async function registerUser(
-    server: BuiltPaneServer,
+    server: BuiltDelaServer,
     username: string,
   ): Promise<AuthResult> {
     const res = await server.app.inject({
@@ -286,7 +286,7 @@ describe('F-03 — EXIF, GPS, XMP, IPTC & Personal Metadata Sanitization + Orien
       url: '/api/auth/register',
       payload: {
         username,
-        email: `${username}@pane.test`,
+        email: `${username}@dela.test`,
         password: 'super-strong-password-123',
         displayName: username,
       },

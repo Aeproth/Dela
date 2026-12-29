@@ -4,10 +4,10 @@ import {
   createEmptyCanvasState,
   type CanvasOpInput,
   type ImageCanvasObject,
-  type PaneDetail,
+  type DelaDetail,
   type StickyCanvasObject,
-} from '@pane/shared';
-import { PaneStudioView } from '../components/studio/PaneStudioView.js';
+} from '@dela/shared';
+import { DelaStudioView } from '../components/studio/DelaStudioView.js';
 import { api } from '../lib/api.js';
 import {
   getObjectBounds,
@@ -15,10 +15,10 @@ import {
   renderCanvasToContext,
 } from '../lib/canvas-renderer.js';
 
-const mockPane: PaneDetail = {
+const mockDela: DelaDetail = {
   id: '99999999-9999-4999-8999-999999999999',
   ownerId: 'user-1',
-  title: 'Android Surface Pane',
+  title: 'Android Surface Dela',
   kind: 'blank',
   wallpaperTarget: 'both',
   backgroundAssetId: null,
@@ -167,14 +167,14 @@ describe('Phase B — Independent Sticky Notes & Image Objects in Renderer and S
 
   it('places, edits without losing geometry, changes theme, and duplicates independent Sticky Notes in Studio', async () => {
     const submittedBatches: CanvasOpInput[][] = [];
-    vi.spyOn(api, 'getPane').mockResolvedValue(mockPane);
+    vi.spyOn(api, 'getDela').mockResolvedValue(mockDela);
     vi.spyOn(api, 'appendOps').mockImplementation(async (_id, ops) => {
       submittedBatches.push(ops);
       return {
         ops: ops.map((o, idx) => ({
           ...o,
           seq: submittedBatches.length * 10 + idx,
-          paneId: mockPane.id,
+          delaId: mockDela.id,
           actorId: 'user-1',
           createdAt: new Date().toISOString(),
         })),
@@ -183,7 +183,7 @@ describe('Phase B — Independent Sticky Notes & Image Objects in Renderer and S
     });
 
     render(
-      <PaneStudioView paneId={mockPane.id} userId="user-1" onBack={() => {}} />,
+      <DelaStudioView delaId={mockDela.id} userId="user-1" onBack={() => {}} />,
     );
 
     expect(await screen.findByRole('button', { name: 'Text tool' })).toBeInTheDocument();

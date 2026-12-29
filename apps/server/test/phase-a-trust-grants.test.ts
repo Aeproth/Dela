@@ -8,11 +8,11 @@ import type {
   DeviceRecord,
   DeviceTrustGrantRecord,
   PublicDeviceSummary,
-  SendPaneResult,
+  SendDelaResult,
   TrustGrantsOverview,
   WsServerMessage,
-} from '@pane/shared';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+} from '@dela/shared';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 import { FcmPushTransport } from '../src/push/push-transport.js';
 
 interface AuthPayload {
@@ -80,21 +80,21 @@ function connectWs(port: number, token: string, deviceId?: string) {
   });
 }
 
-describe('Pane Server — Phase A: Devices, Persistent One-Time Trust Grants & PushTransport', () => {
+describe('Dela Server — Phase A: Devices, Persistent One-Time Trust Grants & PushTransport', () => {
   let tmpDir: string;
-  let server: BuiltPaneServer;
+  let server: BuiltDelaServer;
   let port: number;
   let alice: AuthPayload;
   let bob: AuthPayload;
   let carol: AuthPayload;
 
   beforeAll(async () => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-phase-a-'));
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-phase-a-'));
     server = await buildApp({
       host: '127.0.0.1',
       port: 0,
       dataDir: tmpDir,
-      dbPath: path.join(tmpDir, 'pane.db'),
+      dbPath: path.join(tmpDir, 'dela.db'),
       uploadsDir: path.join(tmpDir, 'uploads'),
       authRateLimitMax: 200,
     });
@@ -109,7 +109,7 @@ describe('Pane Server — Phase A: Devices, Persistent One-Time Trust Grants & P
         url: '/api/auth/register',
         payload: {
           username,
-          email: `${username}@pane.local`,
+          email: `${username}@dela.local`,
           password: 'strongpassword123',
           displayName,
         },
@@ -205,11 +205,11 @@ describe('Pane Server — Phase A: Devices, Persistent One-Time Trust Grants & P
     expect((devices[0] as unknown as Record<string, unknown>).pushToken).toBeUndefined();
   });
 
-  it('enforces one-time approval, keeps drawing live in-app without auto-changing wallpaper, delivers explicit Send Pane live/offline, and honors pause/revoke immediately', async () => {
-    // Create a shared 9:16 Pane between Alice and Bob
-    const paneRes = await server.app.inject({
+  it('enforces one-time approval, keeps drawing live in-app without auto-changing wallpaper, delivers explicit Send Dela live/offline, and honors pause/revoke immediately', async () => {
+    // Create a shared 9:16 Dela between Alice and Bob
+    const delaRes = await server.app.inject({
       method: 'POST',
-      url: '/api/panes',
+      url: '/api/delas',
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
       payload: {
         title: 'Bob Phone Surface',
@@ -218,12 +218,12 @@ describe('Pane Server — Phase A: Devices, Persistent One-Time Trust Grants & P
         aspectRatio: '9:16',
       },
     });
-    expect(paneRes.statusCode).toBe(201);
-    const { pane } = paneRes.json() as { pane: { id: string } };
+    expect(delaRes.statusCode).toBe(201);
+    const { dela } = delaRes.json() as { dela: { id: string } };
 
     await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${pane.id}/members`,
+      url: `/api/delas/${dela.id}/members`,
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
       payload: {
         userId: alice.user.id,
@@ -290,12 +290,12 @@ describe('Pane Server — Phase A: Devices, Persistent One-Time Trust Grants & P
     const wsAlice = await connectWs(port, alice.tokens.accessToken);
     const wsBobPhone = await connectWs(port, bob.tokens.accessToken, 'dev-bob-pixel-8');
 
-    // Bob binds the active grant to the shared pane (optional pane binding still supported)
+    // Bob binds the active grant to the shared dela (optional dela binding still supported)
     const bindRes = await server.app.inject({
       method: 'PATCH',
       url: `/api/trust-grants/${autoGrant!.id}`,
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
-      payload: { linkedPaneId: pane.id },
+      payload: { linkedDelaId: dela.id },
     });
     expect(bindRes.statusCode).toBe(200);
     const { grant: activeGrant } = bindRes.json() as { grant: DeviceTrustGrantRecord };
@@ -307,17 +307,17 @@ describe('Pane Server — Phase A: Devices, Persistent One-Time Trust Grants & P
     );
     wsBobPhone.inbox.length = 0;
 
-    // Alice draws on the shared Pane over WS — live in-app ops_broadcast works,
-    // while OS wallpaper wakeup MUST NOT fire automatically until Send Pane is pressed!
-    wsAlice.ws.send(JSON.stringify({ type: 'join_pane', paneId: pane.id, lastSeq: 0 }));
-    wsBobPhone.ws.send(JSON.stringify({ type: 'join_pane', paneId: pane.id, lastSeq: 0 }));
-    await wsAlice.waitFor((m) => m.type === 'pane_joined');
-    await wsBobPhone.waitFor((m) => m.type === 'pane_joined');
+    // Alice draws on the shared Dela over WS — live in-app ops_broadcast works,
+    // while OS wallpaper wakeup MUST NOT fire automatically until Send Dela is pressed!
+    wsAlice.ws.send(JSON.stringify({ type: 'join_dela', delaId: dela.id, lastSeq: 0 }));
+    wsBobPhone.ws.send(JSON.stringify({ type: 'join_dela', delaId: dela.id, lastSeq: 0 }));
+    await wsAlice.waitFor((m) => m.type === 'dela_joined');
+    await wsBobPhone.waitFor((m) => m.type === 'dela_joined');
 
     wsAlice.ws.send(
       JSON.stringify({
         type: 'submit_ops',
-        paneId: pane.id,
+        delaId: dela.id,
         ops: [
           {
             opId: 'pa-op-1',
@@ -348,21 +348,21 @@ describe('Pane Server — Phase A: Devices, Persistent One-Time Trust Grants & P
     );
 
     // Live in-app collaboration still receives ops_broadcast immediately
-    await wsBobPhone.waitFor((m) => m.type === 'ops_broadcast' && m.paneId === pane.id);
+    await wsBobPhone.waitFor((m) => m.type === 'ops_broadcast' && m.delaId === dela.id);
     await new Promise((r) => setTimeout(r, 120));
     expect(
       wsBobPhone.inbox.some((m) => m.type === 'device_surface_update'),
     ).toBe(false);
 
-    // Now Alice explicitly clicks "Send Pane" -> Bob's phone gets immediate manual_sync wakeup WITHOUT re-approval!
+    // Now Alice explicitly clicks "Send Dela" -> Bob's phone gets immediate manual_sync wakeup WITHOUT re-approval!
     const sendLiveRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${pane.id}/send`,
+      url: `/api/delas/${dela.id}/send`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: {},
     });
     expect(sendLiveRes.statusCode).toBe(200);
-    const { result: liveResult } = sendLiveRes.json() as { result: SendPaneResult };
+    const { result: liveResult } = sendLiveRes.json() as { result: SendDelaResult };
     expect(liveResult.status).toBe('sent');
     expect(liveResult.deliveredLiveCount).toBe(1);
 
@@ -371,21 +371,21 @@ describe('Pane Server — Phase A: Devices, Persistent One-Time Trust Grants & P
     );
     expect(wakeup.type).toBe('device_surface_update');
     if (wakeup.type === 'device_surface_update') {
-      expect(wakeup.paneId).toBe(pane.id);
+      expect(wakeup.delaId).toBe(dela.id);
       expect(wakeup.grantId).toBe(activeGrant.id);
       expect(wakeup.reason).toBe('manual_sync');
       expect(wakeup.debounceMs).toBe(0);
       expect(wakeup.seq).toBeGreaterThanOrEqual(1);
     }
 
-    // Bob's phone goes OFFLINE; Alice makes 2 edits and clicks Send Pane
+    // Bob's phone goes OFFLINE; Alice makes 2 edits and clicks Send Dela
     wsBobPhone.ws.close();
     await new Promise((r) => setTimeout(r, 80));
 
     for (let idx = 2; idx <= 3; idx += 1) {
       const opRes = await server.app.inject({
         method: 'POST',
-        url: `/api/panes/${pane.id}/ops`,
+        url: `/api/delas/${dela.id}/ops`,
         headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
         payload: {
           ops: [
@@ -404,12 +404,12 @@ describe('Pane Server — Phase A: Devices, Persistent One-Time Trust Grants & P
 
     const sendOfflineRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${pane.id}/send`,
+      url: `/api/delas/${dela.id}/send`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: {},
     });
     expect(sendOfflineRes.statusCode).toBe(200);
-    const { result: offlineResult } = sendOfflineRes.json() as { result: SendPaneResult };
+    const { result: offlineResult } = sendOfflineRes.json() as { result: SendDelaResult };
     expect(offlineResult.status).toBe('queued_offline');
     expect(offlineResult.queuedOfflineCount).toBe(1);
 
@@ -422,7 +422,7 @@ describe('Pane Server — Phase A: Devices, Persistent One-Time Trust Grants & P
     expect(pendingRes.statusCode).toBe(200);
     const { pending } = pendingRes.json() as { pending: DevicePendingSyncItem[] };
     expect(pending).toHaveLength(1);
-    expect(pending[0]!.paneId).toBe(pane.id);
+    expect(pending[0]!.delaId).toBe(dela.id);
     expect(pending[0]!.currentSeq).toBe(3);
     expect(pending[0]!.lastAppliedSeq).toBe(0);
     expect(pending[0]!.forceApply).toBe(true);
@@ -432,7 +432,7 @@ describe('Pane Server — Phase A: Devices, Persistent One-Time Trust Grants & P
       method: 'POST',
       url: '/api/devices/dev-bob-pixel-8/sync-ack',
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
-      payload: { paneId: pane.id, appliedSeq: 3, status: 'synced' },
+      payload: { delaId: dela.id, appliedSeq: 3, status: 'synced' },
     });
     expect(ackRes.statusCode).toBe(200);
 
@@ -445,7 +445,7 @@ describe('Pane Server — Phase A: Devices, Persistent One-Time Trust Grants & P
       (pendingAfterAck.json() as { pending: DevicePendingSyncItem[] }).pending,
     ).toHaveLength(0);
 
-    // Bob pauses the grant -> Alice's next edit + Send Pane MUST NOT queue pending sync
+    // Bob pauses the grant -> Alice's next edit + Send Dela MUST NOT queue pending sync
     const pauseRes = await server.app.inject({
       method: 'PATCH',
       url: `/api/trust-grants/${activeGrant.id}`,
@@ -456,7 +456,7 @@ describe('Pane Server — Phase A: Devices, Persistent One-Time Trust Grants & P
 
     await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${pane.id}/ops`,
+      url: `/api/delas/${dela.id}/ops`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: {
         ops: [
@@ -473,13 +473,13 @@ describe('Pane Server — Phase A: Devices, Persistent One-Time Trust Grants & P
 
     const sendWhilePaused = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${pane.id}/send`,
+      url: `/api/delas/${dela.id}/send`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: {},
     });
     expect(sendWhilePaused.statusCode).toBe(200);
     expect(
-      (sendWhilePaused.json() as { result: SendPaneResult }).result.status,
+      (sendWhilePaused.json() as { result: SendDelaResult }).result.status,
     ).toBe('paused');
 
     const pendingWhilePaused = await server.app.inject({
@@ -619,15 +619,15 @@ describe('Pane Server — Phase A: Devices, Persistent One-Time Trust Grants & P
       deviceId: 'dev-bob-pixel-8',
       ownerUserId: bob.user.id,
       grantId: 'grant-1',
-      paneId: 'pane-1',
+      delaId: 'dela-1',
       seq: 7,
       actorId: alice.user.id,
-      reason: 'pane_ops' as const,
+      reason: 'dela_ops' as const,
       debounceMs: 2500,
     };
     const fcmBody = fcm.buildFcmV1Body(sampleDevice, samplePayload);
     expect(fcmBody.message.android.priority).toBe('HIGH');
-    expect(fcmBody.message.android.collapse_key).toBe('pane_pane-1');
+    expect(fcmBody.message.android.collapse_key).toBe('dela_dela-1');
     expect(fcmBody.message.data.type).toBe('device_surface_update');
     expect(fcmBody.message.data.seq).toBe('7');
 

@@ -12,7 +12,7 @@ import type {
   TargetOS,
   WallpaperFit,
   WallpaperTarget,
-} from '@pane/shared';
+} from '@dela/shared';
 
 export interface SecureTokenSaveResult {
   supported: boolean;
@@ -100,8 +100,8 @@ export interface AndroidSyncStatus {
   serverFcmConfigured?: boolean;
   activeTrustGrantsCount?: number;
   widgetCount?: number;
-  activeWidgetPaneId?: string;
-  lastWallpaperPaneId?: string;
+  activeWidgetDelaId?: string;
+  lastWallpaperDelaId?: string;
   lastWallpaperSeq?: number;
   lastSyncAt?: number;
   lastSyncError?: string;
@@ -111,7 +111,7 @@ export interface AndroidSyncStatus {
 }
 
 export const DEFAULT_NATIVE_CONFIG: NativeIntegrationConfig = {
-  autoApplyPaneId: null,
+  autoApplyDelaId: null,
   autoApplyEnabled: false,
   wallpaperFit: 'fill',
   monitorId: null,
@@ -135,13 +135,13 @@ export function isTauriRuntime(): boolean {
 export function getDefaultDeviceName(): string {
   if (isTauriRuntime()) {
     const ua = navigator.userAgent.toLowerCase();
-    if (ua.includes('android')) return 'Pane Mobile (Android)';
-    if (ua.includes('windows')) return 'Pane Desktop (Windows)';
-    if (ua.includes('mac')) return 'Pane Desktop (macOS)';
-    if (ua.includes('linux')) return 'Pane Desktop (Linux)';
-    return 'Pane Native App';
+    if (ua.includes('android')) return 'Dela Mobile (Android)';
+    if (ua.includes('windows')) return 'Dela Desktop (Windows)';
+    if (ua.includes('mac')) return 'Dela Desktop (macOS)';
+    if (ua.includes('linux')) return 'Dela Desktop (Linux)';
+    return 'Dela Native App';
   }
-  return 'Pane Web Browser';
+  return 'Dela Web Browser';
 }
 
 async function tauriInvoke<T>(
@@ -187,7 +187,7 @@ export async function getPlatformCapabilities(): Promise<PlatformCapabilities> {
       Boolean(navigator.mediaDevices?.getUserMedia),
     canSaveToGallery: false,
     wallpaperLimitationNote:
-      'Running in a web browser. Browsers cannot modify OS wallpapers, run a system tray agent, or launch floating desktop overlays. Use the native Pane desktop app for OS integrations.',
+      'Running in a web browser. Browsers cannot modify OS wallpapers, run a system tray agent, or launch floating desktop overlays. Use the native Dela desktop app for OS integrations.',
   };
 }
 
@@ -381,7 +381,7 @@ export async function getOsWallpaper(): Promise<string | null> {
 
 export async function applyDesktopWallpaper(params: {
   pngBlob: Blob;
-  paneId: string;
+  delaId: string;
   seq: number;
   monitorId?: string | null;
   fit?: WallpaperFit;
@@ -390,13 +390,13 @@ export async function applyDesktopWallpaper(params: {
 }): Promise<ApplyWallpaperResult> {
   if (!isTauriRuntime()) {
     throw new Error(
-      'Setting the OS wallpaper requires the native Pane app.',
+      'Setting the OS wallpaper requires the native Dela app.',
     );
   }
   const pngBase64 = await blobToBase64(params.pngBlob);
   return tauriInvoke<ApplyWallpaperResult>('apply_desktop_wallpaper', {
     pngBase64,
-    paneId: params.paneId,
+    delaId: params.delaId,
     seq: params.seq,
     monitorId: params.monitorId ?? null,
     fit: params.fit ?? null,
@@ -409,7 +409,7 @@ export async function restoreOriginalWallpaper(
   preserveManualChange = false,
 ): Promise<ApplyWallpaperResult> {
   if (!isTauriRuntime()) {
-    throw new Error('Restoring OS wallpaper requires the native Pane desktop app.');
+    throw new Error('Restoring OS wallpaper requires the native Dela desktop app.');
   }
   if (preserveManualChange) {
     return tauriInvoke<ApplyWallpaperResult>('restore_original_wallpaper', {
@@ -497,9 +497,9 @@ export async function clearLatestOverlayNote(): Promise<void> {
   await tauriInvoke<void>('clear_latest_overlay_note').catch(() => {});
 }
 
-export async function openMainToPane(paneId?: string | null): Promise<void> {
+export async function openMainToDela(delaId?: string | null): Promise<void> {
   if (!isTauriRuntime()) return;
-  await tauriInvoke<void>('open_main_to_pane', { paneId: paneId ?? null });
+  await tauriInvoke<void>('open_main_to_dela', { delaId: delaId ?? null });
 }
 
 // --- Phase C: Android Native Surface, WallpaperManager, Sticky Widget & Background Sync ---
@@ -544,16 +544,16 @@ export async function syncAndroidTrustGrants(
 }
 
 export async function applyAndroidWallpaperSurface(params: {
-  paneId: string;
+  delaId: string;
   target: WallpaperTarget;
   surface: SurfaceRenderDocument;
   isPermanentOriginal?: boolean;
 }): Promise<{ applied: boolean; method: string; width: number; height: number; seq: number }> {
   if (!isTauriRuntime()) {
-    throw new Error('Android WallpaperManager requires the native Pane Android app.');
+    throw new Error('Android WallpaperManager requires the native Dela Android app.');
   }
   return tauriInvoke('apply_android_wallpaper_surface', {
-    paneId: params.paneId,
+    delaId: params.delaId,
     target: params.target === 'none' ? 'both' : params.target,
     surfaceJson: JSON.stringify(params.surface),
     isPermanentOriginal: Boolean(params.isPermanentOriginal),
@@ -561,12 +561,12 @@ export async function applyAndroidWallpaperSurface(params: {
 }
 
 export async function refreshAndroidStickyWidget(params: {
-  paneId: string;
+  delaId: string;
   surface: SurfaceRenderDocument;
-}): Promise<{ supported: boolean; updatedWidgets?: number; paneId?: string; seq?: number }> {
+}): Promise<{ supported: boolean; updatedWidgets?: number; delaId?: string; seq?: number }> {
   if (!isTauriRuntime()) return { supported: false };
   return tauriInvoke('refresh_android_sticky_widget', {
-    paneId: params.paneId,
+    delaId: params.delaId,
     surfaceJson: JSON.stringify(params.surface),
   });
 }
@@ -575,16 +575,16 @@ export async function setAndroidLanService(
   enabled: boolean,
 ): Promise<{ supported: boolean; enabled?: boolean; running?: boolean }> {
   if (!isTauriRuntime()) {
-    throw new Error('Android LAN background sync requires the native Pane Android app.');
+    throw new Error('Android LAN background sync requires the native Dela Android app.');
   }
   return tauriInvoke('set_android_lan_service', { enabled });
 }
 
 export async function triggerAndroidSyncNow(
-  paneId?: string | null,
+  delaId?: string | null,
 ): Promise<{ supported: boolean; scheduled?: boolean }> {
   if (!isTauriRuntime()) return { supported: false };
-  return tauriInvoke('trigger_android_sync_now', { paneId: paneId ?? null });
+  return tauriInvoke('trigger_android_sync_now', { delaId: delaId ?? null });
 }
 
 export async function getAndroidSyncStatus(): Promise<AndroidSyncStatus> {
@@ -598,14 +598,14 @@ export async function requestPinAndroidWidget(): Promise<{
   message: string;
 }> {
   if (!isTauriRuntime()) {
-    throw new Error('Android Home Screen widgets require the native Pane Android app.');
+    throw new Error('Android Home Screen widgets require the native Dela Android app.');
   }
   return tauriInvoke('request_pin_android_widget');
 }
 
 export async function openAndroidBatterySettings(): Promise<{ opened: boolean }> {
   if (!isTauriRuntime()) {
-    throw new Error('Battery optimization settings require the native Pane Android app.');
+    throw new Error('Battery optimization settings require the native Dela Android app.');
   }
   return tauriInvoke('open_android_battery_settings');
 }
@@ -654,7 +654,7 @@ export async function saveImageToGalleryOrPictures(params: {
   method?: string;
 }> {
   const mimeType = params.blob.type || 'image/png';
-  const fileName = params.fileName || 'pane-wallpaper';
+  const fileName = params.fileName || 'dela-wallpaper';
 
   if (isTauriRuntime()) {
     const base64 = await blobToBase64(params.blob);
@@ -792,7 +792,7 @@ export async function applyOriginalWallpaperLocally(params: {
       applied: false,
       homeApplied: false,
       lockApplied: false,
-      errorMessage: 'Automatic wallpaper apply requires the native Pane app.',
+      errorMessage: 'Automatic wallpaper apply requires the native Dela app.',
     };
   }
   const base64 = await blobToBase64(params.blob);

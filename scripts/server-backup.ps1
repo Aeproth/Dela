@@ -1,15 +1,15 @@
 <#
 .SYNOPSIS
-  Creates a WAL-safe, secret-free, integrity-verified backup of Pane's SQLite database and uploads/.
+  Creates a WAL-safe, secret-free, integrity-verified backup of Dela's SQLite database and uploads/.
 .DESCRIPTION
-  - Uses SQLite VACUUM INTO via Node.js (safe while Pane server is running).
+  - Uses SQLite VACUUM INTO via Node.js (safe while Dela server is running).
   - Strictly excludes .jwt-secret, firebase-service-account.json, .env, and logs.
   - Writes a SHA-256 manifest and restricts NTFS folder permissions to the current user + SYSTEM.
   - Prunes backup folders older than -RetentionDays (default 14).
 #>
 param(
-  [string]$DataDir = 'C:\Users\levi\Desktop\Pane\apps\server\data',
-  [string]$BackupRoot = 'C:\Users\levi\PaneBackups',
+  [string]$DataDir = 'C:\Users\levi\Desktop\Dela\apps\server\data',
+  [string]$BackupRoot = 'C:\Users\levi\DelaBackups',
   [int]$RetentionDays = 14,
   [string]$NodeExe = 'C:\Program Files\nodejs\node.exe'
 )
@@ -18,7 +18,7 @@ $ErrorActionPreference = 'Stop'
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $helperScript = Join-Path $scriptDir 'sqlite-backup-helper.mjs'
-$sourceDb = Join-Path $DataDir 'pane.db'
+$sourceDb = Join-Path $DataDir 'dela.db'
 $sourceUploads = Join-Path $DataDir 'uploads'
 
 if (-not (Test-Path -LiteralPath $sourceDb)) {
@@ -48,8 +48,8 @@ try {
 }
 
 $stamp = Get-Date -Format 'yyyy-MM-dd_HH-mm-ss'
-$destDir = Join-Path $BackupRoot "pane-backup-$stamp"
-$destDb = Join-Path $destDir 'pane.db'
+$destDir = Join-Path $BackupRoot "dela-backup-$stamp"
+$destDb = Join-Path $destDir 'dela.db'
 $destUploads = Join-Path $destDir 'uploads'
 
 New-Item -ItemType Directory -Path $destDir -Force | Out-Null
@@ -65,7 +65,7 @@ $dbMeta = $helperOutput | ConvertFrom-Json
 # 2. Copy ONLY user media files inside uploads/ (never secrets like .jwt-secret or firebase-service-account.json)
 $fileHashes = @{}
 $dbHash = (Get-FileHash -LiteralPath $destDb -Algorithm SHA256).Hash.ToLowerInvariant()
-$fileHashes['pane.db'] = $dbHash
+$fileHashes['dela.db'] = $dbHash
 
 $copiedUploads = 0
 if (Test-Path -LiteralPath $sourceUploads) {
@@ -97,11 +97,11 @@ $manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath -En
 # 4. Prune backups older than RetentionDays
 if ($RetentionDays -gt 0) {
   $cutoff = (Get-Date).AddDays(-$RetentionDays)
-  Get-ChildItem -LiteralPath $BackupRoot -Directory -Filter 'pane-backup-*' |
+  Get-ChildItem -LiteralPath $BackupRoot -Directory -Filter 'dela-backup-*' |
     Where-Object { $_.LastWriteTime -lt $cutoff } |
     ForEach-Object {
       Remove-Item -LiteralPath $_.FullName -Recurse -Force
     }
 }
 
-Write-Output "BACKUP_OK|$destDir|files=$copiedUploads|users=$($dbMeta.counts.users)|panes=$($dbMeta.counts.panes)|assets=$($dbMeta.counts.assets)"
+Write-Output "BACKUP_OK|$destDir|files=$copiedUploads|users=$($dbMeta.counts.users)|delas=$($dbMeta.counts.delas)|assets=$($dbMeta.counts.assets)"

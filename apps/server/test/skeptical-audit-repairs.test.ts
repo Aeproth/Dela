@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 import { assertTestEnvironmentSafety } from '../src/config.js';
 
 const TINY_PNG = Buffer.from(
@@ -11,7 +11,7 @@ const TINY_PNG = Buffer.from(
   'base64',
 );
 function buildMultipartPng(filename: string, pngBytes: Buffer) {
-  const boundary = '----PaneAuditBoundary8811';
+  const boundary = '----DelaAuditBoundary8811';
   const head = Buffer.from(
     `--${boundary}\r\n` +
       `Content-Disposition: form-data; name="file"; filename="${filename}"\r\n` +
@@ -25,19 +25,19 @@ function buildMultipartPng(filename: string, pngBytes: Buffer) {
   };
 }
 
-const servers: BuiltPaneServer[] = [];
+const servers: BuiltDelaServer[] = [];
 const tempDirs: string[] = [];
 
 async function startServer(
   overrides: Parameters<typeof buildApp>[0] = {},
   options: Parameters<typeof buildApp>[1] = {},
-): Promise<{ srv: BuiltPaneServer; baseUrl: string; wsBase: string; dir: string }> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-skeptical-audit-'));
+): Promise<{ srv: BuiltDelaServer; baseUrl: string; wsBase: string; dir: string }> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-skeptical-audit-'));
   tempDirs.push(dir);
   const srv = await buildApp(
     {
       dataDir: dir,
-      dbPath: path.join(dir, 'pane.db'),
+      dbPath: path.join(dir, 'dela.db'),
       uploadsDir: path.join(dir, 'uploads'),
       jwtSecret: 'skeptical-audit-secret-32-chars-minimum-ok!',
       authRateLimitMax: 500,
@@ -58,7 +58,7 @@ async function startServer(
 }
 
 async function registerUser(
-  srv: BuiltPaneServer,
+  srv: BuiltDelaServer,
   username: string,
   displayName: string,
   deviceId?: string,
@@ -68,7 +68,7 @@ async function registerUser(
     url: '/api/auth/register',
     payload: {
       username,
-      email: `${username}@pane.test`,
+      email: `${username}@dela.test`,
       password: 'StrongPassword123!',
       displayName,
       acceptTerms: true,
@@ -83,7 +83,7 @@ async function registerUser(
 }
 
 async function makeFriends(
-  srv: BuiltPaneServer,
+  srv: BuiltDelaServer,
   a: { user: { id: string; username: string }; tokens: { accessToken: string } },
   b: { user: { id: string; username: string }; tokens: { accessToken: string } },
 ) {
@@ -104,7 +104,7 @@ async function makeFriends(
 }
 
 async function uploadPng(
-  srv: BuiltPaneServer,
+  srv: BuiltDelaServer,
   token: string,
   kind: 'wallpaper' | 'sticky_preview' = 'wallpaper',
 ) {
@@ -311,7 +311,7 @@ describe('Skeptical Audit Backend Repairs — Real Security, Sync & Lifecycle De
     winWs.close();
 
     // BE-3: Alice & Charlie both send while Bob Android is offline -> Bob applies Charlie (newer) ->
-    // Alice edits her pane WITHOUT clicking Send -> MUST NOT trigger phantom permanent apply!
+    // Alice edits her dela WITHOUT clicking Send -> MUST NOT trigger phantom permanent apply!
     const bobOrig = await uploadPng(srv, bob.tokens.accessToken);
     await srv.app.inject({
       method: 'PUT',
@@ -320,17 +320,17 @@ describe('Skeptical Audit Backend Repairs — Real Security, Sync & Lifecycle De
       payload: { assetId: bobOrig, sharingEnabled: true },
     });
 
-    const panesAlice = await srv.app.inject({
+    const delasAlice = await srv.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${bob.user.id}`,
+      url: `/api/delas/with-friend/${bob.user.id}`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
     });
-    expect(panesAlice.statusCode).toBe(200);
-    const alicePaneId = (panesAlice.json() as { pane: { id: string } }).pane.id;
+    expect(delasAlice.statusCode).toBe(200);
+    const aliceDelaId = (delasAlice.json() as { dela: { id: string } }).dela.id;
     const aliceBg = await uploadPng(srv, alice.tokens.accessToken);
     const aliceBgOp = await srv.app.inject({
       method: 'POST',
-      url: `/api/panes/${alicePaneId}/ops`,
+      url: `/api/delas/${aliceDelaId}/ops`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: {
         ops: [
@@ -347,23 +347,23 @@ describe('Skeptical Audit Backend Repairs — Real Security, Sync & Lifecycle De
     expect(aliceBgOp.statusCode).toBe(200);
     const aliceSend1 = await srv.app.inject({
       method: 'POST',
-      url: `/api/panes/${alicePaneId}/send`,
+      url: `/api/delas/${aliceDelaId}/send`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: {},
     });
     expect(aliceSend1.statusCode).toBe(200);
 
-    const panesCharlie = await srv.app.inject({
+    const delasCharlie = await srv.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${bob.user.id}`,
+      url: `/api/delas/with-friend/${bob.user.id}`,
       headers: { authorization: `Bearer ${charlie.tokens.accessToken}` },
     });
-    expect(panesCharlie.statusCode).toBe(200);
-    const charliePaneId = (panesCharlie.json() as { pane: { id: string } }).pane.id;
+    expect(delasCharlie.statusCode).toBe(200);
+    const charlieDelaId = (delasCharlie.json() as { dela: { id: string } }).dela.id;
     const charlieBg = await uploadPng(srv, charlie.tokens.accessToken);
     const charlieBgOp = await srv.app.inject({
       method: 'POST',
-      url: `/api/panes/${charliePaneId}/ops`,
+      url: `/api/delas/${charlieDelaId}/ops`,
       headers: { authorization: `Bearer ${charlie.tokens.accessToken}` },
       payload: {
         ops: [
@@ -380,7 +380,7 @@ describe('Skeptical Audit Backend Repairs — Real Security, Sync & Lifecycle De
     expect(charlieBgOp.statusCode).toBe(200);
     const charlieSend1 = await srv.app.inject({
       method: 'POST',
-      url: `/api/panes/${charliePaneId}/send`,
+      url: `/api/delas/${charlieDelaId}/send`,
       headers: { authorization: `Bearer ${charlie.tokens.accessToken}` },
       payload: {},
     });
@@ -392,8 +392,8 @@ describe('Skeptical Audit Backend Repairs — Real Security, Sync & Lifecycle De
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
     });
     const charlieItem = (
-      pendingBefore.json() as { pending: Array<{ paneId: string; currentSeq: number; tempWallpaperId: string }> }
-    ).pending.find((p) => p.paneId === charliePaneId)!;
+      pendingBefore.json() as { pending: Array<{ delaId: string; currentSeq: number; tempWallpaperId: string }> }
+    ).pending.find((p) => p.delaId === charlieDelaId)!;
     expect(charlieItem).toBeTruthy();
 
     // Bob applies Charlie's newer temporary wallpaper -> server supersedes Alice's pending AND clears Alice's device_sync_state!
@@ -402,7 +402,7 @@ describe('Skeptical Audit Backend Repairs — Real Security, Sync & Lifecycle De
       url: '/api/devices/dev-and-bob-audit02/sync-ack',
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
       payload: {
-        paneId: charliePaneId,
+        delaId: charlieDelaId,
         appliedSeq: charlieItem.currentSeq,
         status: 'synced',
         tempWallpaperId: charlieItem.tempWallpaperId,
@@ -412,10 +412,10 @@ describe('Skeptical Audit Backend Repairs — Real Security, Sync & Lifecycle De
     });
     expect(ackCharlie.statusCode).toBe(200);
 
-    // Alice draws a text op WITHOUT clicking Send Pane (valid schema -> MUST return 200 and advance seq)
+    // Alice draws a text op WITHOUT clicking Send Dela (valid schema -> MUST return 200 and advance seq)
     const aliceEdit2 = await srv.app.inject({
       method: 'POST',
-      url: `/api/panes/${alicePaneId}/ops`,
+      url: `/api/delas/${aliceDelaId}/ops`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: {
         ops: [
@@ -455,8 +455,8 @@ describe('Skeptical Audit Backend Repairs — Real Security, Sync & Lifecycle De
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
     });
     expect(
-      (pendingAfter.json() as { pending: Array<{ paneId: string }> }).pending.some(
-        (p) => p.paneId === alicePaneId,
+      (pendingAfter.json() as { pending: Array<{ delaId: string }> }).pending.some(
+        (p) => p.delaId === aliceDelaId,
       ),
     ).toBe(false);
 
@@ -489,7 +489,7 @@ describe('Skeptical Audit Backend Repairs — Real Security, Sync & Lifecycle De
     ).friends.find((f) => f.user.id === bob.user.id);
     expect(bobEntryForAlice?.wallpaperThumbUrl).toContain(bobOrigSha.slice(0, 12));
 
-    // While Charlie (member of charliePane) DOES see Charlie's applied photo on Bob!
+    // While Charlie (member of charlieDela) DOES see Charlie's applied photo on Bob!
     const charlieThumb = await srv.app.inject({
       method: 'GET',
       url: `/api/friends/${bob.user.id}/wallpaper-thumbnail`,
@@ -506,7 +506,7 @@ describe('Skeptical Audit Backend Repairs — Real Security, Sync & Lifecycle De
     // BE-7: Alice sends a new offline wallpaper, then Bob sets allowWallpaper = false -> MUST vanish from pending-sync!
     await srv.app.inject({
       method: 'POST',
-      url: `/api/panes/${alicePaneId}/send`,
+      url: `/api/delas/${aliceDelaId}/send`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: {},
     });
@@ -537,9 +537,9 @@ describe('Skeptical Audit Backend Repairs — Real Security, Sync & Lifecycle De
     });
     const alicePendingAfter = (
       pendingPostDisable.json() as {
-        pending: Array<{ paneId: string; tempWallpaperId: string | null }>;
+        pending: Array<{ delaId: string; tempWallpaperId: string | null }>;
       }
-    ).pending.find((p) => p.paneId === alicePaneId);
+    ).pending.find((p) => p.delaId === aliceDelaId);
     expect(alicePendingAfter?.tempWallpaperId ?? null).toBeNull();
   });
 
@@ -551,7 +551,7 @@ describe('Skeptical Audit Backend Repairs — Real Security, Sync & Lifecycle De
           isTestMode: true,
           port: 4100,
           dataDir: path.join(os.tmpdir(), 'isolated-data'),
-          dbPath: path.join(os.tmpdir(), 'isolated-data', 'pane.db'),
+          dbPath: path.join(os.tmpdir(), 'isolated-data', 'dela.db'),
           uploadsDir: path.join(fakeProd, 'uploads'),
           allowedFcmProjectIds: [],
         },
@@ -566,7 +566,7 @@ describe('Skeptical Audit Backend Repairs — Real Security, Sync & Lifecycle De
           isTestMode: true,
           port: 4100,
           dataDir: path.join(os.tmpdir(), 'isolated-data'),
-          dbPath: path.join(os.tmpdir(), 'isolated-data', 'pane.db'),
+          dbPath: path.join(os.tmpdir(), 'isolated-data', 'dela.db'),
           uploadsDir: path.join(os.tmpdir(), 'isolated-data', 'uploads'),
           allowedFcmProjectIds: [],
         },

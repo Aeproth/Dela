@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AuthResponse, SessionInfo } from '@pane/shared';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import type { AuthResponse, SessionInfo } from '@dela/shared';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 import type { AuthSecurityEvent } from '../src/routes/auth.js';
 
 describe('Phase B Stage 1 — Transactional Token Rotation & Cryptographic Lost-Response Recovery', () => {
@@ -16,15 +16,15 @@ describe('Phase B Stage 1 — Transactional Token Rotation & Cryptographic Lost-
   });
 
   async function setupTestServer() {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-stage1-auth-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-stage1-auth-'));
     let nowMs = Date.now();
     const securityEvents: AuthSecurityEvent[] = [];
-    const server: BuiltPaneServer = await buildApp(
+    const server: BuiltDelaServer = await buildApp(
       {
         host: '127.0.0.1',
         port: 0,
         dataDir: tmpDir,
-        dbPath: path.join(tmpDir, 'pane.db'),
+        dbPath: path.join(tmpDir, 'dela.db'),
         uploadsDir: path.join(tmpDir, 'uploads'),
         authRateLimitMax: 200,
       },
@@ -44,7 +44,7 @@ describe('Phase B Stage 1 — Transactional Token Rotation & Cryptographic Lost-
         url: '/api/auth/register',
         payload: {
           username,
-          email: `${username}@pane.test`,
+          email: `${username}@dela.test`,
           password: 'strongpassword123',
           displayName: username,
           deviceName: 'OnePlus 9',
@@ -339,7 +339,7 @@ describe('Phase B Stage 1 — Transactional Token Rotation & Cryptographic Lost-
     }
   });
 
-  it('identifies isCurrent session via Bearer sid without X-Pane-Refresh-Token and revokes cleanly on Android logout without refreshToken', async () => {
+  it('identifies isCurrent session via Bearer sid without X-Dela-Refresh-Token and revokes cleanly on Android logout without refreshToken', async () => {
     const { server, registerUser } = await setupTestServer();
     const devA = 'dev-and-sessions-sid-01';
     const reg = await registerUser('sid_sessions_user', devA);

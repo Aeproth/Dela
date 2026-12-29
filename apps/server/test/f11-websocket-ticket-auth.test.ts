@@ -3,11 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import type { WsServerMessage } from '@pane/shared';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import type { WsServerMessage } from '@dela/shared';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 import { redactSensitiveUrlParams } from '../src/security/ws-ticket-store.js';
 
-const servers: BuiltPaneServer[] = [];
+const servers: BuiltDelaServer[] = [];
 const tempDirs: string[] = [];
 
 afterEach(async () => {
@@ -26,13 +26,13 @@ afterEach(async () => {
 async function createIsolatedServer(
   overrides: Parameters<typeof buildApp>[0] = {},
 ) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-f11-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-f11-'));
   tempDirs.push(dir);
   const server = await buildApp({
     host: '127.0.0.1',
     port: 0,
     dataDir: dir,
-    dbPath: path.join(dir, 'pane.db'),
+    dbPath: path.join(dir, 'dela.db'),
     uploadsDir: path.join(dir, 'uploads'),
     authRateLimitMax: 200,
     ...overrides,
@@ -45,7 +45,7 @@ async function createIsolatedServer(
 }
 
 async function registerUser(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   username: string,
 ) {
   const res = await server.app.inject({
@@ -53,7 +53,7 @@ async function registerUser(
     url: '/api/auth/register',
     payload: {
       username,
-      email: `${username}@pane.test`,
+      email: `${username}@dela.test`,
       password: 'strongpassword123',
       displayName: username,
     },

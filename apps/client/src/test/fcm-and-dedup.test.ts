@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PlatformCapabilities } from '@pane/shared';
+import type { PlatformCapabilities } from '@dela/shared';
 import { buildLocalDeviceRegistrationPayload } from '../lib/device.js';
 
 describe('FCM Device Registration Payload & Cross-Network Transport Selection', () => {

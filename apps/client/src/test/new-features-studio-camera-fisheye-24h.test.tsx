@@ -3,14 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   CanvasOp,
   FriendSharedWallpaperResponse,
-  PaneDetail,
+  DelaDetail,
   PlatformCapabilities,
   PublicUserProfile,
   SharedWallpaperRecord,
   TemporaryWallpaperRecord,
-} from '@pane/shared';
+} from '@dela/shared';
 import { CameraCaptureModal } from '../components/studio/CameraCaptureModal.js';
-import { PaneStudioView } from '../components/studio/PaneStudioView.js';
+import { DelaStudioView } from '../components/studio/DelaStudioView.js';
 import { MySharedWallpaperCard } from '../components/views/MySharedWallpaperCard.js';
 import { TemporaryWallpaperBanner } from '../components/views/TemporaryWallpaperBanner.js';
 import { api } from '../lib/api.js';
@@ -27,8 +27,8 @@ import * as bgSync from '../lib/background-sync.js';
 vi.mock('../lib/api.js', () => ({
   ApiError: class ApiError extends Error {},
   api: {
-    getPane: vi.fn(),
-    listPaneMembers: vi.fn(),
+    getDela: vi.fn(),
+    listDelaMembers: vi.fn(),
     appendOps: vi.fn(),
     fetchAssetBlob: vi.fn(),
     uploadAsset: vi.fn(),
@@ -42,7 +42,7 @@ vi.mock('../lib/api.js', () => ({
     confirmTemporaryWallpaperReverted: vi.fn(),
     declineTemporaryWallpaper: vi.fn(),
     markTemporaryWallpaperSaved: vi.fn(),
-    sendPane: vi.fn(),
+    sendDela: vi.fn(),
   },
 }));
 
@@ -183,8 +183,8 @@ describe('New Features — Friend Wallpaper, 24h Revert Controls, Studio Camera 
     expect(changedChannels).toBeGreaterThan(20);
 
     // Studio UI: open Filters, enable Fisheye, adjust slider to 0.85, and Undo non-destructively
-    const pane: PaneDetail = {
-      id: 'pane-fisheye-ui',
+    const dela: DelaDetail = {
+      id: 'dela-fisheye-ui',
       ownerId: 'u-me',
       title: 'Maya',
       kind: 'wallpaper',
@@ -200,14 +200,14 @@ describe('New Features — Friend Wallpaper, 24h Revert Controls, Studio Camera 
       updatedAt: '2026-12-07T08:00:00Z',
       ops: [],
     };
-    vi.mocked(api.getPane).mockResolvedValue(pane);
-    vi.mocked(api.listPaneMembers).mockResolvedValue([]);
+    vi.mocked(api.getDela).mockResolvedValue(dela);
+    vi.mocked(api.listDelaMembers).mockResolvedValue([]);
     vi.mocked(api.getFriendSharedWallpaper).mockResolvedValue(FRIEND_SHARED_WALL);
     vi.mocked(api.appendOps).mockImplementation(async (_id, ops) => ({
       ops: ops.map((o, i) => ({
         ...o,
         seq: i + 2,
-        paneId: pane.id,
+        delaId: dela.id,
         actorId: 'u-me',
         createdAt: '2026-12-07T08:01:00Z',
       })) as CanvasOp[],
@@ -215,8 +215,8 @@ describe('New Features — Friend Wallpaper, 24h Revert Controls, Studio Camera 
     }));
 
     render(
-      <PaneStudioView
-        paneId={pane.id}
+      <DelaStudioView
+        delaId={dela.id}
         userId="u-me"
         recipientFriend={FRIEND_MAYA}
         initialFriendWallpaper={FRIEND_SHARED_WALL}
@@ -233,7 +233,7 @@ describe('New Features — Friend Wallpaper, 24h Revert Controls, Studio Camera 
 
     await waitFor(() => {
       expect(api.appendOps).toHaveBeenCalledWith(
-        pane.id,
+        dela.id,
         expect.arrayContaining([
           expect.objectContaining({
             opType: 'set_background',
@@ -253,7 +253,7 @@ describe('New Features — Friend Wallpaper, 24h Revert Controls, Studio Camera 
     fireEvent.change(slider, { target: { value: '0.85' } });
     await waitFor(() => {
       expect(api.appendOps).toHaveBeenLastCalledWith(
-        pane.id,
+        dela.id,
         expect.arrayContaining([
           expect.objectContaining({
             opType: 'set_background',
@@ -274,7 +274,7 @@ describe('New Features — Friend Wallpaper, 24h Revert Controls, Studio Camera 
     fireEvent.click(reloadFriendBtn);
     await waitFor(() => {
       expect(api.appendOps).toHaveBeenLastCalledWith(
-        pane.id,
+        dela.id,
         expect.arrayContaining([
           expect.objectContaining({
             opType: 'set_background',
@@ -351,7 +351,7 @@ describe('New Features — Friend Wallpaper, 24h Revert Controls, Studio Camera 
     const fileArg = onUsePhoto.mock.calls[0]![0] as File;
     expect(fileArg).toBeInstanceOf(File);
     expect(fileArg.type).toBe('image/jpeg');
-    expect(api.sendPane).not.toHaveBeenCalled();
+    expect(api.sendDela).not.toHaveBeenCalled();
     unmountAnd1();
 
     // 3. Cancelled Android capture closes cleanly via onCancel
@@ -524,14 +524,14 @@ describe('New Features — Friend Wallpaper, 24h Revert Controls, Studio Camera 
     expect(screen.getByRole('button', { name: /^Restore$/i })).toBeInTheDocument();
   });
 
-  it('renders minimalist Your Pane card with hours-only countdown (23 h left), Save/Keep/Restore buttons, and preserves full backend behavior', async () => {
+  it('renders minimalist Your Dela card with hours-only countdown (23 h left), Save/Keep/Restore buttons, and preserves full backend behavior', async () => {
     vi.spyOn(platform, 'isTauriRuntime').mockReturnValue(false);
     const revertIso = new Date(Date.now() + 23 * 3600 * 1000 + 55 * 60 * 1000).toISOString();
     const appliedRec: TemporaryWallpaperRecord = {
       id: 'temp-1',
-      paneId: 'pane-shared-1',
-      paneTitle: 'Maya Doodle',
-      paneSeq: 5,
+      delaId: 'dela-shared-1',
+      delaTitle: 'Maya Doodle',
+      delaSeq: 5,
       senderUserId: FRIEND_MAYA.id,
       recipientUserId: 'u-me',
       deviceId: 'dev-win-1',
@@ -560,7 +560,7 @@ describe('New Features — Friend Wallpaper, 24h Revert Controls, Studio Camera 
       sender: FRIEND_MAYA,
     };
 
-    vi.spyOn(bgSync, 'renderPaneToWallpaperPng').mockResolvedValue({
+    vi.spyOn(bgSync, 'renderDelaToWallpaperPng').mockResolvedValue({
       blob: new Blob(['png-bytes'], { type: 'image/png' }),
       seq: 5,
       title: 'Maya Doodle',
@@ -568,8 +568,8 @@ describe('New Features — Friend Wallpaper, 24h Revert Controls, Studio Camera 
     vi.spyOn(platform, 'saveImageToGalleryOrPictures').mockResolvedValue({
       supported: true,
       saved: true,
-      fileName: 'pane-maya.png',
-      method: 'Windows Pictures\\Pane',
+      fileName: 'dela-maya.png',
+      method: 'Windows Pictures\\Dela',
     });
     vi.mocked(api.markTemporaryWallpaperSaved).mockResolvedValue({
       ...appliedRec,
@@ -601,10 +601,10 @@ describe('New Features — Friend Wallpaper, 24h Revert Controls, Studio Camera 
       />,
     );
 
-    // Minimalist Your Pane presentation: title + hours-only label + NO verbose technical clutter
-    expect(screen.getByText('Your Pane')).toBeInTheDocument();
+    // Minimalist Your Dela presentation: title + hours-only label + NO verbose technical clutter
+    expect(screen.getByText('Your Dela')).toBeInTheDocument();
     expect(screen.getByText('23 h left')).toBeInTheDocument();
-    expect(screen.queryByText(/Temporary Pane wallpaper/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Temporary Dela wallpaper/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Home: Applied/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Home \+ Lock Screen/i)).not.toBeInTheDocument();
 
@@ -666,9 +666,9 @@ describe('New Features — Friend Wallpaper, 24h Revert Controls, Studio Camera 
 
     const androidRec: TemporaryWallpaperRecord = {
       id: 'temp-and-10',
-      paneId: 'pane-shared-10',
-      paneTitle: 'Anna Doodle',
-      paneSeq: 9,
+      delaId: 'dela-shared-10',
+      delaTitle: 'Anna Doodle',
+      delaSeq: 9,
       senderUserId: FRIEND_MAYA.id,
       recipientUserId: 'u-erik',
       deviceId: 'dev-and-10',
@@ -701,7 +701,7 @@ describe('New Features — Friend Wallpaper, 24h Revert Controls, Studio Camera 
     const keepNativeSpy = vi
       .spyOn(platform, 'keepAndroidTempPermanent')
       .mockResolvedValue({ supported: true, cancelled: true, promotedOriginal: true });
-    vi.spyOn(bgSync, 'renderPaneToWallpaperPng').mockResolvedValue({
+    vi.spyOn(bgSync, 'renderDelaToWallpaperPng').mockResolvedValue({
       blob: new Blob(['kept-png'], { type: 'image/png' }),
       seq: 9,
       title: 'Anna Doodle',
@@ -752,7 +752,7 @@ describe('New Features — Friend Wallpaper, 24h Revert Controls, Studio Camera 
     const themeMod = await import('../lib/theme.js');
     window.localStorage.clear();
     expect(themeMod.loadSavedTheme()).toBe('aurora');
-    window.localStorage.setItem('pane.theme', 'unknown-invalid');
+    window.localStorage.setItem('dela.theme', 'unknown-invalid');
     expect(themeMod.loadSavedTheme()).toBe('aurora');
 
     for (const nextTheme of ['light', 'neon-pink', 'aurora', 'sunset', 'dark'] as const) {
@@ -763,8 +763,8 @@ describe('New Features — Friend Wallpaper, 24h Revert Controls, Studio Camera 
   });
 
   it('opens the contextual Filters submenu reliably (closed by default, even on blank canvas), and closes cleanly', async () => {
-    const blankPane: PaneDetail = {
-      id: 'pane-blank-filter-ui',
+    const blankDela: DelaDetail = {
+      id: 'dela-blank-filter-ui',
       ownerId: 'u-me',
       title: 'Blank Test',
       kind: 'wallpaper',
@@ -780,10 +780,10 @@ describe('New Features — Friend Wallpaper, 24h Revert Controls, Studio Camera 
       updatedAt: '2026-12-07T08:00:00Z',
       ops: [],
     };
-    vi.mocked(api.getPane).mockResolvedValue(blankPane);
-    vi.mocked(api.listPaneMembers).mockResolvedValue([]);
+    vi.mocked(api.getDela).mockResolvedValue(blankDela);
+    vi.mocked(api.listDelaMembers).mockResolvedValue([]);
 
-    render(<PaneStudioView paneId={blankPane.id} userId="u-me" onBack={() => {}} />);
+    render(<DelaStudioView delaId={blankDela.id} userId="u-me" onBack={() => {}} />);
 
     // Submenus start CLOSED by default; Filters opens contextually on click
     const filtersBtn = await screen.findByRole('button', { name: /Filters/i });

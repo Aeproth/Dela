@@ -85,14 +85,14 @@ const MIGRATIONS: Migration[] = [
         id TEXT PRIMARY KEY,
         reporter_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         reported_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        target_type TEXT NOT NULL CHECK(target_type IN ('user','pane','sticky_note')),
+        target_type TEXT NOT NULL CHECK(target_type IN ('user','dela','sticky_note')),
         target_id TEXT NOT NULL,
         reason TEXT NOT NULL,
         details TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL
       );
 
-      CREATE TABLE IF NOT EXISTS panes (
+      CREATE TABLE IF NOT EXISTS delas (
         id TEXT PRIMARY KEY,
         owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         title TEXT NOT NULL,
@@ -106,10 +106,10 @@ const MIGRATIONS: Migration[] = [
         updated_at TEXT NOT NULL
       );
 
-      CREATE INDEX IF NOT EXISTS idx_panes_owner ON panes(owner_id);
+      CREATE INDEX IF NOT EXISTS idx_delas_owner ON delas(owner_id);
 
-      CREATE TABLE IF NOT EXISTS pane_members (
-        pane_id TEXT NOT NULL REFERENCES panes(id) ON DELETE CASCADE,
+      CREATE TABLE IF NOT EXISTS dela_members (
+        dela_id TEXT NOT NULL REFERENCES delas(id) ON DELETE CASCADE,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         role TEXT NOT NULL CHECK(role IN ('owner','editor','sticky_only','viewer')),
         can_change_wallpaper INTEGER NOT NULL DEFAULT 0,
@@ -117,31 +117,31 @@ const MIGRATIONS: Migration[] = [
         wallpaper_target_override TEXT CHECK(wallpaper_target_override IN ('none','home','lock','desktop','both')),
         added_by TEXT NOT NULL REFERENCES users(id),
         created_at TEXT NOT NULL,
-        PRIMARY KEY (pane_id, user_id)
+        PRIMARY KEY (dela_id, user_id)
       );
 
-      CREATE INDEX IF NOT EXISTS idx_pane_members_user ON pane_members(user_id);
+      CREATE INDEX IF NOT EXISTS idx_dela_members_user ON dela_members(user_id);
 
       CREATE TABLE IF NOT EXISTS canvas_ops (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
         op_id TEXT NOT NULL UNIQUE,
-        pane_id TEXT NOT NULL REFERENCES panes(id) ON DELETE CASCADE,
+        dela_id TEXT NOT NULL REFERENCES delas(id) ON DELETE CASCADE,
         actor_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         client_op_id TEXT NOT NULL,
         op_type TEXT NOT NULL CHECK(op_type IN ('add_object','update_object','delete_object','restore_object','set_background','clear_canvas')),
         target_object_id TEXT,
         payload_json TEXT NOT NULL,
         created_at TEXT NOT NULL,
-        UNIQUE(pane_id, actor_id, client_op_id)
+        UNIQUE(dela_id, actor_id, client_op_id)
       );
 
-      CREATE INDEX IF NOT EXISTS idx_canvas_ops_pane_seq ON canvas_ops(pane_id, seq);
+      CREATE INDEX IF NOT EXISTS idx_canvas_ops_dela_seq ON canvas_ops(dela_id, seq);
 
       CREATE TABLE IF NOT EXISTS sticky_notes (
         id TEXT PRIMARY KEY,
         sender_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         recipient_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        pane_id TEXT REFERENCES panes(id) ON DELETE SET NULL,
+        dela_id TEXT REFERENCES delas(id) ON DELETE SET NULL,
         note_type TEXT NOT NULL CHECK(note_type IN ('text','drawing','emoji','mixed')),
         text_content TEXT NOT NULL DEFAULT '',
         drawing_ops_json TEXT,
@@ -197,7 +197,7 @@ const MIGRATIONS: Migration[] = [
         allow_wallpaper INTEGER NOT NULL DEFAULT 1,
         wallpaper_target TEXT NOT NULL DEFAULT 'both' CHECK(wallpaper_target IN ('none','home','lock','desktop','both')),
         allow_home_stickies INTEGER NOT NULL DEFAULT 1,
-        linked_pane_id TEXT REFERENCES panes(id) ON DELETE SET NULL,
+        linked_dela_id TEXT REFERENCES delas(id) ON DELETE SET NULL,
         granted_at TEXT,
         revoked_at TEXT,
         created_at TEXT NOT NULL,
@@ -208,32 +208,32 @@ const MIGRATIONS: Migration[] = [
 
       CREATE INDEX IF NOT EXISTS idx_trust_grants_owner ON device_trust_grants(owner_user_id, status);
       CREATE INDEX IF NOT EXISTS idx_trust_grants_grantee ON device_trust_grants(grantee_user_id, status);
-      CREATE INDEX IF NOT EXISTS idx_trust_grants_pane ON device_trust_grants(linked_pane_id, status);
+      CREATE INDEX IF NOT EXISTS idx_trust_grants_dela ON device_trust_grants(linked_dela_id, status);
 
       CREATE TABLE IF NOT EXISTS device_sync_state (
         device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
-        pane_id TEXT NOT NULL REFERENCES panes(id) ON DELETE CASCADE,
+        dela_id TEXT NOT NULL REFERENCES delas(id) ON DELETE CASCADE,
         last_applied_seq INTEGER NOT NULL DEFAULT 0,
         last_applied_at TEXT,
         status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','synced','error')),
         last_error TEXT,
         updated_at TEXT NOT NULL,
-        PRIMARY KEY (device_id, pane_id)
+        PRIMARY KEY (device_id, dela_id)
       );
     `,
   },
   {
-    id: '004_pane_canvas_assets',
+    id: '004_dela_canvas_assets',
     sql: `
-      CREATE TABLE IF NOT EXISTS pane_assets (
-        pane_id TEXT NOT NULL REFERENCES panes(id) ON DELETE CASCADE,
+      CREATE TABLE IF NOT EXISTS dela_assets (
+        dela_id TEXT NOT NULL REFERENCES delas(id) ON DELETE CASCADE,
         asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
         added_by TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         created_at TEXT NOT NULL,
-        PRIMARY KEY (pane_id, asset_id)
+        PRIMARY KEY (dela_id, asset_id)
       );
 
-      CREATE INDEX IF NOT EXISTS idx_pane_assets_asset ON pane_assets(asset_id);
+      CREATE INDEX IF NOT EXISTS idx_dela_assets_asset ON dela_assets(asset_id);
     `,
   },
   {
@@ -278,7 +278,7 @@ const MIGRATIONS: Migration[] = [
         asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
         sharing_enabled INTEGER NOT NULL DEFAULT 1,
         version INTEGER NOT NULL DEFAULT 1,
-        source_label TEXT NOT NULL DEFAULT 'imported' CHECK(source_label IN ('imported','personal_canvas','permanent_pane')),
+        source_label TEXT NOT NULL DEFAULT 'imported' CHECK(source_label IN ('imported','personal_canvas','permanent_dela')),
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
       );
@@ -287,8 +287,8 @@ const MIGRATIONS: Migration[] = [
 
       CREATE TABLE IF NOT EXISTS temporary_wallpapers (
         id TEXT PRIMARY KEY,
-        pane_id TEXT NOT NULL REFERENCES panes(id) ON DELETE CASCADE,
-        pane_seq INTEGER NOT NULL,
+        dela_id TEXT NOT NULL REFERENCES delas(id) ON DELETE CASCADE,
+        dela_seq INTEGER NOT NULL,
         sender_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         recipient_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
@@ -459,11 +459,11 @@ const MIGRATIONS: Migration[] = [
       );
 
       -- C-03: Preserve active 24h temporary_wallpapers for surviving recipients when
-      -- the sender deletes a Pane or deletes their account (ON DELETE SET NULL instead of CASCADE).
+      -- the sender deletes a Dela or deletes their account (ON DELETE SET NULL instead of CASCADE).
       CREATE TABLE IF NOT EXISTS temporary_wallpapers_v2 (
         id TEXT PRIMARY KEY,
-        pane_id TEXT REFERENCES panes(id) ON DELETE SET NULL,
-        pane_seq INTEGER NOT NULL,
+        dela_id TEXT REFERENCES delas(id) ON DELETE SET NULL,
+        dela_seq INTEGER NOT NULL,
         sender_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
         recipient_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
@@ -499,7 +499,7 @@ const MIGRATIONS: Migration[] = [
       );
 
       INSERT INTO temporary_wallpapers_v2
-      SELECT id, pane_id, pane_seq, sender_user_id, recipient_user_id, device_id,
+      SELECT id, dela_id, dela_seq, sender_user_id, recipient_user_id, device_id,
              grant_id, version, idempotency_key, status, original_asset_id,
              original_wallpaper_version, duration_ms, created_at, received_at,
              applied_at, revert_at, resolved_at, home_applied, lock_applied,

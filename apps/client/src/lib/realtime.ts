@@ -3,7 +3,7 @@ import type {
   StrokeObject,
   WsClientMessage,
   WsServerMessage,
-} from '@pane/shared';
+} from '@dela/shared';
 import { api, ApiError, getApiBaseUrl, loadStoredTokens } from './api.js';
 import { getExistingLocalDeviceId } from './device.js';
 
@@ -31,7 +31,7 @@ export function buildWsUrl(ticket: string, deviceId?: string | null): string {
   return `${protocol}//${window.location.host}/ws?${params.toString()}`;
 }
 
-export class PaneRealtimeClient {
+export class DelaRealtimeClient {
   private ws: WebSocket | null = null;
   private status: RealtimeStatus = 'disconnected';
   private shouldConnect = false;
@@ -354,33 +354,33 @@ export class PaneRealtimeClient {
     return true;
   }
 
-  public joinPane(paneId: string, lastSeq = 0): boolean {
-    return this.send({ type: 'join_pane', paneId, lastSeq });
+  public joinDela(delaId: string, lastSeq = 0): boolean {
+    return this.send({ type: 'join_dela', delaId, lastSeq });
   }
 
-  public leavePane(paneId: string): boolean {
-    return this.send({ type: 'leave_pane', paneId });
+  public leaveDela(delaId: string): boolean {
+    return this.send({ type: 'leave_dela', delaId });
   }
 
-  public syncPane(paneId: string, lastSeq: number): boolean {
-    return this.send({ type: 'sync_request', paneId, lastSeq });
+  public syncDela(delaId: string, lastSeq: number): boolean {
+    return this.send({ type: 'sync_request', delaId, lastSeq });
   }
 
-  public submitOps(paneId: string, ops: CanvasOpInput[]): boolean {
-    return this.send({ type: 'submit_ops', paneId, ops });
+  public submitOps(delaId: string, ops: CanvasOpInput[]): boolean {
+    return this.send({ type: 'submit_ops', delaId, ops });
   }
 
   public sendCursor(
-    paneId: string,
+    delaId: string,
     x: number,
     y: number,
     activeTool?: string,
   ): boolean {
-    return this.send({ type: 'cursor_move', paneId, x, y, activeTool });
+    return this.send({ type: 'cursor_move', delaId, x, y, activeTool });
   }
 
-  public sendLiveStroke(paneId: string, stroke: StrokeObject | null): boolean {
-    return this.send({ type: 'live_stroke', paneId, stroke });
+  public sendLiveStroke(delaId: string, stroke: StrokeObject | null): boolean {
+    return this.send({ type: 'live_stroke', delaId, stroke });
   }
 
   public bindDevice(deviceId: string): boolean {
@@ -389,7 +389,7 @@ export class PaneRealtimeClient {
 
   public sendSurfaceReceived(params: {
     deviceId: string;
-    paneId: string;
+    delaId: string;
     seq: number;
     syncUpdatedAt?: string;
     tempWallpaperId?: string;
@@ -397,7 +397,7 @@ export class PaneRealtimeClient {
     return this.send({
       type: 'surface_received',
       deviceId: params.deviceId,
-      paneId: params.paneId,
+      delaId: params.delaId,
       seq: params.seq,
       ...(params.syncUpdatedAt ? { syncUpdatedAt: params.syncUpdatedAt } : {}),
       ...(params.tempWallpaperId ? { tempWallpaperId: params.tempWallpaperId } : {}),
@@ -405,4 +405,4 @@ export class PaneRealtimeClient {
   }
 }
 
-export const realtimeClient = new PaneRealtimeClient();
+export const realtimeClient = new DelaRealtimeClient();

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for Pane main and floating sticky-note overlay windows",
+  "description": "Default capability for Dela main and floating sticky-note overlay windows",
   "windows": ["main", "sticky-overlay"],
   "permissions": [
     "core:default",

@@ -6,13 +6,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   TEMPORARY_WALLPAPER_DURATION_MS,
   type AuthResponse,
-  type PaneDetail,
-  type SendPaneResult,
+  type DelaDetail,
+  type SendDelaResult,
   type SharedWallpaperRecord,
   type SurfaceRenderDocument,
   type TemporaryWallpaperRecord,
-} from '@pane/shared';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+} from '@dela/shared';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 
 // Valid minimal 1x1 PNG bytes for real upload/magic-byte verification
 const TINY_PNG = Buffer.from(
@@ -31,13 +31,13 @@ afterEach(async () => {
 
 async function createTempServer(initialTimeMs: number) {
   let fakeNow = initialTimeMs;
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-24h-test-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-24h-test-'));
   const server = await buildApp(
     {
       host: '127.0.0.1',
       port: 0,
       dataDir: tmpDir,
-      dbPath: path.join(tmpDir, 'pane.db'),
+      dbPath: path.join(tmpDir, 'dela.db'),
       uploadsDir: path.join(tmpDir, 'uploads'),
     },
     { now: () => fakeNow },
@@ -57,7 +57,7 @@ async function createTempServer(initialTimeMs: number) {
 }
 
 async function registerUser(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   username: string,
   displayName: string,
 ): Promise<AuthResponse> {
@@ -66,8 +66,8 @@ async function registerUser(
     url: '/api/auth/register',
     payload: {
       username,
-      email: `${username}@pane.test`,
-      password: 'PaneTestPassword123!',
+      email: `${username}@dela.test`,
+      password: 'DelaTestPassword123!',
       displayName,
       acceptTerms: true,
     },
@@ -77,7 +77,7 @@ async function registerUser(
 }
 
 async function makeFriends(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   aToken: string,
   bId: string,
   bToken: string,
@@ -100,11 +100,11 @@ async function makeFriends(
 }
 
 async function uploadWallpaperPng(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   token: string,
   filename = 'wall.png',
 ): Promise<string> {
-  const boundary = '----PaneTestBoundary77';
+  const boundary = '----DelaTestBoundary77';
   const payload = Buffer.concat([
     Buffer.from(
       `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: image/png\r\n\r\n`,
@@ -175,19 +175,19 @@ describe('Shared Friend Wallpapers, Fisheye Filter Persistence & 24h Temporary W
     });
     expect(strangerAsset.statusCode).toBe(403);
 
-    // 3. Android friend opens Windows friend's 1:1 Pane -> auto-loads shared wallpaper as Studio base!
-    const openPaneRes = await server.app.inject({
+    // 3. Android friend opens Windows friend's 1:1 Dela -> auto-loads shared wallpaper as Studio base!
+    const openDelaRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${windowsUser.user.id}`,
+      url: `/api/delas/with-friend/${windowsUser.user.id}`,
       headers: { authorization: `Bearer ${androidUser.tokens.accessToken}` },
     });
-    expect(openPaneRes.statusCode).toBe(200);
-    const openData = openPaneRes.json() as {
-      pane: PaneDetail;
+    expect(openDelaRes.statusCode).toBe(200);
+    const openData = openDelaRes.json() as {
+      dela: DelaDetail;
       friendSharedWallpaper: { sharingEnabled: boolean; sharedWallpaper: SharedWallpaperRecord | null };
     };
     expect(openData.friendSharedWallpaper.sharingEnabled).toBe(true);
-    expect(openData.pane.backgroundAssetId).toBe(winWallAssetId);
+    expect(openData.dela.backgroundAssetId).toBe(winWallAssetId);
 
     // Android friend can fetch the shared wallpaper bytes securely
     const friendAsset = await server.app.inject({
@@ -200,7 +200,7 @@ describe('Shared Friend Wallpapers, Fisheye Filter Persistence & 24h Temporary W
     // 4. Android applies non-destructive Fisheye filter (75%) + keeps original wallpaper intact
     const opRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${openData.pane.id}/ops`,
+      url: `/api/delas/${openData.dela.id}/ops`,
       headers: { authorization: `Bearer ${androidUser.tokens.accessToken}` },
       payload: {
         ops: [
@@ -230,7 +230,7 @@ describe('Shared Friend Wallpapers, Fisheye Filter Persistence & 24h Temporary W
     // Verify SurfaceRenderDocument preserves exact fisheye strength across Android & Windows sync
     const surfRes = await server.app.inject({
       method: 'GET',
-      url: `/api/panes/${openData.pane.id}/surface?target=android_wallpaper`,
+      url: `/api/delas/${openData.dela.id}/surface?target=android_wallpaper`,
       headers: { authorization: `Bearer ${windowsUser.tokens.accessToken}` },
     });
     expect(surfRes.statusCode).toBe(200);
@@ -308,12 +308,12 @@ describe('Shared Friend Wallpapers, Fisheye Filter Persistence & 24h Temporary W
       },
     });
 
-    const openPane = await server.app.inject({
+    const openDela = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${windowsUser.user.id}`,
+      url: `/api/delas/with-friend/${windowsUser.user.id}`,
       headers: { authorization: `Bearer ${androidUser.tokens.accessToken}` },
     });
-    const paneId = (openPane.json() as { pane: PaneDetail }).pane.id;
+    const delaId = (openDela.json() as { dela: DelaDetail }).dela.id;
 
     // Grant both directions directly
     await server.app.inject({
@@ -326,7 +326,7 @@ describe('Shared Friend Wallpapers, Fisheye Filter Persistence & 24h Temporary W
         allowWallpaper: true,
         wallpaperTarget: 'desktop',
         allowHomeStickies: true,
-        linkedPaneId: paneId,
+        linkedDelaId: delaId,
       },
     });
     await server.app.inject({
@@ -339,20 +339,20 @@ describe('Shared Friend Wallpapers, Fisheye Filter Persistence & 24h Temporary W
         allowWallpaper: true,
         wallpaperTarget: 'both',
         allowHomeStickies: true,
-        linkedPaneId: paneId,
+        linkedDelaId: delaId,
       },
     });
 
-    // 1. Android sends Pane while Windows is offline (with idempotencyKey)
+    // 1. Android sends Dela while Windows is offline (with idempotencyKey)
     const idemKey = 'send-op-001';
     const send1 = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { authorization: `Bearer ${androidUser.tokens.accessToken}` },
       payload: { recipientUserId: windowsUser.user.id, idempotencyKey: idemKey },
     });
     expect(send1.statusCode).toBe(200);
-    const send1Data = (send1.json() as { result: SendPaneResult }).result;
+    const send1Data = (send1.json() as { result: SendDelaResult }).result;
     expect(send1Data.status).toBe('queued_offline');
     const tempId1 = send1Data.devices[0]!.tempWallpaperId!;
     expect(tempId1).toBeTruthy();
@@ -361,12 +361,12 @@ describe('Shared Friend Wallpapers, Fisheye Filter Persistence & 24h Temporary W
     // Duplicate send with same idempotencyKey MUST reuse exact same tempWallpaperId/version
     const sendDup = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { authorization: `Bearer ${androidUser.tokens.accessToken}` },
       payload: { recipientUserId: windowsUser.user.id, idempotencyKey: idemKey },
     });
     expect(sendDup.statusCode).toBe(200);
-    expect((sendDup.json() as { result: SendPaneResult }).result.devices[0]!.tempWallpaperId).toBe(tempId1);
+    expect((sendDup.json() as { result: SendDelaResult }).result.devices[0]!.tempWallpaperId).toBe(tempId1);
 
     // 2. Advance clock by 5 hours while Windows is still offline -> timer MUST NOT have started!
     advanceMs(5 * 60 * 60 * 1000);
@@ -421,7 +421,7 @@ describe('Shared Friend Wallpapers, Fisheye Filter Persistence & 24h Temporary W
       url: `/api/devices/${winDeviceId}/sync-ack`,
       headers: { authorization: `Bearer ${windowsUser.tokens.accessToken}` },
       payload: {
-        paneId,
+        delaId,
         appliedSeq: 0,
         status: 'synced',
         tempWallpaperId: tempId1,
@@ -482,11 +482,11 @@ describe('Shared Friend Wallpapers, Fisheye Filter Persistence & 24h Temporary W
     // 9. Multiple sequential changes on Android (opposite direction: Windows -> Android) + version safety!
     const sendToAnd1 = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { authorization: `Bearer ${windowsUser.tokens.accessToken}` },
       payload: { recipientUserId: androidUser.user.id, idempotencyKey: 'and-v1' },
     });
-    const andTemp1 = (sendToAnd1.json() as { result: SendPaneResult }).result.devices[0]!.tempWallpaperId!;
+    const andTemp1 = (sendToAnd1.json() as { result: SendDelaResult }).result.devices[0]!.tempWallpaperId!;
     await server.app.inject({
       method: 'POST',
       url: `/api/temporary-wallpapers/${andTemp1}/confirm-apply`,
@@ -497,12 +497,12 @@ describe('Shared Friend Wallpapers, Fisheye Filter Persistence & 24h Temporary W
     // Send v2 while v1 is active -> v2 supersedes v1!
     const sendToAnd2 = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { authorization: `Bearer ${windowsUser.tokens.accessToken}` },
       payload: { recipientUserId: androidUser.user.id, idempotencyKey: 'and-v2' },
     });
-    const andTemp2 = (sendToAnd2.json() as { result: SendPaneResult }).result.devices[0]!.tempWallpaperId!;
-    expect((sendToAnd2.json() as { result: SendPaneResult }).result.devices[0]!.tempWallpaperVersion).toBe(2);
+    const andTemp2 = (sendToAnd2.json() as { result: SendDelaResult }).result.devices[0]!.tempWallpaperId!;
+    expect((sendToAnd2.json() as { result: SendDelaResult }).result.devices[0]!.tempWallpaperVersion).toBe(2);
     await server.app.inject({
       method: 'POST',
       url: `/api/temporary-wallpapers/${andTemp2}/confirm-apply`,
@@ -545,11 +545,11 @@ describe('Shared Friend Wallpapers, Fisheye Filter Persistence & 24h Temporary W
     // 10. Declined temporary wallpaper NEVER starts a 24h timer
     const sendToWin2 = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { authorization: `Bearer ${androidUser.tokens.accessToken}` },
       payload: { recipientUserId: windowsUser.user.id, idempotencyKey: 'win-decline-test' },
     });
-    const declTempId = (sendToWin2.json() as { result: SendPaneResult }).result.devices[0]!.tempWallpaperId!;
+    const declTempId = (sendToWin2.json() as { result: SendDelaResult }).result.devices[0]!.tempWallpaperId!;
     const declineRes = await server.app.inject({
       method: 'POST',
       url: `/api/temporary-wallpapers/${declTempId}/decline`,
@@ -564,11 +564,11 @@ describe('Shared Friend Wallpapers, Fisheye Filter Persistence & 24h Temporary W
     // 11. Original wallpaper replaced while temp is active -> outdated revert job is safely ignored!
     const sendToWin3 = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { authorization: `Bearer ${androidUser.tokens.accessToken}` },
       payload: { recipientUserId: windowsUser.user.id, idempotencyKey: 'win-orig-replace-test' },
     });
-    const replaceTempId = (sendToWin3.json() as { result: SendPaneResult }).result.devices[0]!.tempWallpaperId!;
+    const replaceTempId = (sendToWin3.json() as { result: SendDelaResult }).result.devices[0]!.tempWallpaperId!;
     await server.app.inject({
       method: 'POST',
       url: `/api/temporary-wallpapers/${replaceTempId}/confirm-apply`,
@@ -613,12 +613,12 @@ describe('Shared Friend Wallpapers, Fisheye Filter Persistence & 24h Temporary W
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
       payload: { id: 'dev-bob-block-01', deviceName: 'Bob Phone', platform: 'android', supportsWallpaper: true },
     });
-    const openPane = await server.app.inject({
+    const openDela = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${bob.user.id}`,
+      url: `/api/delas/with-friend/${bob.user.id}`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
     });
-    const paneId = (openPane.json() as { pane: PaneDetail }).pane.id;
+    const delaId = (openDela.json() as { dela: DelaDetail }).dela.id;
     await server.app.inject({
       method: 'POST',
       url: '/api/trust-grants',
@@ -629,17 +629,17 @@ describe('Shared Friend Wallpapers, Fisheye Filter Persistence & 24h Temporary W
         allowWallpaper: true,
         wallpaperTarget: 'both',
         allowHomeStickies: true,
-        linkedPaneId: paneId,
+        linkedDelaId: delaId,
       },
     });
 
     const sendRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: { recipientUserId: bob.user.id },
     });
-    const pendingTempId = (sendRes.json() as { result: SendPaneResult }).result.devices[0]!.tempWallpaperId!;
+    const pendingTempId = (sendRes.json() as { result: SendDelaResult }).result.devices[0]!.tempWallpaperId!;
 
     // Bob blocks Alice -> pending temporary wallpaper is automatically declined & trust grant revoked
     const blk = await server.app.inject({
@@ -661,7 +661,7 @@ describe('Shared Friend Wallpapers, Fisheye Filter Persistence & 24h Temporary W
       method: 'DELETE',
       url: '/api/account',
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
-      payload: { password: 'PaneTestPassword123!', confirmation: 'DELETE' },
+      payload: { password: 'DelaTestPassword123!', confirmation: 'DELETE' },
     });
     expect(delRes.statusCode).toBe(200);
     expect((delRes.json() as { ok: boolean }).ok).toBe(true);
@@ -713,13 +713,13 @@ describe('Shared Friend Wallpapers, Fisheye Filter Persistence & 24h Temporary W
       },
     });
 
-    async function setupFriendPaneAndGrant(friend: { user: { id: string }; tokens: { accessToken: string } }) {
+    async function setupFriendDelaAndGrant(friend: { user: { id: string }; tokens: { accessToken: string } }) {
       const open = await server.app.inject({
         method: 'POST',
-        url: `/api/panes/with-friend/${erik.user.id}`,
+        url: `/api/delas/with-friend/${erik.user.id}`,
         headers: { authorization: `Bearer ${friend.tokens.accessToken}` },
       });
-      const paneId = (open.json() as { pane: PaneDetail }).pane.id;
+      const delaId = (open.json() as { dela: DelaDetail }).dela.id;
       await server.app.inject({
         method: 'POST',
         url: '/api/trust-grants',
@@ -730,25 +730,25 @@ describe('Shared Friend Wallpapers, Fisheye Filter Persistence & 24h Temporary W
           allowWallpaper: true,
           wallpaperTarget: 'both',
           allowHomeStickies: true,
-          linkedPaneId: paneId,
+          linkedDelaId: delaId,
         },
       });
-      return paneId;
+      return delaId;
     }
 
-    const annaPane = await setupFriendPaneAndGrant(anna);
-    const bobPane = await setupFriendPaneAndGrant(bob);
-    const carlPane = await setupFriendPaneAndGrant(carl);
+    const annaDela = await setupFriendDelaAndGrant(anna);
+    const bobDela = await setupFriendDelaAndGrant(bob);
+    const carlDela = await setupFriendDelaAndGrant(carl);
 
     // Rules 1, 2, 3, 4: Anna sends temp v1 -> Erik applies -> Bob sends temp v2 while Anna is active
     // BOTH MUST lock Erik's original E (NEVER turning Anna's image into the new original!)
     const sendAnna = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${annaPane}/send`,
+      url: `/api/delas/${annaDela}/send`,
       headers: { authorization: `Bearer ${anna.tokens.accessToken}` },
       payload: { recipientUserId: erik.user.id, idempotencyKey: 'anna-send-1' },
     });
-    const annaTempId = (sendAnna.json() as { result: SendPaneResult }).result.devices[0]!.tempWallpaperId!;
+    const annaTempId = (sendAnna.json() as { result: SendDelaResult }).result.devices[0]!.tempWallpaperId!;
     const annaApply = await server.app.inject({
       method: 'POST',
       url: `/api/temporary-wallpapers/${annaTempId}/confirm-apply`,
@@ -761,11 +761,11 @@ describe('Shared Friend Wallpapers, Fisheye Filter Persistence & 24h Temporary W
     advanceMs(2 * 60 * 60 * 1000); // 2 hours later, Bob sends temp v2 while Anna is active!
     const sendBob = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${bobPane}/send`,
+      url: `/api/delas/${bobDela}/send`,
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
       payload: { recipientUserId: erik.user.id, idempotencyKey: 'bob-send-2' },
     });
-    const bobTempId = (sendBob.json() as { result: SendPaneResult }).result.devices[0]!.tempWallpaperId!;
+    const bobTempId = (sendBob.json() as { result: SendDelaResult }).result.devices[0]!.tempWallpaperId!;
     const bobApply = await server.app.inject({
       method: 'POST',
       url: `/api/temporary-wallpapers/${bobTempId}/confirm-apply`,
@@ -793,17 +793,17 @@ describe('Shared Friend Wallpapers, Fisheye Filter Persistence & 24h Temporary W
     expect(keepBody.temporaryWallpaper.status).toBe('kept_permanent');
     expect(keepBody.temporaryWallpaper.revertAt).toBeNull();
     expect(keepBody.sharedWallpaper?.assetId).toBe(bobKeptAsset);
-    expect(keepBody.sharedWallpaper?.sourceLabel).toBe('permanent_pane');
+    expect(keepBody.sharedWallpaper?.sourceLabel).toBe('permanent_dela');
     expect(keepBody.sharedWallpaper?.version).toBe(2);
 
     // Later Carl sends temp v3 -> MUST lock bobKeptAsset (v2), NOT the old pre-keep erikOriginalE!
     const sendCarl = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${carlPane}/send`,
+      url: `/api/delas/${carlDela}/send`,
       headers: { authorization: `Bearer ${carl.tokens.accessToken}` },
       payload: { recipientUserId: erik.user.id, idempotencyKey: 'carl-send-3' },
     });
-    const carlTempId = (sendCarl.json() as { result: SendPaneResult }).result.devices[0]!.tempWallpaperId!;
+    const carlTempId = (sendCarl.json() as { result: SendDelaResult }).result.devices[0]!.tempWallpaperId!;
     const carlApply = await server.app.inject({
       method: 'POST',
       url: `/api/temporary-wallpapers/${carlTempId}/confirm-apply`,
@@ -845,11 +845,11 @@ describe('Shared Friend Wallpapers, Fisheye Filter Persistence & 24h Temporary W
     // failed OS revert marks revert_failed honestly; partial OEM Lock restore records homeRestored=true, lockRestored=false.
     const sendAnna2 = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${annaPane}/send`,
+      url: `/api/delas/${annaDela}/send`,
       headers: { authorization: `Bearer ${anna.tokens.accessToken}` },
       payload: { recipientUserId: erik.user.id, idempotencyKey: 'anna-send-4' },
     });
-    const anna2Id = (sendAnna2.json() as { result: SendPaneResult }).result.devices[0]!.tempWallpaperId!;
+    const anna2Id = (sendAnna2.json() as { result: SendDelaResult }).result.devices[0]!.tempWallpaperId!;
     await server.app.inject({
       method: 'POST',
       url: `/api/temporary-wallpapers/${anna2Id}/confirm-apply`,

@@ -2,24 +2,24 @@ import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
-  canDrawOnPane,
+  canDrawOnDela,
   canModifyWallpaper,
   wsClientMessageSchema,
   type CanvasOp,
   type DeviceDeliveryStage,
   type DeviceTrustGrantRecord,
-  type PaneRole,
+  type DelaRole,
   type PresenceUser,
   type StickyNoteRecord,
   type TemporaryWallpaperRecord,
   type WsClientMessage,
   type WsServerMessage,
-} from '@pane/shared';
+} from '@dela/shared';
 import type { PushWakeupPayload } from '../push/push-transport.js';
 import type { AssetRepository } from '../repositories/asset-repository.js';
 import type { CanvasOpRepository } from '../repositories/canvas-op-repository.js';
 import type { DeviceRepository } from '../repositories/device-repository.js';
-import type { PaneRepository } from '../repositories/pane-repository.js';
+import type { DelaRepository } from '../repositories/dela-repository.js';
 import type { SessionRepository } from '../repositories/session-repository.js';
 import type { StickyNoteRepository } from '../repositories/sticky-note-repository.js';
 import type { UserRepository } from '../repositories/user-repository.js';
@@ -37,7 +37,7 @@ interface ClientConnection {
   username: string;
   displayName: string;
   avatarUrl: string | null;
-  joinedPanes: Set<string>;
+  joinedDelas: Set<string>;
   joinedAt: string;
   isAlive: boolean;
   revoked: boolean;
@@ -49,7 +49,7 @@ export interface WsHubDeps {
   users: UserRepository;
   sessions?: SessionRepository;
   wsTickets?: WsTicketStore;
-  panes: PaneRepository;
+  delas: DelaRepository;
   canvasOps: CanvasOpRepository;
   assets: AssetRepository;
   stickyNotes: StickyNoteRepository;
@@ -64,25 +64,25 @@ export interface WsHubDeps {
 export class RealtimeWsHub {
   private readonly wss: WebSocketServer;
   private readonly userConns = new Map<string, Set<ClientConnection>>();
-  private readonly paneRooms = new Map<string, Set<ClientConnection>>();
+  private readonly delaRooms = new Map<string, Set<ClientConnection>>();
   private readonly heartbeatTimer: NodeJS.Timeout;
   private readonly rateLimitMaxPer10s: number;
-  private onPaneOpsCommitted?: (params: {
-    paneId: string;
+  private onDelaOpsCommitted?: (params: {
+    delaId: string;
     actorId: string;
     seq: number;
-    reason: 'pane_ops' | 'wallpaper_change';
+    reason: 'dela_ops' | 'wallpaper_change';
   }) => void;
 
-  public setOnPaneOpsCommitted(
+  public setOnDelaOpsCommitted(
     handler: (params: {
-      paneId: string;
+      delaId: string;
       actorId: string;
       seq: number;
-      reason: 'pane_ops' | 'wallpaper_change';
+      reason: 'dela_ops' | 'wallpaper_change';
     }) => void,
   ): void {
-    this.onPaneOpsCommitted = handler;
+    this.onDelaOpsCommitted = handler;
   }
 
   constructor(private readonly deps: WsHubDeps) {
@@ -266,7 +266,7 @@ export class RealtimeWsHub {
       username: user.username,
       displayName: user.displayName,
       avatarUrl: user.avatarUrl,
-      joinedPanes: new Set(),
+      joinedDelas: new Set(),
       joinedAt: new Date().toISOString(),
       isAlive: true,
       revoked: false,
@@ -290,7 +290,7 @@ export class RealtimeWsHub {
       this.send(conn, { type: 'sticky_note_received', note });
     }
 
-    // Deliver any queued offline Send Pane updates immediately upon reconnect
+    // Deliver any queued offline Send Dela updates immediately upon reconnect
     if (conn.deviceId) {
       this.pushPendingSyncForConnection(conn);
     }
@@ -334,17 +334,17 @@ export class RealtimeWsHub {
 
       const validated = wsClientMessageSchema.safeParse(parsedJson);
       if (!validated.success) {
-        const rawPaneId =
+        const rawDelaId =
           parsedJson &&
           typeof parsedJson === 'object' &&
-          typeof (parsedJson as { paneId?: unknown }).paneId === 'string'
-            ? (parsedJson as { paneId: string }).paneId
+          typeof (parsedJson as { delaId?: unknown }).delaId === 'string'
+            ? (parsedJson as { delaId: string }).delaId
             : undefined;
         this.send(conn, {
           type: 'error',
           code: 'INVALID_MESSAGE',
           message: validated.error.issues[0]?.message ?? 'Invalid WebSocket payload',
-          ...(rawPaneId ? { paneId: rawPaneId } : {}),
+          ...(rawDelaId ? { delaId: rawDelaId } : {}),
         });
         return;
       }
@@ -370,24 +370,24 @@ export class RealtimeWsHub {
       }
     }
 
-    const panesToUpdate = Array.from(conn.joinedPanes);
-    conn.joinedPanes.clear();
+    const delasToUpdate = Array.from(conn.joinedDelas);
+    conn.joinedDelas.clear();
 
-    for (const paneId of panesToUpdate) {
-      const room = this.paneRooms.get(paneId);
+    for (const delaId of delasToUpdate) {
+      const room = this.delaRooms.get(delaId);
       if (room) {
         room.delete(conn);
         if (room.size === 0) {
-          this.paneRooms.delete(paneId);
+          this.delaRooms.delete(delaId);
         } else {
-          this.broadcastPresence(paneId);
+          this.broadcastPresence(delaId);
         }
       }
     }
   }
 
-  private getRoomPresence(paneId: string): PresenceUser[] {
-    const room = this.paneRooms.get(paneId);
+  private getRoomPresence(delaId: string): PresenceUser[] {
+    const room = this.delaRooms.get(delaId);
     if (!room) return [];
     const byUser = new Map<string, PresenceUser>();
     for (const conn of room) {
@@ -404,13 +404,13 @@ export class RealtimeWsHub {
     return Array.from(byUser.values());
   }
 
-  private broadcastPresence(paneId: string): void {
-    const room = this.paneRooms.get(paneId);
+  private broadcastPresence(delaId: string): void {
+    const room = this.delaRooms.get(delaId);
     if (!room) return;
-    const presence = this.getRoomPresence(paneId);
+    const presence = this.getRoomPresence(delaId);
     const msg: WsServerMessage = {
       type: 'presence_update',
-      paneId,
+      delaId,
       presence,
     };
     for (const memberConn of room) {
@@ -437,7 +437,7 @@ export class RealtimeWsHub {
         type: 'device_surface_update',
         deviceId: conn.deviceId,
         grantId: item.grantId,
-        paneId: item.paneId,
+        delaId: item.delaId,
         seq: item.currentSeq,
         actorId: item.granteeUserId,
         reason: 'manual_sync',
@@ -501,8 +501,8 @@ export class RealtimeWsHub {
         if (!this.deps.devices) return;
         const dev = this.deps.devices.findActiveRawById(msg.deviceId);
         if (!dev || dev.user_id !== conn.userId) return;
-        // H-02: Verify pane membership before recording received or broadcasting delivery status
-        if (!this.deps.panes.findByIdForUser(msg.paneId, conn.userId)) return;
+        // H-02: Verify dela membership before recording received or broadcasting delivery status
+        if (!this.deps.delas.findByIdForUser(msg.delaId, conn.userId)) return;
         if (!conn.deviceId) {
           conn.deviceId = dev.id;
         }
@@ -510,16 +510,16 @@ export class RealtimeWsHub {
         this.deps.wallpapers?.markPendingReceived({
           deviceId: dev.id,
           recipientUserId: conn.userId,
-          paneId: msg.paneId,
+          delaId: msg.delaId,
           tempWallpaperId: msg.tempWallpaperId ?? null,
         });
-        const members = this.deps.panes.listMembers(msg.paneId);
+        const members = this.deps.delas.listMembers(msg.delaId);
         const otherMemberIds = members
           .map((m) => m.userId)
           .filter((uid) => uid !== conn.userId);
         if (otherMemberIds.length > 0) {
           this.notifyDeliveryStatus(otherMemberIds, {
-            paneId: msg.paneId,
+            delaId: msg.delaId,
             seq: msg.seq,
             recipientUserId: conn.userId,
             deviceId: dev.id,
@@ -532,73 +532,73 @@ export class RealtimeWsHub {
         return;
       }
 
-      case 'join_pane': {
-        const paneRow = this.deps.panes.findByIdForUser(msg.paneId, conn.userId);
-        if (!paneRow) {
+      case 'join_dela': {
+        const delaRow = this.deps.delas.findByIdForUser(msg.delaId, conn.userId);
+        if (!delaRow) {
           this.send(conn, {
             type: 'error',
             code: 'FORBIDDEN',
-            message: 'You do not have access to this pane',
-            paneId: msg.paneId,
+            message: 'You do not have access to this dela',
+            delaId: msg.delaId,
           });
           return;
         }
 
-        const room = this.paneRooms.get(msg.paneId) ?? new Set();
+        const room = this.delaRooms.get(msg.delaId) ?? new Set();
         room.add(conn);
-        this.paneRooms.set(msg.paneId, room);
-        conn.joinedPanes.add(msg.paneId);
+        this.delaRooms.set(msg.delaId, room);
+        conn.joinedDelas.add(msg.delaId);
 
         const lastSeq = msg.lastSeq ?? 0;
-        const missedOps = this.deps.canvasOps.listOps(msg.paneId, lastSeq);
-        const presence = this.getRoomPresence(msg.paneId);
+        const missedOps = this.deps.canvasOps.listOps(msg.delaId, lastSeq);
+        const presence = this.getRoomPresence(msg.delaId);
 
         this.send(conn, {
-          type: 'pane_joined',
-          paneId: msg.paneId,
-          role: paneRow.member_role,
+          type: 'dela_joined',
+          delaId: msg.delaId,
+          role: delaRow.member_role,
           canChangeWallpaper:
-            paneRow.member_role === 'owner' ||
-            paneRow.member_can_change_wallpaper === 1,
-          currentSeq: paneRow.current_seq,
+            delaRow.member_role === 'owner' ||
+            delaRow.member_can_change_wallpaper === 1,
+          currentSeq: delaRow.current_seq,
           missedOps,
           presence,
         });
 
-        this.broadcastPresence(msg.paneId);
+        this.broadcastPresence(msg.delaId);
         return;
       }
 
-      case 'leave_pane': {
-        conn.joinedPanes.delete(msg.paneId);
-        const room = this.paneRooms.get(msg.paneId);
+      case 'leave_dela': {
+        conn.joinedDelas.delete(msg.delaId);
+        const room = this.delaRooms.get(msg.delaId);
         if (room) {
           room.delete(conn);
           if (room.size === 0) {
-            this.paneRooms.delete(msg.paneId);
+            this.delaRooms.delete(msg.delaId);
           } else {
-            this.broadcastPresence(msg.paneId);
+            this.broadcastPresence(msg.delaId);
           }
         }
         return;
       }
 
       case 'sync_request': {
-        const paneRow = this.deps.panes.findByIdForUser(msg.paneId, conn.userId);
-        if (!paneRow) {
+        const delaRow = this.deps.delas.findByIdForUser(msg.delaId, conn.userId);
+        if (!delaRow) {
           this.send(conn, {
             type: 'error',
             code: 'FORBIDDEN',
-            message: 'You do not have access to this pane',
-            paneId: msg.paneId,
+            message: 'You do not have access to this dela',
+            delaId: msg.delaId,
           });
           return;
         }
-        const ops = this.deps.canvasOps.listOps(msg.paneId, msg.lastSeq);
+        const ops = this.deps.canvasOps.listOps(msg.delaId, msg.lastSeq);
         this.send(conn, {
           type: 'sync_response',
-          paneId: msg.paneId,
-          currentSeq: paneRow.current_seq,
+          delaId: msg.delaId,
+          currentSeq: delaRow.current_seq,
           ops,
         });
         return;
@@ -606,23 +606,23 @@ export class RealtimeWsHub {
 
       case 'submit_ops': {
         // Re-verify LIVE permissions against DB on every operation batch
-        const paneRow = this.deps.panes.findByIdForUser(msg.paneId, conn.userId);
-        if (!paneRow) {
-          this.revokeUserFromPane(msg.paneId, conn.userId, 'Access revoked');
+        const delaRow = this.deps.delas.findByIdForUser(msg.delaId, conn.userId);
+        if (!delaRow) {
+          this.revokeUserFromDela(msg.delaId, conn.userId, 'Access revoked');
           this.send(conn, {
             type: 'error',
             code: 'FORBIDDEN',
-            message: 'You do not have access to this pane',
-            paneId: msg.paneId,
+            message: 'You do not have access to this dela',
+            delaId: msg.delaId,
           });
           return;
         }
 
         const perm = {
-          role: paneRow.member_role,
+          role: delaRow.member_role,
           canChangeWallpaper:
-            paneRow.member_role === 'owner' ||
-            paneRow.member_can_change_wallpaper === 1,
+            delaRow.member_role === 'owner' ||
+            delaRow.member_can_change_wallpaper === 1,
         };
 
         const referencedCanvasAssets: string[] = [];
@@ -633,44 +633,44 @@ export class RealtimeWsHub {
                 type: 'error',
                 code: 'FORBIDDEN',
                 message: 'You do not have permission to change the wallpaper',
-                paneId: msg.paneId,
+                delaId: msg.delaId,
               });
               return;
             }
             const bgId = op.payload.backgroundAssetId;
             if (bgId) {
               const asset = this.deps.assets.findById(bgId);
-              // H-01 / L-03 / FE-04: Allow friend's shared wallpaper strictly on a 1:1 Pane
+              // H-01 / L-03 / FE-04: Allow friend's shared wallpaper strictly on a 1:1 Dela
               // whose only other member is the asset's owner (matching REST verifyCanvasAssetAllowed).
-              const members = this.deps.panes.listMembers(msg.paneId);
-              const isDirectFriendPaneForAssetOwner =
+              const members = this.deps.delas.listMembers(msg.delaId);
+              const isDirectFriendDelaForAssetOwner =
                 Boolean(asset) &&
                 members.length === 2 &&
                 members.some((m) => m.userId === asset!.owner_id) &&
                 Boolean(this.deps.wallpapers?.isAssetSharedByFriend(bgId, conn.userId));
               const allowed =
-                bgId === paneRow.background_asset_id ||
+                bgId === delaRow.background_asset_id ||
                 (Boolean(asset) &&
                   (asset!.owner_id === conn.userId ||
-                    this.deps.assets.isAssetLinkedToPane(msg.paneId, bgId) ||
-                    isDirectFriendPaneForAssetOwner));
+                    this.deps.assets.isAssetLinkedToDela(msg.delaId, bgId) ||
+                    isDirectFriendDelaForAssetOwner));
               if (!allowed) {
                 this.send(conn, {
                   type: 'error',
                   code: 'FORBIDDEN',
                   message: 'Background asset not found or not owned by you',
-                  paneId: msg.paneId,
+                  delaId: msg.delaId,
                 });
                 return;
               }
               referencedCanvasAssets.push(bgId);
             }
-          } else if (!canDrawOnPane(perm)) {
+          } else if (!canDrawOnDela(perm)) {
             this.send(conn, {
               type: 'error',
               code: 'FORBIDDEN',
-              message: 'Viewer and sticky-only members cannot draw on this pane',
-              paneId: msg.paneId,
+              message: 'Viewer and sticky-only members cannot draw on this dela',
+              delaId: msg.delaId,
             });
             return;
           } else {
@@ -694,13 +694,13 @@ export class RealtimeWsHub {
               const allowed =
                 Boolean(asset) &&
                 (asset!.owner_id === conn.userId ||
-                  this.deps.assets.isAssetLinkedToPane(msg.paneId, assetId));
+                  this.deps.assets.isAssetLinkedToDela(msg.delaId, assetId));
               if (!allowed) {
                 this.send(conn, {
                   type: 'error',
                   code: 'FORBIDDEN',
                   message: 'Referenced image asset not found or not owned by you',
-                  paneId: msg.paneId,
+                  delaId: msg.delaId,
                 });
                 return;
               }
@@ -710,35 +710,35 @@ export class RealtimeWsHub {
         }
 
         const result = this.deps.canvasOps.appendBatch(
-          msg.paneId,
+          msg.delaId,
           conn.userId,
           msg.ops,
         );
         for (const assetId of referencedCanvasAssets) {
-          this.deps.assets.linkAssetToPane(msg.paneId, assetId, conn.userId);
+          this.deps.assets.linkAssetToDela(msg.delaId, assetId, conn.userId);
         }
-        this.broadcastPaneOps(msg.paneId, result.ops, result.currentSeq);
-        if (result.ops.length > 0 && this.onPaneOpsCommitted) {
+        this.broadcastDelaOps(msg.delaId, result.ops, result.currentSeq);
+        if (result.ops.length > 0 && this.onDelaOpsCommitted) {
           const hasWallpaperOp = result.ops.some(
             (o) => o.opType === 'set_background',
           );
-          this.onPaneOpsCommitted({
-            paneId: msg.paneId,
+          this.onDelaOpsCommitted({
+            delaId: msg.delaId,
             actorId: conn.userId,
             seq: result.currentSeq,
-            reason: hasWallpaperOp ? 'wallpaper_change' : 'pane_ops',
+            reason: hasWallpaperOp ? 'wallpaper_change' : 'dela_ops',
           });
         }
         return;
       }
 
       case 'cursor_move': {
-        if (!conn.joinedPanes.has(msg.paneId)) return;
-        const room = this.paneRooms.get(msg.paneId);
+        if (!conn.joinedDelas.has(msg.delaId)) return;
+        const room = this.delaRooms.get(msg.delaId);
         if (!room) return;
         const relay: WsServerMessage = {
           type: 'cursor_update',
-          paneId: msg.paneId,
+          delaId: msg.delaId,
           userId: conn.userId,
           username: conn.username,
           displayName: conn.displayName,
@@ -755,25 +755,25 @@ export class RealtimeWsHub {
       }
 
       case 'live_stroke': {
-        if (!conn.joinedPanes.has(msg.paneId)) return;
-        const paneRow = this.deps.panes.findByIdForUser(msg.paneId, conn.userId);
-        if (!paneRow) return;
+        if (!conn.joinedDelas.has(msg.delaId)) return;
+        const delaRow = this.deps.delas.findByIdForUser(msg.delaId, conn.userId);
+        if (!delaRow) return;
         const perm = {
-          role: paneRow.member_role,
+          role: delaRow.member_role,
           canChangeWallpaper:
-            paneRow.member_role === 'owner' ||
-            paneRow.member_can_change_wallpaper === 1,
+            delaRow.member_role === 'owner' ||
+            delaRow.member_can_change_wallpaper === 1,
         };
-        if (!canDrawOnPane(perm)) return;
+        if (!canDrawOnDela(perm)) return;
 
-        const room = this.paneRooms.get(msg.paneId);
+        const room = this.delaRooms.get(msg.delaId);
         if (!room) return;
         const sanitizedStroke = msg.stroke
           ? { ...msg.stroke, authorId: conn.userId }
           : null;
         const relay: WsServerMessage = {
           type: 'live_stroke_update',
-          paneId: msg.paneId,
+          delaId: msg.delaId,
           userId: conn.userId,
           stroke: sanitizedStroke,
         };
@@ -875,16 +875,16 @@ export class RealtimeWsHub {
     return false;
   }
 
-  public broadcastPaneOps(
-    paneId: string,
+  public broadcastDelaOps(
+    delaId: string,
     ops: CanvasOp[],
     currentSeq: number,
   ): void {
-    const room = this.paneRooms.get(paneId);
+    const room = this.delaRooms.get(delaId);
     if (!room || ops.length === 0) return;
     const msg: WsServerMessage = {
       type: 'ops_broadcast',
-      paneId,
+      delaId,
       ops,
       currentSeq,
     };
@@ -894,18 +894,18 @@ export class RealtimeWsHub {
   }
 
   public notifyPermissionUpdated(
-    paneId: string,
+    delaId: string,
     targetUserId: string,
-    role: PaneRole,
+    role: DelaRole,
     canChangeWallpaper: boolean,
   ): void {
     const conns = this.userConns.get(targetUserId);
     if (!conns) return;
     for (const conn of conns) {
-      if (conn.joinedPanes.has(paneId)) {
+      if (conn.joinedDelas.has(delaId)) {
         this.send(conn, {
           type: 'permission_updated',
-          paneId,
+          delaId,
           role,
           canChangeWallpaper,
         });
@@ -913,30 +913,30 @@ export class RealtimeWsHub {
     }
   }
 
-  public revokeUserFromPane(
-    paneId: string,
+  public revokeUserFromDela(
+    delaId: string,
     targetUserId: string,
     reason: string,
   ): void {
-    const room = this.paneRooms.get(paneId);
+    const room = this.delaRooms.get(delaId);
     if (!room) return;
     let changed = false;
     for (const conn of Array.from(room)) {
       if (conn.userId === targetUserId) {
         room.delete(conn);
-        conn.joinedPanes.delete(paneId);
+        conn.joinedDelas.delete(delaId);
         this.send(conn, {
           type: 'permission_revoked',
-          paneId,
+          delaId,
           reason,
         });
         changed = true;
       }
     }
     if (room.size === 0) {
-      this.paneRooms.delete(paneId);
+      this.delaRooms.delete(delaId);
     } else if (changed) {
-      this.broadcastPresence(paneId);
+      this.broadcastPresence(delaId);
     }
   }
 
@@ -1096,7 +1096,7 @@ export class RealtimeWsHub {
   public notifyDeliveryStatus(
     userIds: string[],
     payload: {
-      paneId: string;
+      delaId: string;
       seq: number;
       recipientUserId: string;
       deviceId: string;
@@ -1109,7 +1109,7 @@ export class RealtimeWsHub {
   ): void {
     const msg: WsServerMessage = {
       type: 'delivery_status_update',
-      paneId: payload.paneId,
+      delaId: payload.delaId,
       seq: payload.seq,
       recipientUserId: payload.recipientUserId,
       deviceId: payload.deviceId,
@@ -1214,7 +1214,7 @@ export class RealtimeWsHub {
       type: 'device_surface_update',
       deviceId: payload.deviceId,
       grantId: payload.grantId,
-      paneId: payload.paneId,
+      delaId: payload.delaId,
       seq: payload.seq,
       actorId: payload.actorId,
       reason: payload.reason,
@@ -1259,7 +1259,7 @@ export class RealtimeWsHub {
       }
     }
     this.userConns.clear();
-    this.paneRooms.clear();
+    this.delaRooms.clear();
     await new Promise<void>((resolve) => {
       this.wss.close(() => resolve());
     });

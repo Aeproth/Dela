@@ -4,12 +4,12 @@ import type {
   CanvasOp,
   CanvasOpInput,
   FriendsOverview,
-  PaneDetail,
+  DelaDetail,
   PublicUserProfile,
-  SendPaneResult,
+  SendDelaResult,
   UserProfile,
-} from '@pane/shared';
-import { PaneStudioView } from '../components/studio/PaneStudioView.js';
+} from '@dela/shared';
+import { DelaStudioView } from '../components/studio/DelaStudioView.js';
 import { MinimalHomeView } from '../components/views/MinimalHomeView.js';
 import { ProfileView } from '../components/views/ProfileView.js';
 import { api } from '../lib/api.js';
@@ -31,8 +31,8 @@ import {
   screenToNormalized,
 } from '../lib/studio-viewport.js';
 import {
-  DEFAULT_PANE_THEME,
-  PANE_THEMES,
+  DEFAULT_DELA_THEME,
+  DELA_THEMES,
   THEME_EXPLICIT_STORAGE_KEY,
   THEME_STORAGE_KEY,
   loadSavedTheme,
@@ -53,19 +53,19 @@ vi.mock('../lib/api.js', () => ({
   api: {
     getFriendsOverview: vi.fn(),
     listTrustGrants: vi.fn(),
-    openPersonalPane: vi.fn(),
-    openFriendPane: vi.fn(),
-    openFriendPaneWithWallpaper: vi.fn(),
+    openPersonalDela: vi.fn(),
+    openFriendDela: vi.fn(),
+    openFriendDelaWithWallpaper: vi.fn(),
     getFriendSharedWallpaper: vi.fn(),
-    getPane: vi.fn(),
-    listPaneMembers: vi.fn(),
+    getDela: vi.fn(),
+    listDelaMembers: vi.fn(),
     appendOps: vi.fn(),
-    updatePane: vi.fn(),
+    updateDela: vi.fn(),
     uploadAsset: vi.fn(),
     fetchAssetBlob: vi.fn(),
-    sendPane: vi.fn(),
+    sendDela: vi.fn(),
     listSessions: vi.fn(),
-    listPanes: vi.fn(),
+    listDelas: vi.fn(),
     listMyDevices: vi.fn(),
     listStickyNotes: vi.fn(),
     listActiveTemporaryWallpapers: vi.fn(),
@@ -81,7 +81,7 @@ vi.mock('../lib/use-auth-image.js', () => ({
 const ME_ANDROID: UserProfile = {
   id: 'u-and',
   username: 'test_android',
-  email: 'and@pane.test',
+  email: 'and@dela.test',
   displayName: 'Test Android (OnePlus)',
   bio: '',
   statusText: '',
@@ -101,8 +101,8 @@ const FRIEND_WINDOWS: PublicUserProfile = {
   avatarUrl: null,
 };
 
-const SHARED_FRIEND_PANE: PaneDetail = {
-  id: 'pane-shared-win',
+const SHARED_FRIEND_DELA: DelaDetail = {
+  id: 'dela-shared-win',
   ownerId: 'u-and',
   title: 'Test Windows (PC)',
   kind: 'wallpaper',
@@ -120,7 +120,7 @@ const SHARED_FRIEND_PANE: PaneDetail = {
     {
       seq: 1,
       opId: 'op-bg-1',
-      paneId: 'pane-shared-win',
+      delaId: 'dela-shared-win',
       actorId: 'u-and',
       clientOpId: 'c-bg-1',
       opType: 'set_background',
@@ -170,7 +170,7 @@ function stubCanvas2D() {
   });
 }
 
-describe('Mobile Navigation, Studio Horizontal Toolbar, Skicka Pane, Aurora Default & Multitouch Zoom', () => {
+describe('Mobile Navigation, Studio Horizontal Toolbar, Skicka Dela, Aurora Default & Multitouch Zoom', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     window.localStorage.clear();
@@ -188,23 +188,23 @@ describe('Mobile Navigation, Studio Horizontal Toolbar, Skicka Pane, Aurora Defa
       incomingForMyDevices: [],
       outgoingToFriends: [],
     });
-    vi.mocked(api.openPersonalPane).mockResolvedValue({
-      ...SHARED_FRIEND_PANE,
-      id: 'pane-personal',
-      title: 'My Pane',
+    vi.mocked(api.openPersonalDela).mockResolvedValue({
+      ...SHARED_FRIEND_DELA,
+      id: 'dela-personal',
+      title: 'My Dela',
       backgroundAssetId: null,
       backgroundUrl: null,
       ops: [],
     });
-    vi.mocked(api.openFriendPaneWithWallpaper).mockResolvedValue({
-      pane: SHARED_FRIEND_PANE,
+    vi.mocked(api.openFriendDelaWithWallpaper).mockResolvedValue({
+      dela: SHARED_FRIEND_DELA,
       friendSharedWallpaper: {
         ownerUserId: FRIEND_WINDOWS.id,
         sharingEnabled: true,
         sharedWallpaper: {
           ownerUserId: FRIEND_WINDOWS.id,
-          assetId: SHARED_FRIEND_PANE.backgroundAssetId!,
-          assetUrl: SHARED_FRIEND_PANE.backgroundUrl!,
+          assetId: SHARED_FRIEND_DELA.backgroundAssetId!,
+          assetUrl: SHARED_FRIEND_DELA.backgroundUrl!,
           sharingEnabled: true,
           version: 1,
           sourceLabel: 'imported',
@@ -218,24 +218,24 @@ describe('Mobile Navigation, Studio Horizontal Toolbar, Skicka Pane, Aurora Defa
       sharingEnabled: true,
       sharedWallpaper: null,
     });
-    vi.mocked(api.getPane).mockResolvedValue(SHARED_FRIEND_PANE);
-    vi.mocked(api.listPaneMembers).mockResolvedValue([]);
+    vi.mocked(api.getDela).mockResolvedValue(SHARED_FRIEND_DELA);
+    vi.mocked(api.listDelaMembers).mockResolvedValue([]);
     vi.mocked(api.listSessions).mockResolvedValue([]);
-    vi.mocked(api.listPanes).mockResolvedValue([]);
+    vi.mocked(api.listDelas).mockResolvedValue([]);
     vi.mocked(api.listMyDevices).mockResolvedValue([]);
     vi.mocked(api.listStickyNotes).mockResolvedValue({ inbox: [], sent: [] });
     vi.mocked(api.listActiveTemporaryWallpapers).mockResolvedValue([]);
     vi.mocked(api.getMySharedWallpaper).mockResolvedValue(null);
 
     let seq = 10;
-    vi.mocked(api.appendOps).mockImplementation(async (paneId, ops: CanvasOpInput[]) => {
+    vi.mocked(api.appendOps).mockImplementation(async (delaId, ops: CanvasOpInput[]) => {
       seq += ops.length;
       return {
         currentSeq: seq,
         ops: ops.map((o, idx) => ({
           ...o,
           seq: seq - ops.length + idx + 1,
-          paneId,
+          delaId,
           actorId: ME_ANDROID.id,
           createdAt: '2026-12-07T15:00:00Z',
         })) as CanvasOp[],
@@ -251,8 +251,8 @@ describe('Mobile Navigation, Studio Horizontal Toolbar, Skicka Pane, Aurora Defa
   it('Section 1: steps back 1 level at a time via Android system back (Modal -> Submenu -> Studio -> Friend List -> Settings stack -> Root) with zero duplicate entries', async () => {
     // Pure back-stack deduplication verification
     expect(pushNavigationStack(['settings'], 'settings')).toEqual(['settings']);
-    expect(pushNavigationStack(['settings'], 'panes')).toEqual(['settings', 'panes']);
-    expect(popNavigationStack(['settings', 'panes'])).toEqual(['settings']);
+    expect(pushNavigationStack(['settings'], 'delas')).toEqual(['settings', 'delas']);
+    expect(popNavigationStack(['settings', 'delas'])).toEqual(['settings']);
 
     vi.spyOn(authCtx, 'useAuth').mockReturnValue({
       user: ME_ANDROID,
@@ -284,11 +284,11 @@ describe('Mobile Navigation, Studio Horizontal Toolbar, Skicka Pane, Aurora Defa
     // At root Home screen -> back returns 'at_root'
     expect(dispatchAppBack()).toBe('at_root');
 
-    // 2. Navigate Home -> Settings -> All Panes -> Back -> Settings -> Back -> Home
+    // 2. Navigate Home -> Settings -> All Delas -> Back -> Settings -> Back -> Home
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     expect(await screen.findByRole('heading', { name: /^Profile$/i })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /All Panes/i }));
-    expect(await screen.findByText('All Panes')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /All Delas/i }));
+    expect(await screen.findByText('All Delas')).toBeInTheDocument();
 
     act(() => {
       expect(dispatchAppBack()).toBe('handled');
@@ -303,10 +303,10 @@ describe('Mobile Navigation, Studio Horizontal Toolbar, Skicka Pane, Aurora Defa
 
     // 3. Tap friend -> opens Studio directly; open Filters submenu; open Clear All dialog
     fireEvent.click(screen.getByText('Test Windows (PC)'));
-    expect(await screen.findByRole('button', { name: /Skicka Pane/i })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /Skicka Dela/i })).toBeInTheDocument();
 
     // Section 2: "Test Windows (PC)" MUST NOT appear as a Studio title/heading!
-    expect(screen.queryByLabelText('Pane title')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Dela title')).not.toBeInTheDocument();
     expect(screen.queryByDisplayValue('Test Windows (PC)')).not.toBeInTheDocument();
 
     // Open Filters submenu
@@ -318,14 +318,14 @@ describe('Mobile Navigation, Studio Horizontal Toolbar, Skicka Pane, Aurora Defa
       expect(dispatchAppBack()).toBe('handled');
     });
     expect(screen.queryByLabelText('Tool submenu')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Skicka Pane/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Skicka Dela/i })).toBeInTheDocument();
 
     // Open Camera modal -> Back #2 closes modal first (stays in Studio!)
     fireEvent.click(screen.getByRole('button', { name: 'Open Studio camera' }));
     act(() => {
       expect(dispatchAppBack()).toBe('handled');
     });
-    expect(screen.getByRole('button', { name: /Skicka Pane/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Skicka Dela/i })).toBeInTheDocument();
 
     // Back #3 exits Studio back to Friend List
     act(() => {
@@ -337,10 +337,10 @@ describe('Mobile Navigation, Studio Horizontal Toolbar, Skicka Pane, Aurora Defa
     expect(dispatchAppBack()).toBe('at_root');
   });
 
-  it('Sections 2, 3, 4: renders horizontal swipeable bottom toolbar, compact submenus, no Test Windows clutter, and always-visible working Skicka Pane CTA', async () => {
-    const sentLive: SendPaneResult = {
+  it('Sections 2, 3, 4: renders horizontal swipeable bottom toolbar, compact submenus, no Test Windows clutter, and always-visible working Skicka Dela CTA', async () => {
+    const sentLive: SendDelaResult = {
       status: 'sent',
-      paneId: SHARED_FRIEND_PANE.id,
+      delaId: SHARED_FRIEND_DELA.id,
       seq: 2,
       recipientUserId: FRIEND_WINDOWS.id,
       recipientDisplayName: FRIEND_WINDOWS.displayName,
@@ -349,37 +349,37 @@ describe('Mobile Navigation, Studio Horizontal Toolbar, Skicka Pane, Aurora Defa
       requestedApprovalCount: 0,
       devices: [],
     };
-    const queuedOffline: SendPaneResult = {
+    const queuedOffline: SendDelaResult = {
       ...sentLive,
       status: 'queued_offline',
       deliveredLiveCount: 0,
       queuedOfflineCount: 1,
     };
-    const noDevice: SendPaneResult = {
+    const noDevice: SendDelaResult = {
       ...sentLive,
       status: 'no_device',
       deliveredLiveCount: 0,
       queuedOfflineCount: 0,
     };
 
-    vi.mocked(api.sendPane)
+    vi.mocked(api.sendDela)
       .mockResolvedValueOnce(sentLive)
       .mockResolvedValueOnce(queuedOffline)
       .mockResolvedValueOnce(noDevice);
 
     const { container } = render(
-      <PaneStudioView
-        paneId={SHARED_FRIEND_PANE.id}
+      <DelaStudioView
+        delaId={SHARED_FRIEND_DELA.id}
         userId={ME_ANDROID.id}
         recipientFriend={FRIEND_WINDOWS}
         onBack={() => {}}
       />,
     );
 
-    const sendBtn = await screen.findByRole('button', { name: /Skicka Pane/i });
+    const sendBtn = await screen.findByRole('button', { name: /Skicka Dela/i });
     expect(sendBtn).toBeVisible();
-    expect(sendBtn.textContent).toContain('Skicka Pane');
-    // Skicka Pane lives inside the non-scrolling .studio-topbar__cta container
+    expect(sendBtn.textContent).toContain('Skicka Dela');
+    // Skicka Dela lives inside the non-scrolling .studio-topbar__cta container
     expect(sendBtn.closest('.studio-topbar__cta')).not.toBeNull();
 
     // No "Test Windows (PC)" input in Studio
@@ -413,27 +413,27 @@ describe('Mobile Navigation, Studio Horizontal Toolbar, Skicka Pane, Aurora Defa
     fireEvent.click(screen.getByRole('button', { name: 'Close tool panel' }));
     expect(screen.queryByLabelText('Tool submenu')).not.toBeInTheDocument();
 
-    // Clicking Skicka Pane -> live delivery -> green "Pane sent!" toast
+    // Clicking Skicka Dela -> live delivery -> green "Dela sent!" toast
     fireEvent.click(sendBtn);
-    expect(await screen.findByText('Pane sent!')).toBeInTheDocument();
-    expect(api.sendPane).toHaveBeenCalledWith(SHARED_FRIEND_PANE.id, FRIEND_WINDOWS.id);
+    expect(await screen.findByText('Dela sent!')).toBeInTheDocument();
+    expect(api.sendDela).toHaveBeenCalledWith(SHARED_FRIEND_DELA.id, FRIEND_WINDOWS.id);
 
-    // Clicking Skicka Pane -> offline recipient durably saved on server -> green "Pane sent!" toast
+    // Clicking Skicka Dela -> offline recipient durably saved on server -> green "Dela sent!" toast
     fireEvent.click(sendBtn);
-    expect(await screen.findByText('Pane sent!')).toBeInTheDocument();
+    expect(await screen.findByText('Dela sent!')).toBeInTheDocument();
 
-    // Clicking Skicka Pane -> no recipient device -> NEVER shows "Pane sent!", shows honest error
+    // Clicking Skicka Dela -> no recipient device -> NEVER shows "Dela sent!", shows honest error
     fireEvent.click(sendBtn);
     expect(
-      await screen.findByText(/No Pane device signed in for Test Windows/i),
+      await screen.findByText(/No Dela device signed in for Test Windows/i),
     ).toBeInTheDocument();
-    expect(screen.queryByText('Pane sent!')).not.toBeInTheDocument();
+    expect(screen.queryByText('Dela sent!')).not.toBeInTheDocument();
   });
 
   it('Section 6: makes Aurora default for new and non-explicit existing users while preserving explicit user theme choices across restarts', () => {
-    expect(DEFAULT_PANE_THEME).toBe('aurora');
-    expect(PANE_THEMES[0]).toMatchObject({ id: 'aurora', label: 'Aurora', subtitle: 'Default' });
-    expect(PANE_THEMES.map((t) => t.id)).toEqual([
+    expect(DEFAULT_DELA_THEME).toBe('aurora');
+    expect(DELA_THEMES[0]).toMatchObject({ id: 'aurora', label: 'Aurora', subtitle: 'Default' });
+    expect(DELA_THEMES.map((t) => t.id)).toEqual([
       'aurora',
       'dark',
       'light',
@@ -541,15 +541,15 @@ describe('Mobile Navigation, Studio Horizontal Toolbar, Skicka Pane, Aurora Defa
 
   it('Extra Requirement (Interactive Studio): 2-finger pinch cancels stray strokes, preserves zoom across brush/color/tool changes, draws precision coordinates, resets cleanly, and exports full-res', async () => {
     const { container } = render(
-      <PaneStudioView
-        paneId={SHARED_FRIEND_PANE.id}
+      <DelaStudioView
+        delaId={SHARED_FRIEND_DELA.id}
         userId={ME_ANDROID.id}
         recipientFriend={FRIEND_WINDOWS}
         onBack={() => {}}
       />,
     );
 
-    const canvas = await screen.findByLabelText('Interactive Pane drawing canvas');
+    const canvas = await screen.findByLabelText('Interactive Dela drawing canvas');
     const anchor = container.querySelector('.studio-canvas-anchor') as HTMLDivElement;
     const frame = container.querySelector('.studio-canvas-frame') as HTMLDivElement;
     const rect = {
@@ -617,7 +617,7 @@ describe('Mobile Navigation, Studio Horizontal Toolbar, Skicka Pane, Aurora Defa
     // 5. Full-resolution export remains unzoomed (1080x1920 for 9:16) with zero quality degradation
     const png = await exportCanvasToPngBlob(
       {
-        paneId: SHARED_FRIEND_PANE.id,
+        delaId: SHARED_FRIEND_DELA.id,
         lastSeq: 2,
         backgroundAssetId: null,
         backgroundCrop: null,

@@ -1,11 +1,11 @@
 [package]
-name = "pane-desktop"
+name = "dela-desktop"
 version = "0.1.0"
-description = "Pane — Shared Interactive Screen Experience (Native Shell)"
+description = "Dela — Shared Interactive Screen Experience (Native Shell)"
 edition = "2021"
 
 [lib]
-name = "pane_lib"
+name = "dela_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]

@@ -17,12 +17,12 @@ import type {
   MonitorInfo,
   NativeIntegrationConfig,
   OverlayCorner,
-  PaneSummary,
+  DelaSummary,
   PlatformCapabilities,
   SessionInfo,
   WallpaperFit,
   WallpaperTarget,
-} from '@pane/shared';
+} from '@dela/shared';
 import { api, ApiError, getApiBaseUrl } from '../../lib/api.js';
 import { useAuth } from '../../lib/auth-context.js';
 import { backgroundSync } from '../../lib/background-sync.js';
@@ -51,10 +51,10 @@ import {
   type AndroidSyncStatus,
 } from '../../lib/platform.js';
 import {
-  PANE_THEMES,
+  DELA_THEMES,
   loadSavedTheme,
   saveAndApplyTheme,
-  type PaneTheme,
+  type DelaTheme,
 } from '../../lib/theme.js';
 import { UserAvatar } from '../common/UserAvatar.js';
 import { MySharedWallpaperCard } from './MySharedWallpaperCard.js';
@@ -62,8 +62,8 @@ import { TrustedDevicesSection } from './TrustedDevicesSection.js';
 
 interface ProfileViewProps {
   capabilities: PlatformCapabilities | null;
-  theme?: PaneTheme;
-  onSelectTheme?: (theme: PaneTheme) => void;
+  theme?: DelaTheme;
+  onSelectTheme?: (theme: DelaTheme) => void;
 }
 
 export function ProfileView({
@@ -72,12 +72,12 @@ export function ProfileView({
   onSelectTheme,
 }: ProfileViewProps) {
   const { user, updateProfile, uploadAvatar, logout, deleteAccount } = useAuth();
-  const [localTheme, setLocalTheme] = useState<PaneTheme>(() =>
+  const [localTheme, setLocalTheme] = useState<DelaTheme>(() =>
     controlledTheme ?? loadSavedTheme(),
   );
-  const currentTheme: PaneTheme = controlledTheme ?? localTheme;
+  const currentTheme: DelaTheme = controlledTheme ?? localTheme;
 
-  function handleSelectTheme(next: PaneTheme) {
+  function handleSelectTheme(next: DelaTheme) {
     const applied = saveAndApplyTheme(next);
     setLocalTheme(applied);
     onSelectTheme?.(applied);
@@ -109,10 +109,10 @@ export function ProfileView({
   );
   const [monitors, setMonitors] = useState<MonitorInfo[]>([]);
   const [osWallpaper, setOsWallpaper] = useState<string | null>(null);
-  const [panes, setPanes] = useState<PaneSummary[]>([]);
+  const [delas, setDelas] = useState<DelaSummary[]>([]);
   const [nativeStatus, setNativeStatus] = useState<string | null>(null);
   const [androidStatus, setAndroidStatus] = useState<AndroidSyncStatus | null>(null);
-  const [androidPaneId, setAndroidPaneId] = useState<string>('');
+  const [androidDelaId, setAndroidDelaId] = useState<string>('');
   const [androidWallTarget, setAndroidWallTarget] = useState<WallpaperTarget>('both');
   const [androidBusy, setAndroidBusy] = useState(false);
 
@@ -130,9 +130,9 @@ export function ProfileView({
       .then(setSessions)
       .catch(() => setSessions([]));
     api
-      .listPanes()
-      .then(setPanes)
-      .catch(() => setPanes([]));
+      .listDelas()
+      .then(setDelas)
+      .catch(() => setDelas([]));
 
     if (isNative) {
       void getNativeConfig().then(setNativeConfig).catch(() => {});
@@ -146,10 +146,10 @@ export function ProfileView({
   }, [isNative, isAndroidNative]);
 
   useEffect(() => {
-    if (!androidPaneId && panes.length > 0) {
-      setAndroidPaneId(panes[0]!.id);
+    if (!androidDelaId && delas.length > 0) {
+      setAndroidDelaId(delas[0]!.id);
     }
-  }, [panes, androidPaneId]);
+  }, [delas, androidDelaId]);
 
   if (!user) return null;
 
@@ -276,7 +276,7 @@ export function ProfileView({
     setNativeStatus(null);
     try {
       const res = await sendNativeNotification({
-        title: 'Pane Notifications Active',
+        title: 'Dela Notifications Active',
         body: 'Incoming Sticky Notes and shared Wallpaper updates will appear here.',
         category: 'general',
       });
@@ -301,13 +301,13 @@ export function ProfileView({
   }
 
   async function handleAndroidApplyWallpaper() {
-    if (!androidPaneId) return;
+    if (!androidDelaId) return;
     setAndroidBusy(true);
     setNativeStatus(null);
     try {
-      const surface = await api.getPaneSurface(androidPaneId, 'android_wallpaper');
+      const surface = await api.getDelaSurface(androidDelaId, 'android_wallpaper');
       const res = await applyAndroidWallpaperSurface({
-        paneId: androidPaneId,
+        delaId: androidDelaId,
         target: androidWallTarget,
         surface,
       });
@@ -323,19 +323,19 @@ export function ProfileView({
   }
 
   async function handleAndroidRefreshWidget() {
-    if (!androidPaneId) return;
+    if (!androidDelaId) return;
     setAndroidBusy(true);
     setNativeStatus(null);
     try {
-      const surface = await api.getPaneSurface(androidPaneId, 'android_sticky_widget');
+      const surface = await api.getDelaSurface(androidDelaId, 'android_sticky_widget');
       const res = await refreshAndroidStickyWidget({
-        paneId: androidPaneId,
+        delaId: androidDelaId,
         surface,
       });
       setNativeStatus(
         res.updatedWidgets && res.updatedWidgets > 0
           ? `Updated ${res.updatedWidgets} Home Screen Sticky Board widget(s).`
-          : 'Saved Sticky Board snapshot. Pin the Pane Sticky Board widget to your Home Screen to view it.',
+          : 'Saved Sticky Board snapshot. Pin the Dela Sticky Board widget to your Home Screen to view it.',
       );
       await refreshAndroidState();
     } catch (err) {
@@ -387,7 +387,7 @@ export function ProfileView({
     setAndroidBusy(true);
     setNativeStatus(null);
     try {
-      await triggerAndroidSyncNow(androidPaneId || null);
+      await triggerAndroidSyncNow(androidDelaId || null);
       setNativeStatus('Scheduled immediate Android WorkManager sync.');
       await refreshAndroidState();
     } catch (err) {
@@ -403,12 +403,12 @@ export function ProfileView({
       <MySharedWallpaperCard capabilities={capabilities} />
 
       {/* Theme Selector: 5 selectable themes (Dark default, Light, Neon Pink, Aurora, Sunset) */}
-      <section className="pane-card profile-section" aria-label="Theme">
+      <section className="dela-card profile-section" aria-label="Theme">
         <h3 style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
           <Palette size={17} /> Theme
         </h3>
         <div className="theme-selector-grid" role="group" aria-label="App theme">
-          {PANE_THEMES.map((option) => (
+          {DELA_THEMES.map((option) => (
             <button
               key={option.id}
               type="button"
@@ -430,7 +430,7 @@ export function ProfileView({
       </section>
 
       <div className="profile-grid">
-        <section className="pane-card profile-section">
+        <section className="dela-card profile-section">
           <h3>Profile</h3>
 
           <div className="avatar-row">
@@ -450,7 +450,7 @@ export function ProfileView({
                 />
                 <button
                   type="button"
-                  className="pane-button pane-button--secondary"
+                  className="dela-button dela-button--secondary"
                   style={{ height: 34, padding: '0 14px', fontSize: 13 }}
                   disabled={uploading}
                   onClick={() => fileInputRef.current?.click()}
@@ -465,8 +465,8 @@ export function ProfileView({
           <form className="auth-form" onSubmit={handleSave}>
             {message && (
               <div
-                className={`pane-alert ${
-                  message.kind === 'success' ? 'pane-alert--success' : 'pane-alert--error'
+                className={`dela-alert ${
+                  message.kind === 'success' ? 'dela-alert--success' : 'dela-alert--error'
                 }`}
                 role="status"
               >
@@ -474,11 +474,11 @@ export function ProfileView({
               </div>
             )}
 
-            <div className="pane-field">
+            <div className="dela-field">
               <label htmlFor="profile-display-name">Display Name</label>
               <input
                 id="profile-display-name"
-                className="pane-input"
+                className="dela-input"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
                 maxLength={48}
@@ -486,11 +486,11 @@ export function ProfileView({
               />
             </div>
 
-            <div className="pane-field">
+            <div className="dela-field">
               <label htmlFor="profile-username">Username</label>
               <input
                 id="profile-username"
-                className="pane-input"
+                className="dela-input"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
                 maxLength={24}
@@ -498,11 +498,11 @@ export function ProfileView({
               />
             </div>
 
-            <div className="pane-field">
+            <div className="dela-field">
               <label htmlFor="profile-status">Status</label>
               <input
                 id="profile-status"
-                className="pane-input"
+                className="dela-input"
                 placeholder="e.g. Open to doodles"
                 value={statusText}
                 onChange={(e) => setStatusText(e.target.value)}
@@ -510,11 +510,11 @@ export function ProfileView({
               />
             </div>
 
-            <div className="pane-field">
+            <div className="dela-field">
               <label htmlFor="profile-bio">Bio</label>
               <textarea
                 id="profile-bio"
-                className="pane-textarea"
+                className="dela-textarea"
                 placeholder="A short note about you"
                 value={bio}
                 onChange={(e) => setBio(e.target.value)}
@@ -525,7 +525,7 @@ export function ProfileView({
             <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
               <button
                 type="submit"
-                className="pane-button pane-button--primary"
+                className="dela-button dela-button--primary"
                 disabled={saving}
               >
                 <Check size={15} />
@@ -536,7 +536,7 @@ export function ProfileView({
         </section>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-          <section className="pane-card profile-section">
+          <section className="dela-card profile-section">
             <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Smartphone size={17} /> Device Capabilities
             </h3>
@@ -548,8 +548,8 @@ export function ProfileView({
                   <span
                     className={
                       capabilities.runtime === 'tauri-native'
-                        ? 'pane-badge pane-badge--green'
-                        : 'pane-badge pane-badge--amber'
+                        ? 'dela-badge dela-badge--green'
+                        : 'dela-badge dela-badge--amber'
                     }
                   >
                     {capabilities.runtime === 'tauri-native'
@@ -559,19 +559,19 @@ export function ProfileView({
                 </div>
                 <div className="capability-row">
                   <span>Desktop Wallpaper</span>
-                  <span className="pane-badge pane-badge--neutral">
+                  <span className="dela-badge dela-badge--neutral">
                     {capabilities.canSetDesktopWallpaper ? 'Active (Native)' : 'Unavailable'}
                   </span>
                 </div>
                 <div className="capability-row">
                   <span>System Tray &amp; Floating Notes</span>
-                  <span className="pane-badge pane-badge--neutral">
+                  <span className="dela-badge dela-badge--neutral">
                     {capabilities.canShowSystemTray ? 'Active (Native)' : 'Desktop Only'}
                   </span>
                 </div>
                 <div className="capability-row">
                   <span>Home / Lock Screen</span>
-                  <span className="pane-badge pane-badge--neutral">
+                  <span className="dela-badge dela-badge--neutral">
                     {capabilities.canSetLockWallpaper
                       ? 'Home + Lock'
                       : capabilities.canSetHomeWallpaper
@@ -580,7 +580,7 @@ export function ProfileView({
                   </span>
                 </div>
                 {capabilities.wallpaperLimitationNote && (
-                  <div className="pane-alert pane-alert--info">
+                  <div className="dela-alert dela-alert--info">
                     {capabilities.wallpaperLimitationNote}
                   </div>
                 )}
@@ -592,7 +592,7 @@ export function ProfileView({
             )}
           </section>
 
-          <section className="pane-card profile-section">
+          <section className="dela-card profile-section">
             <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Shield size={17} /> Active Sessions ({sessions.length})
             </h3>
@@ -607,7 +607,7 @@ export function ProfileView({
                     </div>
                   </div>
                   {session.isCurrent && (
-                    <span className="pane-badge pane-badge--green">This device</span>
+                    <span className="dela-badge dela-badge--green">This device</span>
                   )}
                 </div>
               ))}
@@ -616,14 +616,14 @@ export function ProfileView({
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
               <button
                 type="button"
-                className="pane-button pane-button--secondary"
+                className="dela-button dela-button--secondary"
                 onClick={() => void logout(false)}
               >
                 <LogOut size={15} /> Sign Out
               </button>
               <button
                 type="button"
-                className="pane-button pane-button--danger"
+                className="dela-button dela-button--danger"
                 onClick={() => void logout(true)}
               >
                 Sign Out All Devices
@@ -634,10 +634,10 @@ export function ProfileView({
       </div>
 
       {/* Phase A: Persistent One-Time Remote Wallpaper & Home Screen Trust Grants */}
-      <TrustedDevicesSection capabilities={capabilities} panes={panes} />
+      <TrustedDevicesSection capabilities={capabilities} delas={delas} />
 
       {/* F-09 / GDPR & Google Play Compliance: Legal Policies & Permanent Account Deletion */}
-      <section className="pane-card profile-section">
+      <section className="dela-card profile-section">
         <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <FileText size={17} /> Privacy &amp; Account
         </h3>
@@ -647,7 +647,7 @@ export function ProfileView({
             href={`${getApiBaseUrl()}/privacy`}
             target="_blank"
             rel="noopener noreferrer"
-            className="pane-button pane-button--secondary"
+            className="dela-button dela-button--secondary"
             style={{ height: 34, fontSize: 13, textDecoration: 'none' }}
           >
             Privacy Policy
@@ -656,14 +656,14 @@ export function ProfileView({
             href={`${getApiBaseUrl()}/terms`}
             target="_blank"
             rel="noopener noreferrer"
-            className="pane-button pane-button--secondary"
+            className="dela-button dela-button--secondary"
             style={{ height: 34, fontSize: 13, textDecoration: 'none' }}
           >
             Terms of Service
           </a>
           <button
             type="button"
-            className="pane-button pane-button--danger"
+            className="dela-button dela-button--danger"
             style={{ height: 34, fontSize: 13 }}
             onClick={() => {
               setShowDeleteConfirm((prev) => !prev);
@@ -686,21 +686,21 @@ export function ProfileView({
               maxWidth: 460,
             }}
           >
-            <div className="pane-alert pane-alert--error" style={{ fontSize: 12 }}>
+            <div className="dela-alert dela-alert--error" style={{ fontSize: 12 }}>
               <strong>Permanent action:</strong> Deleting your account immediately and permanently
-              erases your profile, uploaded photos/files, owned Panes, Sticky Notes, friendships,
+              erases your profile, uploaded photos/files, owned Delas, Sticky Notes, friendships,
               devices, push tokens, and active trust grants. This cannot be undone.
             </div>
             {deleteError && (
-              <div className="pane-alert pane-alert--error" role="alert">
+              <div className="dela-alert dela-alert--error" role="alert">
                 {deleteError}
               </div>
             )}
-            <div className="pane-field">
+            <div className="dela-field">
               <label htmlFor="delete-account-password">Current Password</label>
               <input
                 id="delete-account-password"
-                className="pane-input"
+                className="dela-input"
                 type="password"
                 autoComplete="current-password"
                 value={deletePassword}
@@ -708,11 +708,11 @@ export function ProfileView({
                 required
               />
             </div>
-            <div className="pane-field">
+            <div className="dela-field">
               <label htmlFor="delete-account-confirm">Type DELETE to confirm</label>
               <input
                 id="delete-account-confirm"
-                className="pane-input"
+                className="dela-input"
                 type="text"
                 placeholder="DELETE"
                 value={deleteConfirmText}
@@ -722,7 +722,7 @@ export function ProfileView({
             </div>
             <button
               type="submit"
-              className="pane-button pane-button--danger"
+              className="dela-button dela-button--danger"
               disabled={deletingAccount || deleteConfirmText.trim() !== 'DELETE'}
             >
               {deletingAccount ? 'Deleting account…' : 'Permanently Delete My Account'}
@@ -733,14 +733,14 @@ export function ProfileView({
 
       {/* Phase C: Native Android WallpaperManager, Resizable Sticky Board Widget & Background Sync */}
       {isAndroidNative ? (
-        <section className="pane-card profile-section">
+        <section className="dela-card profile-section">
           <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Smartphone size={17} /> Android Wallpaper, Sticky Board Widget &amp; Sync
           </h3>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             {nativeStatus && (
-              <div className="pane-alert pane-alert--info" role="status">
+              <div className="dela-alert dela-alert--info" role="status">
                 {nativeStatus}
               </div>
             )}
@@ -753,10 +753,10 @@ export function ProfileView({
                     androidStatus?.fcmConfigured &&
                     androidStatus?.fcmTokenRegistered &&
                     androidStatus?.serverFcmConfigured
-                      ? 'pane-badge pane-badge--green'
+                      ? 'dela-badge dela-badge--green'
                       : androidStatus?.fcmConfigured
-                        ? 'pane-badge pane-badge--amber'
-                        : 'pane-badge pane-badge--neutral'
+                        ? 'dela-badge dela-badge--amber'
+                        : 'dela-badge dela-badge--neutral'
                   }
                 >
                   {androidStatus?.fcmConfigured &&
@@ -775,8 +775,8 @@ export function ProfileView({
                 <span
                   className={
                     androidStatus?.lanServiceRunning
-                      ? 'pane-badge pane-badge--green'
-                      : 'pane-badge pane-badge--neutral'
+                      ? 'dela-badge dela-badge--green'
+                      : 'dela-badge dela-badge--neutral'
                   }
                 >
                   {androidStatus?.lanServiceRunning
@@ -788,13 +788,13 @@ export function ProfileView({
               </div>
               <div className="capability-row">
                 <span>Active Trusted Friends (Local Cache)</span>
-                <span className="pane-badge pane-badge--neutral">
+                <span className="dela-badge dela-badge--neutral">
                   {androidStatus?.activeTrustGrantsCount ?? 0}
                 </span>
               </div>
               <div className="capability-row">
                 <span>Placed Sticky Board Widgets</span>
-                <span className="pane-badge pane-badge--neutral">
+                <span className="dela-badge dela-badge--neutral">
                   {androidStatus?.widgetCount ?? 0}
                 </span>
               </div>
@@ -803,8 +803,8 @@ export function ProfileView({
                 <span
                   className={
                     androidStatus?.ignoringBatteryOptimizations
-                      ? 'pane-badge pane-badge--green'
-                      : 'pane-badge pane-badge--amber'
+                      ? 'dela-badge dela-badge--green'
+                      : 'dela-badge dela-badge--amber'
                   }
                 >
                   {androidStatus?.ignoringBatteryOptimizations
@@ -814,16 +814,16 @@ export function ProfileView({
               </div>
             </div>
 
-            <div className="pane-field">
-              <label htmlFor="android-pane-select">Pane for Wallpaper / Sticky Board</label>
+            <div className="dela-field">
+              <label htmlFor="android-dela-select">Dela for Wallpaper / Sticky Board</label>
               <select
-                id="android-pane-select"
-                className="pane-input"
-                value={androidPaneId}
-                onChange={(e) => setAndroidPaneId(e.target.value)}
+                id="android-dela-select"
+                className="dela-input"
+                value={androidDelaId}
+                onChange={(e) => setAndroidDelaId(e.target.value)}
               >
-                {panes.length === 0 && <option value="">No Panes yet</option>}
-                {panes.map((p) => (
+                {delas.length === 0 && <option value="">No Delas yet</option>}
+                {delas.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.title} ({p.aspectRatio})
                   </option>
@@ -831,11 +831,11 @@ export function ProfileView({
               </select>
             </div>
 
-            <div className="pane-field">
+            <div className="dela-field">
               <label htmlFor="android-wall-target">Android Wallpaper Target</label>
               <select
                 id="android-wall-target"
-                className="pane-input"
+                className="dela-input"
                 value={androidWallTarget}
                 onChange={(e) => setAndroidWallTarget(e.target.value as WallpaperTarget)}
               >
@@ -848,23 +848,23 @@ export function ProfileView({
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button
                 type="button"
-                className="pane-button pane-button--primary"
-                disabled={androidBusy || !androidPaneId}
+                className="dela-button dela-button--primary"
+                disabled={androidBusy || !androidDelaId}
                 onClick={() => void handleAndroidApplyWallpaper()}
               >
                 Apply as Android Wallpaper
               </button>
               <button
                 type="button"
-                className="pane-button pane-button--secondary"
-                disabled={androidBusy || !androidPaneId}
+                className="dela-button dela-button--secondary"
+                disabled={androidBusy || !androidDelaId}
                 onClick={() => void handleAndroidRefreshWidget()}
               >
                 <StickyNote size={14} /> Update Sticky Board Widget
               </button>
               <button
                 type="button"
-                className="pane-button pane-button--secondary"
+                className="dela-button dela-button--secondary"
                 disabled={androidBusy}
                 onClick={() => void handleAndroidPinWidget()}
               >
@@ -885,7 +885,7 @@ export function ProfileView({
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button
                 type="button"
-                className="pane-button pane-button--secondary"
+                className="dela-button dela-button--secondary"
                 disabled={androidBusy}
                 onClick={() => void handleAndroidSyncNow()}
               >
@@ -893,7 +893,7 @@ export function ProfileView({
               </button>
               <button
                 type="button"
-                className="pane-button pane-button--secondary"
+                className="dela-button dela-button--secondary"
                 onClick={() =>
                   void requestAndroidNotificationPermission().then(() =>
                     refreshAndroidState(),
@@ -904,7 +904,7 @@ export function ProfileView({
               </button>
               <button
                 type="button"
-                className="pane-button pane-button--ghost"
+                className="dela-button dela-button--ghost"
                 onClick={() => void openAndroidBatterySettings().catch(() => {})}
               >
                 Battery Optimization Settings
@@ -912,38 +912,38 @@ export function ProfileView({
             </div>
 
             {androidStatus?.lastSyncError && (
-              <div className="pane-alert pane-alert--error">
+              <div className="dela-alert dela-alert--error">
                 Last sync issue: {androidStatus.lastSyncError}
               </div>
             )}
 
-            <div className="pane-alert pane-alert--info">
+            <div className="dela-alert dela-alert--info">
               Android grants <code>SET_WALLPAPER</code> on install, so once you approve a
               trusted friend above, their updates apply automatically (~2.5s after their
               last edit) without repeated system popups. To keep background LAN updates
-              responsive when the app is closed, enable LAN Background Sync and set Pane
+              responsive when the app is closed, enable LAN Background Sync and set Dela
               to Unrestricted in Android Battery Optimization settings.
             </div>
           </div>
         </section>
       ) : (
       /* Phase 4: Native Desktop Wallpaper, System Tray, Autostart, Notifications & Sticky Overlay */
-      <section className="pane-card profile-section">
+      <section className="dela-card profile-section">
         <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Monitor size={17} /> Desktop &amp; Background Integrations
         </h3>
 
         {!isNative ? (
-          <div className="pane-alert pane-alert--info">
-            You are viewing Pane in a web browser. Open the native{' '}
-            <strong>Pane Desktop</strong> app (<code>pane-desktop.exe</code>) to apply real
+          <div className="dela-alert dela-alert--info">
+            You are viewing Dela in a web browser. Open the native{' '}
+            <strong>Dela Desktop</strong> app (<code>dela-desktop.exe</code>) to apply real
             Windows desktop wallpapers, run background System Tray sync, receive native
             Windows Toast Notifications, and pin floating desktop Sticky Notes.
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
             {nativeStatus && (
-              <div className="pane-alert pane-alert--info" role="status">
+              <div className="dela-alert dela-alert--info" role="status">
                 {nativeStatus}
               </div>
             )}
@@ -955,21 +955,21 @@ export function ProfileView({
                   Shared Desktop Wallpaper
                 </div>
 
-                <div className="pane-field">
-                  <label htmlFor="native-wall-pane">Auto-Sync Wallpaper Pane</label>
+                <div className="dela-field">
+                  <label htmlFor="native-wall-dela">Auto-Sync Wallpaper Dela</label>
                   <select
-                    id="native-wall-pane"
-                    className="pane-input"
-                    value={nativeConfig.autoApplyPaneId ?? ''}
+                    id="native-wall-dela"
+                    className="dela-input"
+                    value={nativeConfig.autoApplyDelaId ?? ''}
                     onChange={(e) =>
                       void patchNativeConfig({
-                        autoApplyPaneId: e.target.value || null,
+                        autoApplyDelaId: e.target.value || null,
                         autoApplyEnabled: Boolean(e.target.value),
                       })
                     }
                   >
                     <option value="">None (Manual only)</option>
-                    {panes.map((p) => (
+                    {delas.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.title} ({p.aspectRatio})
                       </option>
@@ -977,11 +977,11 @@ export function ProfileView({
                   </select>
                 </div>
 
-                <div className="pane-field">
+                <div className="dela-field">
                   <label htmlFor="native-monitor">Target Monitor</label>
                   <select
                     id="native-monitor"
-                    className="pane-input"
+                    className="dela-input"
                     value={nativeConfig.monitorId ?? ''}
                     onChange={(e) =>
                       void patchNativeConfig({
@@ -998,11 +998,11 @@ export function ProfileView({
                   </select>
                 </div>
 
-                <div className="pane-field">
+                <div className="dela-field">
                   <label htmlFor="native-fit">Display Fit</label>
                   <select
                     id="native-fit"
-                    className="pane-input"
+                    className="dela-input"
                     value={nativeConfig.wallpaperFit}
                     onChange={(e) =>
                       void patchNativeConfig({
@@ -1026,23 +1026,23 @@ export function ProfileView({
                 )}
 
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  {nativeConfig.autoApplyPaneId && (
+                  {nativeConfig.autoApplyDelaId && (
                     <button
                       type="button"
-                      className="pane-button pane-button--primary"
+                      className="dela-button dela-button--primary"
                       style={{ height: 34, fontSize: 13 }}
                       onClick={() =>
                         void backgroundSync
-                          .applyPaneNow(nativeConfig.autoApplyPaneId!, false, { force: true })
+                          .applyDelaNow(nativeConfig.autoApplyDelaId!, false, { force: true })
                           .then(() => getOsWallpaper().then(setOsWallpaper))
                       }
                     >
-                      Apply Selected Pane Now
+                      Apply Selected Dela Now
                     </button>
                   )}
                   <button
                     type="button"
-                    className="pane-button pane-button--secondary"
+                    className="dela-button dela-button--secondary"
                     style={{ height: 34, fontSize: 13 }}
                     onClick={() => void handleRestoreWallpaper()}
                   >
@@ -1071,7 +1071,7 @@ export function ProfileView({
                 </label>
 
                 <label className="capability-row" style={{ cursor: 'pointer' }}>
-                  <span>Start Pane silently when Windows signs in (opt-in)</span>
+                  <span>Start Dela silently when Windows signs in (opt-in)</span>
                   <input
                     type="checkbox"
                     checked={nativeConfig.launchOnStartup}
@@ -1151,11 +1151,11 @@ export function ProfileView({
                   />
                 </label>
 
-                <div className="pane-field">
+                <div className="dela-field">
                   <label htmlFor="overlay-corner">Overlay Default Position</label>
                   <select
                     id="overlay-corner"
-                    className="pane-input"
+                    className="dela-input"
                     value={nativeConfig.stickyOverlayCorner}
                     onChange={(e) =>
                       void patchNativeConfig({
@@ -1173,7 +1173,7 @@ export function ProfileView({
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <button
                     type="button"
-                    className="pane-button pane-button--secondary"
+                    className="dela-button dela-button--secondary"
                     style={{ height: 34, fontSize: 13 }}
                     onClick={() => void handleTestNotification()}
                   >
@@ -1181,7 +1181,7 @@ export function ProfileView({
                   </button>
                   <button
                     type="button"
-                    className="pane-button pane-button--secondary"
+                    className="dela-button dela-button--secondary"
                     style={{ height: 34, fontSize: 13 }}
                     onClick={() => void showStickyOverlay()}
                   >
@@ -1189,7 +1189,7 @@ export function ProfileView({
                   </button>
                   <button
                     type="button"
-                    className="pane-button pane-button--ghost"
+                    className="dela-button dela-button--ghost"
                     style={{ height: 34, fontSize: 13 }}
                     onClick={() => void hideStickyOverlay()}
                   >

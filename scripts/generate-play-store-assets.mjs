@@ -108,8 +108,8 @@ function drawSoftGlow(buf, width, height, cx, cy, radius, color, peakAlpha) {
   }
 }
 
-function drawPaneEmblem(buf, width, height, cx, cy, boxSize) {
-  // Back frosted glass pane
+function drawDelaEmblem(buf, width, height, cx, cy, boxSize) {
+  // Back frosted glass dela
   const s = boxSize;
   drawRoundedCard(
     buf,
@@ -125,9 +125,9 @@ function drawPaneEmblem(buf, width, height, cx, cy, boxSize) {
     [255, 255, 255, 0.55],
     Math.max(1.5, s * 0.008),
   );
-  // Subtle drop shadow under front pane
+  // Subtle drop shadow under front dela
   drawSoftGlow(buf, width, height, cx + s * 0.11, cy + s * 0.14, s * 0.42, [0, 0, 0], 0.34);
-  // Crisp white front pane
+  // Crisp white front dela
   drawRoundedCard(
     buf,
     width,
@@ -142,7 +142,7 @@ function drawPaneEmblem(buf, width, height, cx, cy, boxSize) {
     [255, 255, 255, 0.9],
     Math.max(1.5, s * 0.008),
   );
-  // Accent butter sticky dot inside front pane (signature playful touch)
+  // Accent butter sticky dot inside front dela (signature playful touch)
   drawRoundedCard(
     buf,
     width,
@@ -178,7 +178,7 @@ function buildPlayIcon512() {
   }
   drawSoftGlow(buf, w, h, 140, 120, 320, [0, 113, 227], 0.24);
   drawSoftGlow(buf, w, h, 400, 410, 290, [175, 82, 222], 0.16);
-  drawPaneEmblem(buf, w, h, w / 2, h / 2, 340);
+  drawDelaEmblem(buf, w, h, w / 2, h / 2, 340);
   return encodeRgbaPng(w, h, buf);
 }
 
@@ -202,9 +202,9 @@ function buildFeatureGraphic1024x500() {
   drawSoftGlow(buf, w, h, 780, 190, 300, [255, 204, 0], 0.14);
   drawSoftGlow(buf, w, h, 720, 380, 280, [175, 82, 222], 0.18);
 
-  // Left: Pane icon tile
+  // Left: Dela icon tile
   drawRoundedCard(buf, w, h, 250, 250, 248, 248, 56, [30, 33, 42], 0.92, [255, 255, 255, 0.22], 2);
-  drawPaneEmblem(buf, w, h, 250, 250, 200);
+  drawDelaEmblem(buf, w, h, 250, 250, 200);
 
   // Right: Stylized abstract shared screen & sticky-note cards (visual motif without fake screenshots)
   drawRoundedCard(buf, w, h, 645, 250, 178, 308, 30, [248, 248, 251], 0.96, [255, 255, 255, 0.85], 2);
@@ -223,8 +223,8 @@ function buildFeatureGraphic1024x500() {
 const outDir = path.resolve(import.meta.dirname, '../docs/play-store-assets');
 fs.mkdirSync(outDir, { recursive: true });
 
-const iconPath = path.join(outDir, 'pane-app-icon-512x512.png');
-const featurePath = path.join(outDir, 'pane-feature-graphic-1024x500.png');
+const iconPath = path.join(outDir, 'dela-app-icon-512x512.png');
+const featurePath = path.join(outDir, 'dela-feature-graphic-1024x500.png');
 const iconBuf = buildPlayIcon512();
 const featureBuf = buildFeatureGraphic1024x500();
 

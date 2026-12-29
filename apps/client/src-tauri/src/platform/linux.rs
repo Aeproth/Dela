@@ -107,7 +107,7 @@ pub fn show_notification(
     hero_image_path: Option<&Path>,
 ) -> Result<String, String> {
     let mut cmd = Command::new("notify-send");
-    cmd.arg("-a").arg("Pane");
+    cmd.arg("-a").arg("Dela");
     if let Some(img) = hero_image_path {
         cmd.arg("-i").arg(img.to_string_lossy().as_ref());
     }
@@ -128,7 +128,7 @@ fn autostart_desktop_entry_path() -> Result<std::path::PathBuf, String> {
         .map(std::path::PathBuf::from)
         .or_else(|| dirs::config_dir())
         .ok_or_else(|| "Unable to determine Linux XDG config directory".to_string())?;
-    Ok(base.join("autostart").join("pane.desktop"))
+    Ok(base.join("autostart").join("dela.desktop"))
 }
 
 pub fn set_autostart(enabled: bool) -> Result<bool, String> {
@@ -142,13 +142,13 @@ pub fn set_autostart(enabled: bool) -> Result<bool, String> {
     }
 
     let exe = env::current_exe()
-        .map_err(|e| format!("Failed resolving Pane executable path: {e}"))?;
+        .map_err(|e| format!("Failed resolving Dela executable path: {e}"))?;
     if let Some(parent) = entry_path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Failed creating XDG autostart directory: {e}"))?;
     }
     let desktop_entry = format!(
-        "[Desktop Entry]\nType=Application\nVersion=1.0\nName=Pane\nComment=Pane Shared Interactive Screen\nExec=\"{}\" --background\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+        "[Desktop Entry]\nType=Application\nVersion=1.0\nName=Dela\nComment=Dela Shared Interactive Screen\nExec=\"{}\" --background\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
         exe.to_string_lossy()
     );
     std::fs::write(&entry_path, desktop_entry)

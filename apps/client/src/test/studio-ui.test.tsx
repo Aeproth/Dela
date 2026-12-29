@@ -1,23 +1,23 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CanvasOpInput, PaneDetail } from '@pane/shared';
+import type { CanvasOpInput, DelaDetail } from '@dela/shared';
 import { CropOverlay } from '../components/studio/CropOverlay.js';
-import { PaneStudioView } from '../components/studio/PaneStudioView.js';
+import { DelaStudioView } from '../components/studio/DelaStudioView.js';
 import { api } from '../lib/api.js';
 import { exportCanvasToPngBlob } from '../lib/canvas-renderer.js';
 
 vi.mock('../lib/api.js', () => ({
   api: {
-    getPane: vi.fn(),
+    getDela: vi.fn(),
     appendOps: vi.fn(),
-    updatePane: vi.fn(),
+    updateDela: vi.fn(),
     uploadAsset: vi.fn(),
     fetchAssetBlob: vi.fn(),
   },
 }));
 
-const MOCK_PANE: PaneDetail = {
-  id: 'pane-1',
+const MOCK_DELA: DelaDetail = {
+  id: 'dela-1',
   ownerId: 'user-1',
   title: 'Weekend Canvas',
   kind: 'blank',
@@ -70,19 +70,19 @@ function stubCanvas2D() {
   return ctxMock;
 }
 
-describe('PaneStudioView — Phase 2 Creative Studio Tools', () => {
+describe('DelaStudioView — Phase 2 Creative Studio Tools', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(api.getPane).mockResolvedValue(MOCK_PANE);
+    vi.mocked(api.getDela).mockResolvedValue(MOCK_DELA);
     let seq = 0;
-    vi.mocked(api.appendOps).mockImplementation(async (_paneId, ops: CanvasOpInput[]) => {
+    vi.mocked(api.appendOps).mockImplementation(async (_delaId, ops: CanvasOpInput[]) => {
       seq += ops.length;
       return {
         currentSeq: seq,
         ops: ops.map((op, idx) => ({
           ...op,
           seq: seq - ops.length + idx + 1,
-          paneId: 'pane-1',
+          delaId: 'dela-1',
           actorId: 'user-1',
           createdAt: '2026-12-01T00:00:01Z',
         })),
@@ -92,10 +92,10 @@ describe('PaneStudioView — Phase 2 Creative Studio Tools', () => {
   });
 
   it('draws strokes with custom brush/color/thickness, draws arrows, erases, and undoes/redoes cleanly', async () => {
-    render(<PaneStudioView paneId="pane-1" userId="user-1" onBack={() => {}} />);
+    render(<DelaStudioView delaId="dela-1" userId="user-1" onBack={() => {}} />);
     expect(await screen.findByDisplayValue('Weekend Canvas')).toBeInTheDocument();
 
-    const canvas = screen.getByLabelText('Interactive Pane drawing canvas');
+    const canvas = screen.getByLabelText('Interactive Dela drawing canvas');
     canvas.getBoundingClientRect = () =>
       ({
         left: 0,
@@ -175,10 +175,10 @@ describe('PaneStudioView — Phase 2 Creative Studio Tools', () => {
   });
 
   it('adds text, emoji, and sticker objects, moves selected object, and handles collaborator-safe Undo/Redo', async () => {
-    render(<PaneStudioView paneId="pane-1" userId="user-1" onBack={() => {}} />);
+    render(<DelaStudioView delaId="dela-1" userId="user-1" onBack={() => {}} />);
     expect(await screen.findByDisplayValue('Weekend Canvas')).toBeInTheDocument();
 
-    const canvas = screen.getByLabelText('Interactive Pane drawing canvas');
+    const canvas = screen.getByLabelText('Interactive Dela drawing canvas');
     canvas.getBoundingClientRect = () =>
       ({
         left: 0,
@@ -196,13 +196,13 @@ describe('PaneStudioView — Phase 2 Creative Studio Tools', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Text tool' }));
     fireEvent.click(screen.getByRole('button', { name: 'Add text' }));
     const textarea = await screen.findByLabelText('Message');
-    fireEvent.change(textarea, { target: { value: 'Hello Pane!' } });
+    fireEvent.change(textarea, { target: { value: 'Hello Dela!' } });
     fireEvent.click(screen.getByRole('button', { name: 'Place on Canvas' }));
 
     await waitFor(() => expect(api.appendOps).toHaveBeenCalledTimes(1));
     const textCall = vi.mocked(api.appendOps).mock.calls[0]![1][0]!;
     expect(textCall.payload).toMatchObject({
-      object: { type: 'text', content: 'Hello Pane!' },
+      object: { type: 'text', content: 'Hello Dela!' },
     });
 
     // 2. Add Emoji and Sticker
@@ -246,7 +246,7 @@ describe('PaneStudioView — Phase 2 Creative Studio Tools', () => {
     const createElSpy = vi.spyOn(document, 'createElement');
     const blob = await exportCanvasToPngBlob(
       {
-        paneId: 'pane-1',
+        delaId: 'dela-1',
         lastSeq: 0,
         backgroundAssetId: null,
         backgroundCrop: null,

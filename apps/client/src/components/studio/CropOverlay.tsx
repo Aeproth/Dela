@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, FlipHorizontal2, RotateCw, X } from 'lucide-react';
-import type { BackgroundCrop } from '@pane/shared';
+import type { BackgroundCrop } from '@dela/shared';
 
 interface CropOverlayProps {
   imageSrc: string;
@@ -279,7 +279,7 @@ export function CropOverlay({
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Crop photo">
-      <div className="pane-card modal-card modal-card--wide">
+      <div className="dela-card modal-card modal-card--wide">
         <div
           style={{
             display: 'flex',
@@ -368,7 +368,7 @@ export function CropOverlay({
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button
               type="button"
-              className="pane-button pane-button--secondary"
+              className="dela-button dela-button--secondary"
               style={{ height: 36 }}
               onClick={handleRotate90}
             >
@@ -378,8 +378,8 @@ export function CropOverlay({
               type="button"
               className={
                 flipX
-                  ? 'pane-button pane-button--primary'
-                  : 'pane-button pane-button--secondary'
+                  ? 'dela-button dela-button--primary'
+                  : 'dela-button dela-button--secondary'
               }
               aria-pressed={flipX}
               style={{ height: 36 }}
@@ -389,7 +389,7 @@ export function CropOverlay({
             </button>
             <button
               type="button"
-              className="pane-button pane-button--ghost"
+              className="dela-button dela-button--ghost"
               style={{ height: 36 }}
               onClick={() => {
                 setRotation(0);
@@ -404,7 +404,7 @@ export function CropOverlay({
           <div style={{ display: 'flex', gap: 8 }}>
             <button
               type="button"
-              className="pane-button pane-button--secondary"
+              className="dela-button dela-button--secondary"
               style={{ height: 36 }}
               onClick={onCancel}
             >
@@ -412,7 +412,7 @@ export function CropOverlay({
             </button>
             <button
               type="button"
-              className="pane-button pane-button--primary"
+              className="dela-button dela-button--primary"
               style={{ height: 36 }}
               onClick={() => onApply(displayBoxToSourceCrop(displayBox, rotation, flipX))}
             >

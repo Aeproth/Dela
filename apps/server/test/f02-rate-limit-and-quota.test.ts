@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import { afterEach, describe, expect, it } from 'vitest';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 import { MultiWindowRateLimiter } from '../src/security/rate-limit.js';
 
 // Valid 1x1 transparent PNG (67 bytes)
@@ -33,7 +33,7 @@ function buildMultipart(
   contentType: string,
   content: Buffer,
 ): { payload: Buffer; boundary: string } {
-  const boundary = `----PaneF02Boundary${crypto.randomBytes(6).toString('hex')}`;
+  const boundary = `----DelaF02Boundary${crypto.randomBytes(6).toString('hex')}`;
   const header = Buffer.from(
     `--${boundary}\r\n` +
       `Content-Disposition: form-data; name="file"; filename="${filename}"\r\n` +
@@ -49,19 +49,19 @@ interface AuthResult {
   tokens: { accessToken: string; refreshToken: string };
 }
 
-describe('F-02 — Upload & Send Pane Rate Limiting, Truncation Checks, and Race-Safe Storage Quotas', () => {
-  const servers: BuiltPaneServer[] = [];
+describe('F-02 — Upload & Send Dela Rate Limiting, Truncation Checks, and Race-Safe Storage Quotas', () => {
+  const servers: BuiltDelaServer[] = [];
   const tempDirs: string[] = [];
 
   async function createTestServer(
     overrides: Parameters<typeof buildApp>[0] = {},
-  ): Promise<{ server: BuiltPaneServer; uploadsDir: string }> {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-f02-'));
+  ): Promise<{ server: BuiltDelaServer; uploadsDir: string }> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-f02-'));
     tempDirs.push(dir);
     const uploadsDir = path.join(dir, 'uploads');
     const server = await buildApp({
       dataDir: dir,
-      dbPath: path.join(dir, 'pane.db'),
+      dbPath: path.join(dir, 'dela.db'),
       uploadsDir,
       authRateLimitMax: 200,
       ...overrides,
@@ -71,7 +71,7 @@ describe('F-02 — Upload & Send Pane Rate Limiting, Truncation Checks, and Race
   }
 
   async function registerUser(
-    server: BuiltPaneServer,
+    server: BuiltDelaServer,
     username: string,
   ): Promise<AuthResult> {
     const res = await server.app.inject({
@@ -79,7 +79,7 @@ describe('F-02 — Upload & Send Pane Rate Limiting, Truncation Checks, and Race
       url: '/api/auth/register',
       payload: {
         username,
-        email: `${username}@pane.test`,
+        email: `${username}@dela.test`,
         password: 'super-strong-password-123',
         displayName: username,
       },
@@ -107,8 +107,8 @@ describe('F-02 — Upload & Send Pane Rate Limiting, Truncation Checks, and Race
     expect(server.config.assetUploadBurstMax).toBe(10);
     expect(server.config.assetUploadWindowMax).toBe(40);
     expect(server.config.avatarUploadRateLimitMax).toBe(5);
-    expect(server.config.sendPaneBurstMax).toBe(6);
-    expect(server.config.sendPaneWindowMax).toBe(30);
+    expect(server.config.sendDelaBurstMax).toBe(6);
+    expect(server.config.sendDelaWindowMax).toBe(30);
 
     const alice = await registerUser(server, 'alice');
 
@@ -256,12 +256,12 @@ describe('F-02 — Upload & Send Pane Rate Limiting, Truncation Checks, and Race
     expect(bobRes.statusCode).toBe(200);
   });
 
-  it('enforces per-user rate limit on POST /api/panes/:id/send with 429 + Retry-After while keeping offline queue & FCM working', async () => {
+  it('enforces per-user rate limit on POST /api/delas/:id/send with 429 + Retry-After while keeping offline queue & FCM working', async () => {
     const { server } = await createTestServer({
-      sendPaneBurstMax: 2,
-      sendPaneBurstWindowMs: 60_000,
-      sendPaneWindowMax: 10,
-      sendPaneWindowMs: 15 * 60_000,
+      sendDelaBurstMax: 2,
+      sendDelaBurstWindowMs: 60_000,
+      sendDelaWindowMax: 10,
+      sendDelaWindowMs: 15 * 60_000,
     });
 
     const alice = await registerUser(server, 'alice');
@@ -302,13 +302,13 @@ describe('F-02 — Upload & Send Pane Rate Limiting, Truncation Checks, and Race
     });
     expect(regDev.statusCode).toBe(200);
 
-    const openPane = await server.app.inject({
+    const openDela = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${bob.user.id}`,
+      url: `/api/delas/with-friend/${bob.user.id}`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
     });
-    expect(openPane.statusCode).toBe(200);
-    const paneId = openPane.json().pane.id as string;
+    expect(openDela.statusCode).toBe(200);
+    const delaId = openDela.json().dela.id as string;
 
     const directGrant = await server.app.inject({
       method: 'POST',
@@ -320,16 +320,16 @@ describe('F-02 — Upload & Send Pane Rate Limiting, Truncation Checks, and Race
         allowWallpaper: true,
         wallpaperTarget: 'both',
         allowHomeStickies: true,
-        linkedPaneId: paneId,
+        linkedDelaId: delaId,
       },
     });
     expect(directGrant.statusCode).toBe(201);
 
-    // First 2 Send Pane requests succeed and queue cleanly for offline device
+    // First 2 Send Dela requests succeed and queue cleanly for offline device
     for (let i = 0; i < 2; i += 1) {
       const sendRes = await server.app.inject({
         method: 'POST',
-        url: `/api/panes/${paneId}/send`,
+        url: `/api/delas/${delaId}/send`,
         headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
         payload: { recipientUserId: bob.user.id },
       });
@@ -337,10 +337,10 @@ describe('F-02 — Upload & Send Pane Rate Limiting, Truncation Checks, and Race
       expect(sendRes.json().result.status).toBe('queued_offline');
     }
 
-    // 3rd rapid Send Pane from Alice is rate-limited with 429 + Retry-After
+    // 3rd rapid Send Dela from Alice is rate-limited with 429 + Retry-After
     const spamSend = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: { recipientUserId: bob.user.id },
     });
@@ -356,10 +356,10 @@ describe('F-02 — Upload & Send Pane Rate Limiting, Truncation Checks, and Race
     expect(pending.statusCode).toBe(200);
     expect(pending.json().pending.length).toBeGreaterThanOrEqual(1);
 
-    // Bob is NOT blocked by Alice's Send Pane rate limit
+    // Bob is NOT blocked by Alice's Send Dela rate limit
     const bobSend = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
       payload: { recipientUserId: alice.user.id },
     });

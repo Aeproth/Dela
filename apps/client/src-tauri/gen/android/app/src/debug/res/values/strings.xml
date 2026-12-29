@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Pane Test</string>
-    <string name="main_activity_title">Pane Test</string>
-    <string name="widget_sticky_board_name">Pane Test Sticky Board</string>
+    <string name="app_name">Dela Test</string>
+    <string name="main_activity_title">Dela Test</string>
+    <string name="widget_sticky_board_name">Dela Test Sticky Board</string>
 </resources>

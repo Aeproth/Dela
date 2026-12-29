@@ -130,7 +130,7 @@ pub fn build_platform_capabilities() -> PlatformCapabilities {
             can_use_native_camera: true,
             can_save_to_gallery: true,
             wallpaper_limitation_note: Some(
-                "Android supports Home and Lock Screen wallpapers via WallpaperManager (SET_WALLPAPER install-time permission, with no recurring OS prompts after your one-time in-app trust approval) plus a resizable Sticky Board Home Screen Widget. Background LAN updates use WorkManager and an optional Foreground Service (dataSync); aggressive OEM battery savers may delay background sync unless Pane is excluded in Battery Optimization settings.",
+                "Android supports Home and Lock Screen wallpapers via WallpaperManager (SET_WALLPAPER install-time permission, with no recurring OS prompts after your one-time in-app trust approval) plus a resizable Sticky Board Home Screen Widget. Background LAN updates use WorkManager and an optional Foreground Service (dataSync); aggressive OEM battery savers may delay background sync unless Dela is excluded in Battery Optimization settings.",
             ),
         }
     }
@@ -150,7 +150,7 @@ pub fn build_platform_capabilities() -> PlatformCapabilities {
             can_use_native_camera: true,
             can_save_to_gallery: true,
             wallpaper_limitation_note: Some(
-                "iOS prohibits third-party apps from changing Home or Lock Screen wallpapers programmatically. Pane uses WidgetKit widgets, Apple Shortcuts (App Intents), and rich notifications instead.",
+                "iOS prohibits third-party apps from changing Home or Lock Screen wallpapers programmatically. Dela uses WidgetKit widgets, Apple Shortcuts (App Intents), and rich notifications instead.",
             ),
         }
     }

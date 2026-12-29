@@ -47,8 +47,8 @@ impl Default for OverlayCorner {
 pub struct NativeActiveTempWallpaper {
     pub id: String,
     pub version: u64,
-    pub pane_id: String,
-    pub pane_title: String,
+    pub dela_id: String,
+    pub dela_title: String,
     pub sender_display_name: String,
     pub revert_at_epoch_ms: u64,
     #[serde(default)]
@@ -73,7 +73,7 @@ fn normalize_desktop_wallpaper_path(path: &str) -> Option<String> {
 }
 
 /// Returns `true` when the OS reports that ANY active monitor's desktop wallpaper no longer
-/// matches the temporary wallpaper file Pane applied — proving the user manually changed their
+/// matches the temporary wallpaper file Dela applied — proving the user manually changed their
 /// desktop wallpaper (including Windows 11 Settings image change, Solid Color `""`, or
 /// per-monitor change on another display) so auto-revert MUST NOT overwrite their choice.
 ///
@@ -91,7 +91,7 @@ pub fn did_user_manually_change_desktop_wallpaper_for_paths(
     }
     for observed in observed_monitor_paths {
         match observed.as_deref().and_then(normalize_desktop_wallpaper_path) {
-            // User switched desktop background to Solid Color (`""`) after Pane applied an image!
+            // User switched desktop background to Solid Color (`""`) after Dela applied an image!
             None => return true,
             Some(current) => {
                 if current != expected {
@@ -172,7 +172,7 @@ pub struct NativeIntegrationConfig {
     pub server_url: Option<String>,
     #[serde(default)]
     pub device_id: Option<String>,
-    pub auto_apply_pane_id: Option<String>,
+    pub auto_apply_dela_id: Option<String>,
     pub auto_apply_enabled: bool,
     pub wallpaper_fit: WallpaperFit,
     pub monitor_id: Option<String>,
@@ -195,7 +195,7 @@ impl Default for NativeIntegrationConfig {
         Self {
             server_url: None,
             device_id: None,
-            auto_apply_pane_id: None,
+            auto_apply_dela_id: None,
             auto_apply_enabled: false,
             wallpaper_fit: WallpaperFit::Fill,
             monitor_id: None,
@@ -221,7 +221,7 @@ pub fn app_data_dir() -> PathBuf {
     }
     #[cfg(debug_assertions)]
     {
-        if let Ok(raw) = std::env::var("PANE_TEST_DATA_DIR") {
+        if let Ok(raw) = std::env::var("DELA_TEST_DATA_DIR") {
             let trimmed = raw.trim();
             if !trimmed.is_empty() {
                 let dir = PathBuf::from(trimmed);
@@ -229,16 +229,16 @@ pub fn app_data_dir() -> PathBuf {
                 return dir;
             }
         }
-        // Never share the production `%LOCALAPPDATA%\Pane` data/DPAPI vault in debug test builds!
+        // Never share the production `%LOCALAPPDATA%\Dela` data/DPAPI vault in debug test builds!
         let base = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir);
-        let dir = base.join("PaneTest");
+        let dir = base.join("DelaTest");
         let _ = fs::create_dir_all(&dir);
         return dir;
     }
     #[cfg(not(debug_assertions))]
     {
         let base = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir);
-        let dir = base.join("Pane");
+        let dir = base.join("Dela");
         let _ = fs::create_dir_all(&dir);
         dir
     }
@@ -344,12 +344,12 @@ mod tests {
     #[test]
     fn persists_and_reloads_native_config() {
         let tmp = std::env::temp_dir().join(format!(
-            "pane-config-test-{}.json",
+            "dela-config-test-{}.json",
             std::process::id()
         ));
         let mut cfg = NativeIntegrationConfig::default();
         assert!(!cfg.launch_on_startup);
-        cfg.auto_apply_pane_id = Some("pane-123".into());
+        cfg.auto_apply_dela_id = Some("dela-123".into());
         cfg.auto_apply_enabled = true;
         cfg.wallpaper_fit = WallpaperFit::Fit;
         cfg.sticky_overlay_corner = OverlayCorner::TopRight;
@@ -364,7 +364,7 @@ mod tests {
     #[test]
     fn loads_partial_json_config_with_server_url_preserving_defaults() {
         let tmp = std::env::temp_dir().join(format!(
-            "pane-config-partial-test-{}.json",
+            "dela-config-partial-test-{}.json",
             std::process::id()
         ));
         fs::write(&tmp, r#"{ "serverUrl": "http://127.0.0.1:4100" }"#).expect("write partial json");
@@ -379,19 +379,19 @@ mod tests {
     #[test]
     fn persists_active_temp_wallpaper_and_evaluates_24h_revert_trigger_safely() {
         let tmp = std::env::temp_dir().join(format!(
-            "pane-config-temp-wall-test-{}.json",
+            "dela-config-temp-wall-test-{}.json",
             std::process::id()
         ));
         let revert_at = 1_800_000_000_000u64;
         let active = NativeActiveTempWallpaper {
             id: "temp-win-1".into(),
             version: 2,
-            pane_id: "pane-1".into(),
-            pane_title: "Maya".into(),
+            dela_id: "dela-1".into(),
+            dela_title: "Maya".into(),
             sender_display_name: "Maya".into(),
             revert_at_epoch_ms: revert_at,
             original_local_path: Some("C:\\Wallpapers\\orig.png".into()),
-            applied_local_path: Some("C:\\PaneTest\\wallpapers\\pane-1-seq-2.png".into()),
+            applied_local_path: Some("C:\\DelaTest\\wallpapers\\dela-1-seq-2.png".into()),
             original_asset_id: Some("asset-orig-1".into()),
             original_wallpaper_version: 1,
             kept_permanent: false,
@@ -417,18 +417,18 @@ mod tests {
 
     #[test]
     fn skips_windows_auto_revert_when_user_manually_changed_desktop_wallpaper() {
-        let applied = r"C:\Users\levi\AppData\Local\PaneTest\wallpapers\pane-1-seq-2-1700.png";
-        // Exact match (case-insensitive / verbatim prefix / forward slashes) -> still Pane's temp wallpaper
+        let applied = r"C:\Users\levi\AppData\Local\DelaTest\wallpapers\dela-1-seq-2-1700.png";
+        // Exact match (case-insensitive / verbatim prefix / forward slashes) -> still Dela's temp wallpaper
         assert!(!did_user_manually_change_desktop_wallpaper(
             Some(applied),
-            Some(r"\\?\c:/Users/levi/AppData/Local/PaneTest/wallpapers/pane-1-seq-2-1700.png"),
+            Some(r"\\?\c:/Users/levi/AppData/Local/DelaTest/wallpapers/dela-1-seq-2-1700.png"),
         ));
         // User manually selected a different wallpaper in Windows Settings -> MUST NOT overwrite!
         assert!(did_user_manually_change_desktop_wallpaper(
             Some(applied),
             Some(r"C:\Users\levi\Pictures\my_new_desktop.jpg"),
         ));
-        // Windows 11 Settings/Photos writing TranscodedWallpaper differs from Pane's PNG -> MUST detect!
+        // Windows 11 Settings/Photos writing TranscodedWallpaper differs from Dela's PNG -> MUST detect!
         assert!(did_user_manually_change_desktop_wallpaper(
             Some(applied),
             Some(r"C:\Users\levi\AppData\Roaming\Microsoft\Windows\Themes\TranscodedWallpaper"),
@@ -438,7 +438,7 @@ mod tests {
             Some(applied),
             &[None],
         ));
-        // Multi-monitor: user changed only Monitor 2 while Monitor 1 still shows Pane -> MUST detect!
+        // Multi-monitor: user changed only Monitor 2 while Monitor 1 still shows Dela -> MUST detect!
         assert!(did_user_manually_change_desktop_wallpaper_for_paths(
             Some(applied),
             &[
@@ -453,16 +453,16 @@ mod tests {
     }
 
     #[test]
-    fn debug_build_isolates_default_data_dir_away_from_production_pane() {
+    fn debug_build_isolates_default_data_dir_away_from_production_dela() {
         #[cfg(debug_assertions)]
         {
-            if std::env::var_os("PANE_TEST_DATA_DIR").is_none() {
+            if std::env::var_os("DELA_TEST_DATA_DIR").is_none() {
                 let dir = app_data_dir();
                 let leaf = dir
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or_default();
-                assert_eq!(leaf, "PaneTest");
+                assert_eq!(leaf, "DelaTest");
             }
         }
     }

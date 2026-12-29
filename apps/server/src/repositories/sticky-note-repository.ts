@@ -8,14 +8,14 @@ import type {
   StickyNoteType,
   StrokeObject,
   UpdateStickyNoteInput,
-} from '@pane/shared';
-import type { PaneDatabase } from '../db/database.js';
+} from '@dela/shared';
+import type { DelaDatabase } from '../db/database.js';
 
 interface JoinedStickyRow {
   id: string;
   sender_id: string;
   recipient_id: string;
-  pane_id: string | null;
+  dela_id: string | null;
   note_type: StickyNoteType;
   text_content: string;
   drawing_ops_json: string | null;
@@ -61,7 +61,7 @@ function toStickyRecord(row: JoinedStickyRow): StickyNoteRecord {
     id: row.id,
     senderId: row.sender_id,
     recipientId: row.recipient_id,
-    paneId: row.pane_id,
+    delaId: row.dela_id,
     noteType: row.note_type,
     textContent: row.text_content,
     drawingOps: parseStrokes(row.drawing_ops_json),
@@ -108,7 +108,7 @@ const JOINED_SELECT = `
 export class StickyNoteRepository {
   private readonly now: () => number;
 
-  constructor(private readonly db: PaneDatabase, now?: () => number) {
+  constructor(private readonly db: DelaDatabase, now?: () => number) {
     this.now = now ?? (() => Date.now());
   }
 
@@ -146,7 +146,7 @@ export class StickyNoteRepository {
     this.db.sqlite
       .prepare(
         `INSERT INTO sticky_notes (
-           id, sender_id, recipient_id, pane_id, note_type,
+           id, sender_id, recipient_id, dela_id, note_type,
            text_content, drawing_ops_json, preview_asset_id, color_theme,
            delivery_mode, is_read, read_at, delivered_at, expires_at, created_at
          )
@@ -156,7 +156,7 @@ export class StickyNoteRepository {
         id,
         senderId,
         input.recipientId,
-        input.paneId ?? null,
+        input.delaId ?? null,
         inferredType,
         input.textContent,
         sanitizedStrokes.length > 0 ? JSON.stringify(sanitizedStrokes) : null,

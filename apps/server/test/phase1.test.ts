@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 
 // Valid 1x1 transparent PNG
 const VALID_1X1_PNG = Buffer.from(
@@ -15,7 +15,7 @@ function buildMultipart(
   contentType: string,
   content: Buffer,
 ): { payload: Buffer; boundary: string } {
-  const boundary = '----PaneTestBoundary7MA4YWxkTrZu0gW';
+  const boundary = '----DelaTestBoundary7MA4YWxkTrZu0gW';
   const header = Buffer.from(
     `--${boundary}\r\n` +
       `Content-Disposition: form-data; name="file"; filename="${filename}"\r\n` +
@@ -26,15 +26,15 @@ function buildMultipart(
   return { payload: Buffer.concat([header, content, footer]), boundary };
 }
 
-describe('Pane Server — Phase 1 Foundation', () => {
+describe('Dela Server — Phase 1 Foundation', () => {
   let tempDir: string;
-  let server: BuiltPaneServer;
+  let server: BuiltDelaServer;
 
   beforeEach(async () => {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-test-'));
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-test-'));
     server = await buildApp({
       dataDir: tempDir,
-      dbPath: path.join(tempDir, 'pane.db'),
+      dbPath: path.join(tempDir, 'dela.db'),
       uploadsDir: path.join(tempDir, 'uploads'),
       authRateLimitMax: 50,
     });
@@ -50,7 +50,7 @@ describe('Pane Server — Phase 1 Foundation', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json()).toMatchObject({
       status: 'ok',
-      service: 'pane-server',
+      service: 'dela-server',
       database: 'connected',
     });
     expect(res.headers['x-content-type-options']).toBe('nosniff');
@@ -310,7 +310,7 @@ describe('Pane Server — Phase 1 Foundation', () => {
     await server.close();
     server = await buildApp({
       dataDir: tempDir,
-      dbPath: path.join(tempDir, 'pane.db'),
+      dbPath: path.join(tempDir, 'dela.db'),
       uploadsDir: path.join(tempDir, 'uploads'),
     });
 
@@ -347,7 +347,7 @@ describe('Pane Server — Phase 1 Foundation', () => {
     await server.close();
     server = await buildApp({
       dataDir: tempDir,
-      dbPath: path.join(tempDir, 'pane.db'),
+      dbPath: path.join(tempDir, 'dela.db'),
       uploadsDir: path.join(tempDir, 'uploads'),
       authRateLimitMax: 3,
       authRateLimitWindowMs: 60_000,

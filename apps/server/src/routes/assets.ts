@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
-import type { AssetInfo, AssetKind } from '@pane/shared';
+import type { AssetInfo, AssetKind } from '@dela/shared';
 import type { ServerConfig } from '../config.js';
-import type { PaneDatabase } from '../db/database.js';
+import type { DelaDatabase } from '../db/database.js';
 import type { AssetRepository, AssetRow } from '../repositories/asset-repository.js';
 import {
   ImageTooLargeError,
@@ -38,7 +38,7 @@ function toAssetInfo(row: AssetRow): AssetInfo {
 }
 
 interface AssetRouteDeps {
-  db: PaneDatabase;
+  db: DelaDatabase;
   config: ServerConfig;
   assets: AssetRepository;
   storage: MediaStorage;

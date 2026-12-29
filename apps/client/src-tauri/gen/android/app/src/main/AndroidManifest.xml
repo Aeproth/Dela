@@ -36,7 +36,7 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
-        android:theme="@style/Theme.pane_desktop"
+        android:theme="@style/Theme.dela_desktop"
         android:usesCleartextTraffic="${usesCleartextTraffic}">
         <activity
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
@@ -55,14 +55,14 @@
 
         <!-- Direct native Camera2 Studio capture (Rear camera default + Flip to Selfie) -->
         <activity
-            android:name=".PaneCameraActivity"
+            android:name=".DelaCameraActivity"
             android:exported="false"
             android:screenOrientation="portrait"
-            android:theme="@style/Theme.pane_desktop" />
+            android:theme="@style/Theme.dela_desktop" />
 
         <!-- Resizable Sticky Board Home Screen Widget (2x2, 4x2, 4x4) -->
         <receiver
-            android:name=".PaneStickyBoardWidgetProvider"
+            android:name=".DelaStickyBoardWidgetProvider"
             android:exported="true"
             android:label="@string/widget_sticky_board_name">
             <intent-filter>
@@ -70,12 +70,12 @@
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
-                android:resource="@xml/pane_sticky_board_widget_info" />
+                android:resource="@xml/dela_sticky_board_widget_info" />
         </receiver>
 
-        <!-- Firebase Cloud Messaging data-only receiver (wakes WorkManager even when Pane UI is closed) -->
+        <!-- Firebase Cloud Messaging data-only receiver (wakes WorkManager even when Dela UI is closed) -->
         <service
-            android:name=".PaneFirebaseMessagingService"
+            android:name=".DelaFirebaseMessagingService"
             android:exported="false">
             <intent-filter>
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
@@ -84,7 +84,7 @@
 
         <!-- Opt-in LAN background sync service (Android 14+ dataSync type) -->
         <service
-            android:name=".PaneLanSyncService"
+            android:name=".DelaLanSyncService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
@@ -96,7 +96,7 @@
 
         <!-- Re-starts opt-in LAN sync after device reboot and heals overdue 24h reverts on boot/time/timezone changes -->
         <receiver
-            android:name=".PaneBootReceiver"
+            android:name=".DelaBootReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -108,7 +108,7 @@
 
         <!-- Internal-only AlarmManager wakeup receiver for 24h/test temporary wallpaper revert checks -->
         <receiver
-            android:name=".PaneRevertAlarmReceiver"
+            android:name=".DelaRevertAlarmReceiver"
             android:exported="false" />
 
         <provider

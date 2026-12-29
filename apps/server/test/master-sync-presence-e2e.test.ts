@@ -5,12 +5,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import type {
   DeviceRecord,
-  PaneDetail,
+  DelaDetail,
   PublicDeviceSummary,
-  SendPaneResult,
+  SendDelaResult,
   WsServerMessage,
-} from '@pane/shared';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+} from '@dela/shared';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 
 interface AuthPayload {
   user: { id: string; username: string; displayName: string };
@@ -82,19 +82,19 @@ function connectWs(port: number, token: string, deviceId?: string) {
 
 describe('DEL 1 & DEL 15 — Windows <-> Android Live Presence, Self-Healing Sync, Delivery Stages & Offline Reconnect', () => {
   let tmpDir: string;
-  let server: BuiltPaneServer;
+  let server: BuiltDelaServer;
   let port: number;
   let winUser: AuthPayload;
   let andUser: AuthPayload;
   const openSockets: WebSocket[] = [];
 
   beforeAll(async () => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-master-sync-'));
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-master-sync-'));
     server = await buildApp({
       host: '127.0.0.1',
       port: 0,
       dataDir: tmpDir,
-      dbPath: path.join(tmpDir, 'pane.db'),
+      dbPath: path.join(tmpDir, 'dela.db'),
       uploadsDir: path.join(tmpDir, 'uploads'),
       authRateLimitMax: 300,
     });
@@ -108,7 +108,7 @@ describe('DEL 1 & DEL 15 — Windows <-> Android Live Presence, Self-Healing Syn
         url: '/api/auth/register',
         payload: {
           username,
-          email: `${username}@pane.test`,
+          email: `${username}@dela.test`,
           password: 'Password123!',
           displayName,
         },
@@ -224,14 +224,14 @@ describe('DEL 1 & DEL 15 — Windows <-> Android Live Presence, Self-Healing Syn
     const friendDevs = (friendDevsRes.json() as { devices: PublicDeviceSummary[] }).devices;
     expect(friendDevs.find((d) => d.id === andDeviceId)?.isOnline).toBe(true);
 
-    // Open 1:1 shared pane & approve trust grant on Android device
+    // Open 1:1 shared dela & approve trust grant on Android device
     const openRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${andUser.user.id}`,
+      url: `/api/delas/with-friend/${andUser.user.id}`,
       headers: { authorization: `Bearer ${winUser.tokens.accessToken}` },
     });
     expect(openRes.statusCode).toBe(200);
-    const sharedPane = (openRes.json() as { pane: PaneDetail }).pane;
+    const sharedDela = (openRes.json() as { dela: DelaDetail }).dela;
 
     const grantRes = await server.app.inject({
       method: 'POST',
@@ -243,20 +243,20 @@ describe('DEL 1 & DEL 15 — Windows <-> Android Live Presence, Self-Healing Syn
         allowWallpaper: true,
         wallpaperTarget: 'both',
         allowHomeStickies: true,
-        linkedPaneId: sharedPane.id,
+        linkedDelaId: sharedDela.id,
       },
     });
     expect(grantRes.statusCode).toBe(201);
 
-    // 2. Windows sends Pane to online Android -> MUST return status='sent' (NEVER queued_offline!)
+    // 2. Windows sends Dela to online Android -> MUST return status='sent' (NEVER queued_offline!)
     const sendLive = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${sharedPane.id}/send`,
+      url: `/api/delas/${sharedDela.id}/send`,
       headers: { authorization: `Bearer ${winUser.tokens.accessToken}` },
       payload: { recipientUserId: andUser.user.id },
     });
     expect(sendLive.statusCode).toBe(200);
-    const sendLiveResult = (sendLive.json() as { result: SendPaneResult }).result;
+    const sendLiveResult = (sendLive.json() as { result: SendDelaResult }).result;
     expect(sendLiveResult.status).toBe('sent');
     expect(sendLiveResult.deliveredLiveCount).toBe(1);
     expect(sendLiveResult.queuedOfflineCount).toBe(0);
@@ -265,7 +265,7 @@ describe('DEL 1 & DEL 15 — Windows <-> Android Live Presence, Self-Healing Syn
     const livePush = await andWsUnbound.waitFor((m) => m.type === 'device_surface_update');
     expect(livePush.type).toBe('device_surface_update');
     if (livePush.type === 'device_surface_update') {
-      expect(livePush.paneId).toBe(sharedPane.id);
+      expect(livePush.delaId).toBe(sharedDela.id);
       expect(livePush.tempWallpaperId).toBeTruthy();
       expect(livePush.tempWallpaperVersion).toBeGreaterThanOrEqual(1);
 
@@ -274,7 +274,7 @@ describe('DEL 1 & DEL 15 — Windows <-> Android Live Presence, Self-Healing Syn
         JSON.stringify({
           type: 'surface_received',
           deviceId: andDeviceId,
-          paneId: sharedPane.id,
+          delaId: sharedDela.id,
           seq: livePush.seq,
           tempWallpaperId: livePush.tempWallpaperId,
         }),
@@ -284,7 +284,7 @@ describe('DEL 1 & DEL 15 — Windows <-> Android Live Presence, Self-Healing Syn
       );
       expect(recvEvt).toMatchObject({
         type: 'delivery_status_update',
-        paneId: sharedPane.id,
+        delaId: sharedDela.id,
         deviceId: andDeviceId,
         status: 'received',
       });
@@ -295,7 +295,7 @@ describe('DEL 1 & DEL 15 — Windows <-> Android Live Presence, Self-Healing Syn
         url: `/api/devices/${andDeviceId}/sync-ack`,
         headers: { authorization: `Bearer ${andUser.tokens.accessToken}` },
         payload: {
-          paneId: sharedPane.id,
+          delaId: sharedDela.id,
           appliedSeq: livePush.seq,
           status: 'synced',
           tempWallpaperId: livePush.tempWallpaperId ?? null,
@@ -309,14 +309,14 @@ describe('DEL 1 & DEL 15 — Windows <-> Android Live Presence, Self-Healing Syn
       );
       expect(appliedEvt).toMatchObject({
         type: 'delivery_status_update',
-        paneId: sharedPane.id,
+        delaId: sharedDela.id,
         deviceId: andDeviceId,
         status: 'applied',
       });
     }
 
-    // 5. Disconnect Android -> presence drops to offline=false; Send Pane queues offline;
-    //    reconnecting Android WS automatically delivers queued Send Pane immediately!
+    // 5. Disconnect Android -> presence drops to offline=false; Send Dela queues offline;
+    //    reconnecting Android WS automatically delivers queued Send Dela immediately!
     andWsUnbound.ws.close();
     await new Promise((r) => setTimeout(r, 80));
 
@@ -330,12 +330,12 @@ describe('DEL 1 & DEL 15 — Windows <-> Android Live Presence, Self-Healing Syn
 
     const sendOffline = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${sharedPane.id}/send`,
+      url: `/api/delas/${sharedDela.id}/send`,
       headers: { authorization: `Bearer ${winUser.tokens.accessToken}` },
       payload: { recipientUserId: andUser.user.id },
     });
     expect(sendOffline.statusCode).toBe(200);
-    const sendOfflineResult = (sendOffline.json() as { result: SendPaneResult }).result;
+    const sendOfflineResult = (sendOffline.json() as { result: SendDelaResult }).result;
     expect(sendOfflineResult.status).toBe('queued_offline');
     expect(sendOfflineResult.queuedOfflineCount).toBe(1);
 
@@ -345,7 +345,7 @@ describe('DEL 1 & DEL 15 — Windows <-> Android Live Presence, Self-Healing Syn
     const catchupPush = await andWsReconnected.waitFor((m) => m.type === 'device_surface_update');
     expect(catchupPush.type).toBe('device_surface_update');
     if (catchupPush.type === 'device_surface_update') {
-      expect(catchupPush.paneId).toBe(sharedPane.id);
+      expect(catchupPush.delaId).toBe(sharedDela.id);
       expect(catchupPush.tempWallpaperId).toBeTruthy();
     }
 
@@ -376,14 +376,14 @@ describe('DEL 1 & DEL 15 — Windows <-> Android Live Presence, Self-Healing Syn
 
     const sendWithGhost = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${sharedPane.id}/send`,
+      url: `/api/delas/${sharedDela.id}/send`,
       headers: { authorization: `Bearer ${winUser.tokens.accessToken}` },
       payload: { recipientUserId: andUser.user.id },
     });
     expect(sendWithGhost.statusCode).toBe(200);
-    const ghostRes = (sendWithGhost.json() as { result: SendPaneResult }).result;
+    const ghostRes = (sendWithGhost.json() as { result: SendDelaResult }).result;
     // The fresh ONLINE device automatically inherits the friend's persistent wallpaper permission
-    // and receives the Pane LIVE immediately (no second approval prompt and not hidden behind offline ghost!)
+    // and receives the Dela LIVE immediately (no second approval prompt and not hidden behind offline ghost!)
     expect(ghostRes.status).toBe('sent');
     expect(ghostRes.requestedApprovalCount).toBe(0);
     expect(ghostRes.deliveredLiveCount).toBe(1);

@@ -8,11 +8,11 @@ const rootDir = path.resolve(import.meta.dirname, '..');
 const serverEntry = path.join(rootDir, 'apps/server/dist/index.js');
 const releaseExe = path.join(
   rootDir,
-  'apps/client/src-tauri/target/release/pane-desktop.exe',
+  'apps/client/src-tauri/target/release/dela-desktop.exe',
 );
 const debugExe = path.join(
   rootDir,
-  'apps/client/src-tauri/target/debug/pane-desktop.exe',
+  'apps/client/src-tauri/target/debug/dela-desktop.exe',
 );
 const nativeExe = fs.existsSync(releaseExe) ? releaseExe : debugExe;
 
@@ -22,7 +22,7 @@ if (!fs.existsSync(nativeExe)) {
   );
 }
 
-const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-phase4-win-'));
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-phase4-win-'));
 const port = 4411;
 const baseUrl = `http://127.0.0.1:${port}`;
 const baseWsUrl = `ws://127.0.0.1:${port}`;
@@ -82,12 +82,12 @@ function startServer() {
   return spawn(process.execPath, [serverEntry], {
     env: {
       ...process.env,
-      PANE_HOST: '127.0.0.1',
-      PANE_PORT: String(port),
-      PANE_DATA_DIR: tempDir,
-      PANE_DB_PATH: path.join(tempDir, 'pane.db'),
-      PANE_UPLOADS_DIR: path.join(tempDir, 'uploads'),
-      PANE_DISABLE_FCM: 'true',
+      DELA_HOST: '127.0.0.1',
+      DELA_PORT: String(port),
+      DELA_DATA_DIR: tempDir,
+      DELA_DB_PATH: path.join(tempDir, 'dela.db'),
+      DELA_UPLOADS_DIR: path.join(tempDir, 'uploads'),
+      DELA_DISABLE_FCM: 'true',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -193,7 +193,7 @@ if (originalWallpaper && fs.existsSync(originalWallpaper)) {
   if (fs.existsSync(transcoded)) {
     const persistentBackup = path.join(
       process.env.LOCALAPPDATA ?? os.tmpdir(),
-      'Pane',
+      'Dela',
       'verify_restore_backup.jpg',
     );
     fs.mkdirSync(path.dirname(persistentBackup), { recursive: true });
@@ -202,9 +202,9 @@ if (originalWallpaper && fs.existsSync(originalWallpaper)) {
   }
 }
 
-const wallV1 = path.join(tempDir, 'pane-wall-v1.png');
-const wallV2 = path.join(tempDir, 'pane-wall-v2.png');
-const wallMon2 = path.join(tempDir, 'pane-wall-mon2.png');
+const wallV1 = path.join(tempDir, 'dela-wall-v1.png');
+const wallV2 = path.join(tempDir, 'dela-wall-v2.png');
+const wallMon2 = path.join(tempDir, 'dela-wall-mon2.png');
 fs.writeFileSync(wallV1, makeSolidPng(640, 360, 28, 34, 46));
 fs.writeFileSync(wallV2, makeSolidPng(640, 360, 14, 113, 227));
 fs.writeFileSync(wallMon2, makeSolidPng(640, 360, 36, 138, 61));
@@ -221,7 +221,7 @@ try {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         username: 'win_alice',
-        email: 'win_alice@pane.local',
+        email: 'win_alice@dela.local',
         password: 'strongpassword123',
         displayName: 'Alice',
         acceptTerms: true,
@@ -235,7 +235,7 @@ try {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         username: 'win_bob',
-        email: 'win_bob@pane.local',
+        email: 'win_bob@dela.local',
         password: 'strongpassword123',
         displayName: 'Bob',
         acceptTerms: true,
@@ -258,12 +258,12 @@ try {
     headers: bobAuth,
   });
 
-  const { pane } = await (
-    await fetch(`${baseUrl}/api/panes`, {
+  const { dela } = await (
+    await fetch(`${baseUrl}/api/delas`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...aliceAuth },
       body: JSON.stringify({
-        title: 'Windows Desktop Shared Pane',
+        title: 'Windows Desktop Shared Dela',
         kind: 'blank',
         wallpaperTarget: 'desktop',
         aspectRatio: '16:9',
@@ -271,13 +271,13 @@ try {
     })
   ).json();
 
-  await fetch(`${baseUrl}/api/panes/${pane.id}/members`, {
+  await fetch(`${baseUrl}/api/delas/${dela.id}/members`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...aliceAuth },
     body: JSON.stringify({ userId: bob.user.id, role: 'editor', canChangeWallpaper: true }),
   });
 
-  // Apply initial Pane wallpaper v1 to REAL Windows desktop
+  // Apply initial Dela wallpaper v1 to REAL Windows desktop
   const applyV1 = JSON.parse(runNative(['--apply-wallpaper', wallV1, 'fill']));
   const currentAfterV1 = runNative(['--get-wallpaper']);
   if (!applyV1.applied || currentAfterV1.toLowerCase() !== wallV1.toLowerCase()) {
@@ -286,19 +286,19 @@ try {
     );
   }
 
-  // Bob listens in background (no editor open); Alice modifies shared Pane over WS
+  // Bob listens in background (no editor open); Alice modifies shared Dela over WS
   const wsAlice = await openWs(alice.tokens.accessToken);
   const wsBobBg = await openWs(bob.tokens.accessToken);
 
-  wsAlice.ws.send(JSON.stringify({ type: 'join_pane', paneId: pane.id, lastSeq: 0 }));
-  wsBobBg.ws.send(JSON.stringify({ type: 'join_pane', paneId: pane.id, lastSeq: 0 }));
-  await wsAlice.waitFor((m) => m.type === 'pane_joined');
-  await wsBobBg.waitFor((m) => m.type === 'pane_joined');
+  wsAlice.ws.send(JSON.stringify({ type: 'join_dela', delaId: dela.id, lastSeq: 0 }));
+  wsBobBg.ws.send(JSON.stringify({ type: 'join_dela', delaId: dela.id, lastSeq: 0 }));
+  await wsAlice.waitFor((m) => m.type === 'dela_joined');
+  await wsBobBg.waitFor((m) => m.type === 'dela_joined');
 
   wsAlice.ws.send(
     JSON.stringify({
       type: 'submit_ops',
-      paneId: pane.id,
+      delaId: dela.id,
       ops: [
         {
           opId: 'win-op-1',
@@ -370,7 +370,7 @@ try {
   const toastResult = JSON.parse(
     runNative([
       '--notify',
-      'Pane · Desktop Integration Verified',
+      'Dela · Desktop Integration Verified',
       'Multi-monitor wallpaper updated & Sticky Note notifications active.',
       'phase4-verify-toast',
     ]),
@@ -382,13 +382,13 @@ try {
   wsAlice.ws.close();
   wsBobBg.ws.close();
 
-  // Launch compiled pane-desktop.exe in --background System Tray mode & verify stable process
+  // Launch compiled dela-desktop.exe in --background System Tray mode & verify stable process
   bgProc = spawn(nativeExe, ['--background'], { stdio: 'ignore' });
   await new Promise((r) => setTimeout(r, 2500));
   const bgAlive = bgProc.exitCode === null;
   if (!bgAlive) {
     throw new Error(
-      `pane-desktop.exe --background exited prematurely with code ${bgProc.exitCode}`,
+      `dela-desktop.exe --background exited prematurely with code ${bgProc.exitCode}`,
     );
   }
 

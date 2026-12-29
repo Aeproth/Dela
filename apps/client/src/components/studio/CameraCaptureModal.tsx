@@ -9,7 +9,7 @@ import {
   Zap,
   ZapOff,
 } from 'lucide-react';
-import type { TargetOS } from '@pane/shared';
+import type { TargetOS } from '@dela/shared';
 import {
   captureAndroidCameraPhoto,
   isTauriRuntime,
@@ -114,7 +114,7 @@ export function CameraCaptureModal({
         const file = base64ToFile(
           res.base64,
           res.mimeType || 'image/jpeg',
-          `pane-camera-${Date.now()}.jpg`,
+          `dela-camera-${Date.now()}.jpg`,
         );
         onUsePhoto(file);
         return;
@@ -299,7 +299,7 @@ export function CameraCaptureModal({
     }
 
     stopStream();
-    const file = new File([blob], `pane-camera-${Date.now()}.jpg`, {
+    const file = new File([blob], `dela-camera-${Date.now()}.jpg`, {
       type: 'image/jpeg',
     });
     const previewUrl = URL.createObjectURL(file);
@@ -332,7 +332,7 @@ export function CameraCaptureModal({
         aria-label="Camera"
       >
         <div
-          className="pane-card modal-card"
+          className="dela-card modal-card"
           style={{
             maxWidth: 280,
             textAlign: 'center',
@@ -348,7 +348,7 @@ export function CameraCaptureModal({
           </div>
           <button
             type="button"
-            className="pane-button pane-button--ghost minimal-sm-btn"
+            className="dela-button dela-button--ghost minimal-sm-btn"
             onClick={onCancel}
           >
             Cancel
@@ -366,7 +366,7 @@ export function CameraCaptureModal({
       aria-label="Camera"
     >
       <div
-        className="pane-card modal-card"
+        className="dela-card modal-card"
         style={{
           maxWidth: 500,
           width: '94vw',
@@ -408,7 +408,7 @@ export function CameraCaptureModal({
         </div>
 
         {error && (
-          <div className="pane-alert pane-alert--error" role="alert">
+          <div className="dela-alert dela-alert--error" role="alert">
             {error}
           </div>
         )}
@@ -418,7 +418,7 @@ export function CameraCaptureModal({
             {onFallbackUpload && (
               <button
                 type="button"
-                className="pane-button pane-button--secondary"
+                className="dela-button dela-button--secondary"
                 onClick={() => {
                   onCancel();
                   onFallbackUpload();
@@ -429,7 +429,7 @@ export function CameraCaptureModal({
             )}
             <button
               type="button"
-              className="pane-button pane-button--primary"
+              className="dela-button dela-button--primary"
               disabled={loading}
               onClick={() => void launchAndroidDirect()}
             >
@@ -579,7 +579,7 @@ export function CameraCaptureModal({
               >
                 <button
                   type="button"
-                  className="pane-button pane-button--secondary"
+                  className="dela-button dela-button--secondary"
                   style={{ height: 38 }}
                   onClick={handleRetakeWebPhoto}
                 >
@@ -587,7 +587,7 @@ export function CameraCaptureModal({
                 </button>
                 <button
                   type="button"
-                  className="pane-button pane-button--primary"
+                  className="dela-button dela-button--primary"
                   style={{ height: 38 }}
                   onClick={handleConfirmWebPhoto}
                 >
@@ -601,7 +601,7 @@ export function CameraCaptureModal({
                 {onFallbackUpload && (
                   <button
                     type="button"
-                    className="pane-button pane-button--primary"
+                    className="dela-button dela-button--primary"
                     onClick={() => {
                       stopStream();
                       onCancel();

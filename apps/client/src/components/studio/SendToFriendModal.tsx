@@ -4,7 +4,7 @@ import type {
   DeviceTrustGrantRecord,
   FriendRecord,
   PublicUserProfile,
-} from '@pane/shared';
+} from '@dela/shared';
 import { api } from '../../lib/api.js';
 import { UserAvatar } from '../common/UserAvatar.js';
 
@@ -111,7 +111,7 @@ export function SendToFriendModal({
       }}
     >
       <div
-        className="pane-card modal-card"
+        className="dela-card modal-card"
         style={{ width: 'min(460px, 94vw)', display: 'flex', flexDirection: 'column', gap: 14 }}
       >
         <div
@@ -157,7 +157,7 @@ export function SendToFriendModal({
             />
             <input
               type="search"
-              className="pane-input"
+              className="dela-input"
               aria-label="Filter friends"
               placeholder="Search friends…"
               value={query}
@@ -168,7 +168,7 @@ export function SendToFriendModal({
         )}
 
         {error && (
-          <div className="pane-alert pane-alert--error" role="alert">
+          <div className="dela-alert dela-alert--error" role="alert">
             {error}
           </div>
         )}
@@ -249,7 +249,7 @@ export function SendToFriendModal({
                     </div>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-                    <span className={`pane-badge pane-badge--${perm.tone}`}>
+                    <span className={`dela-badge dela-badge--${perm.tone}`}>
                       {perm.label}
                     </span>
                     {isSelected && <Check size={16} color="var(--accent)" />}
@@ -263,7 +263,7 @@ export function SendToFriendModal({
         {/* Clear confirmation preview of EXACTLY who will receive this image before sending */}
         {selectedFriendRecord && selectedFriend && (
           <div
-            className="pane-alert pane-alert--info"
+            className="dela-alert dela-alert--info"
             role="status"
             style={{
               display: 'flex',
@@ -296,7 +296,7 @@ export function SendToFriendModal({
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
           <button
             type="button"
-            className="pane-button pane-button--ghost"
+            className="dela-button dela-button--ghost"
             disabled={sending}
             onClick={onClose}
           >
@@ -304,7 +304,7 @@ export function SendToFriendModal({
           </button>
           <button
             type="button"
-            className="pane-button pane-button--primary"
+            className="dela-button dela-button--primary"
             disabled={sending || !selectedFriend}
             onClick={() => {
               if (selectedFriend) {

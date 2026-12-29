@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 import {
   assertTestEnvironmentSafety,
   PROD_FIREBASE_PROJECT_ID,
@@ -20,17 +20,17 @@ const TINY_PNG = Buffer.from(
   'base64',
 );
 
-const servers: BuiltPaneServer[] = [];
+const servers: BuiltDelaServer[] = [];
 const cleanupDirs: string[] = [];
 
 function createTmpDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-stage2-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-stage2-'));
   cleanupDirs.push(dir);
   return dir;
 }
 
 function buildMultipartPng(filename: string, pngBytes: Buffer) {
-  const boundary = '----PaneStage2Boundary9988';
+  const boundary = '----DelaStage2Boundary9988';
   const head = Buffer.from(
     `--${boundary}\r\n` +
       `Content-Disposition: form-data; name="file"; filename="${filename}"\r\n` +
@@ -62,7 +62,7 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
     const dataDir = createTmpDir();
     const server = await buildApp({
       dataDir,
-      dbPath: path.join(dataDir, 'pane.db'),
+      dbPath: path.join(dataDir, 'dela.db'),
       uploadsDir: path.join(dataDir, 'uploads'),
       jwtSecret: 'stage2-test-secret-key-minimum-32-chars!!',
       port: 4192,
@@ -77,7 +77,7 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
       url: '/api/auth/register',
       payload: {
         username: 'stage2_alice',
-        email: 'stage2_alice@pane.test',
+        email: 'stage2_alice@dela.test',
         displayName: 'Stage 2 Alice',
         password: 'StrongPassword123!',
         deviceId: 'dev-and-stage2-race01',
@@ -136,7 +136,7 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
 
     const transport = new FcmPushTransport({
       authProvider: new FcmAuthProvider({
-        projectId: 'pane-test-sandbox',
+        projectId: 'dela-test-sandbox',
         staticAccessToken: 'mock-oauth-token',
       }),
       fetchImpl: async () => new Response(mockBody, { status: mockStatus }),
@@ -151,7 +151,7 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
       deviceId: deviceRow.id,
       ownerUserId: deviceRow.user_id,
       grantId: 'grant-1',
-      paneId: 'pane-1',
+      delaId: 'dela-1',
       seq: 1,
       actorId: 'actor-1',
       reason: 'manual_sync',
@@ -180,7 +180,7 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
       deviceId: deviceRow.id,
       ownerUserId: deviceRow.user_id,
       grantId: 'grant-1',
-      paneId: 'pane-1',
+      delaId: 'dela-1',
       seq: 2,
       actorId: 'actor-1',
       reason: 'manual_sync',
@@ -203,7 +203,7 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
           isTestMode: true,
           port: 4000,
           dataDir: safeTestDataDir,
-          dbPath: path.join(safeTestDataDir, 'pane.db'),
+          dbPath: path.join(safeTestDataDir, 'dela.db'),
           allowedFcmProjectIds: [],
         },
         null,
@@ -218,7 +218,7 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
           isTestMode: true,
           port: 4100,
           dataDir: fakeProdDataDir,
-          dbPath: path.join(fakeProdDataDir, 'pane.db'),
+          dbPath: path.join(fakeProdDataDir, 'dela.db'),
           allowedFcmProjectIds: [],
         },
         null,
@@ -226,14 +226,14 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
       ),
     ).toThrow(/production data path/i);
 
-    // 3. Refuses production Firebase project pane-3e545 even if accidentally listed
+    // 3. Refuses production Firebase project dela-3e545 even if accidentally listed
     expect(() =>
       assertTestEnvironmentSafety(
         {
           isTestMode: true,
           port: 4100,
           dataDir: safeTestDataDir,
-          dbPath: path.join(safeTestDataDir, 'pane.db'),
+          dbPath: path.join(safeTestDataDir, 'dela.db'),
           allowedFcmProjectIds: [PROD_FIREBASE_PROJECT_ID],
         },
         PROD_FIREBASE_PROJECT_ID,
@@ -248,10 +248,10 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
           isTestMode: true,
           port: 4100,
           dataDir: safeTestDataDir,
-          dbPath: path.join(safeTestDataDir, 'pane.db'),
+          dbPath: path.join(safeTestDataDir, 'dela.db'),
           allowedFcmProjectIds: [],
         },
-        'pane-staging-other',
+        'dela-staging-other',
         fakeProdDataDir,
       ),
     ).toThrow(/allowlist/i);
@@ -263,7 +263,7 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
           isTestMode: true,
           port: 4100,
           dataDir: safeTestDataDir,
-          dbPath: path.join(safeTestDataDir, 'pane.db'),
+          dbPath: path.join(safeTestDataDir, 'dela.db'),
           allowedFcmProjectIds: [],
         },
         null,
@@ -277,10 +277,10 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
           isTestMode: true,
           port: 4100,
           dataDir: safeTestDataDir,
-          dbPath: path.join(safeTestDataDir, 'pane.db'),
-          allowedFcmProjectIds: ['pane-test-fcm-01'],
+          dbPath: path.join(safeTestDataDir, 'dela.db'),
+          allowedFcmProjectIds: ['dela-test-fcm-01'],
         },
-        'pane-test-fcm-01',
+        'dela-test-fcm-01',
         fakeProdDataDir,
       ),
     ).not.toThrow();
@@ -291,7 +291,7 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
       saFile,
       JSON.stringify({
         project_id: PROD_FIREBASE_PROJECT_ID,
-        client_email: 'firebase@pane-3e545.iam.gserviceaccount.com',
+        client_email: 'firebase@dela-3e545.iam.gserviceaccount.com',
         private_key: '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n',
       }),
     );
@@ -308,7 +308,7 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
     const dataDir = createTmpDir();
     const server = await buildApp({
       dataDir,
-      dbPath: path.join(dataDir, 'pane.db'),
+      dbPath: path.join(dataDir, 'dela.db'),
       uploadsDir: path.join(dataDir, 'uploads'),
       jwtSecret: 'stage2-surface-hash-secret-32-bytes!!',
       port: 4193,
@@ -322,7 +322,7 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
       url: '/api/auth/register',
       payload: {
         username: 's2_sender',
-        email: 's2_sender@pane.test',
+        email: 's2_sender@dela.test',
         displayName: 'Sender',
         password: 'StrongPassword123!',
         acceptTerms: true,
@@ -334,7 +334,7 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
       url: '/api/auth/register',
       payload: {
         username: 's2_recip',
-        email: 's2_recip@pane.test',
+        email: 's2_recip@dela.test',
         displayName: 'Recip',
         password: 'StrongPassword123!',
         acceptTerms: true,
@@ -407,7 +407,7 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
       url: '/api/auth/register',
       payload: {
         username: 's2_sender2',
-        email: 's2_sender2@pane.test',
+        email: 's2_sender2@dela.test',
         displayName: 'Sender Two',
         password: 'StrongPassword123!',
         acceptTerms: true,
@@ -430,34 +430,34 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
     });
     expect(acc2.statusCode).toBe(200);
 
-    // Create Pane 1 (Sender A) and Pane 2 (Sender A2) and add B as collaborator on both
+    // Create Dela 1 (Sender A) and Dela 2 (Sender A2) and add B as collaborator on both
     const p1Res = await app.inject({
       method: 'POST',
-      url: '/api/panes',
+      url: '/api/delas',
       headers: { authorization: `Bearer ${tokenA}` },
-      payload: { title: 'Pane One', aspectRatio: '9:16' },
+      payload: { title: 'Dela One', aspectRatio: '9:16' },
     });
     expect(p1Res.statusCode).toBe(201);
     const p2Res = await app.inject({
       method: 'POST',
-      url: '/api/panes',
+      url: '/api/delas',
       headers: { authorization: `Bearer ${tokenA2}` },
-      payload: { title: 'Pane Two', aspectRatio: '9:16' },
+      payload: { title: 'Dela Two', aspectRatio: '9:16' },
     });
     expect(p2Res.statusCode).toBe(201);
-    const pane1Id = p1Res.json().pane.id as string;
-    const pane2Id = p2Res.json().pane.id as string;
+    const dela1Id = p1Res.json().dela.id as string;
+    const dela2Id = p2Res.json().dela.id as string;
 
     const addM1 = await app.inject({
       method: 'POST',
-      url: `/api/panes/${pane1Id}/members`,
+      url: `/api/delas/${dela1Id}/members`,
       headers: { authorization: `Bearer ${tokenA}` },
       payload: { userId: userBId, role: 'editor', canChangeWallpaper: true },
     });
     expect(addM1.statusCode).toBe(201);
     const addM2 = await app.inject({
       method: 'POST',
-      url: `/api/panes/${pane2Id}/members`,
+      url: `/api/delas/${dela2Id}/members`,
       headers: { authorization: `Bearer ${tokenA2}` },
       payload: { userId: userBId, role: 'editor', canChangeWallpaper: true },
     });
@@ -465,7 +465,7 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
 
     const bgRes = await app.inject({
       method: 'POST',
-      url: `/api/panes/${pane1Id}/ops`,
+      url: `/api/delas/${dela1Id}/ops`,
       headers: { authorization: `Bearer ${tokenA}` },
       payload: {
         ops: [
@@ -486,20 +486,20 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
     });
     expect(bgRes.statusCode).toBe(200);
 
-    // GET /api/panes/:id/surface MUST include assetHashes[assetId] === storedSha256
+    // GET /api/delas/:id/surface MUST include assetHashes[assetId] === storedSha256
     const surfRes = await app.inject({
       method: 'GET',
-      url: `/api/panes/${pane1Id}/surface?target=android_wallpaper`,
+      url: `/api/delas/${dela1Id}/surface?target=android_wallpaper`,
       headers: { authorization: `Bearer ${tokenB}` },
     });
     expect(surfRes.statusCode).toBe(200);
     expect(surfRes.json().surface.assetHashes?.[assetId]).toBe(storedSha256);
 
-    // Sender A sends Pane 1 (version 1), then Sender A2 sends Pane 2 (version 2) ->
-    // /pending-sync MUST list version 2 (Pane 2) FIRST by server monotonic version!
+    // Sender A sends Dela 1 (version 1), then Sender A2 sends Dela 2 (version 2) ->
+    // /pending-sync MUST list version 2 (Dela 2) FIRST by server monotonic version!
     const send1 = await app.inject({
       method: 'POST',
-      url: `/api/panes/${pane1Id}/send`,
+      url: `/api/delas/${dela1Id}/send`,
       headers: { authorization: `Bearer ${tokenA}` },
       payload: { recipientUserId: userBId, durationMs: 120_000 },
     });
@@ -507,7 +507,7 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
 
     const send2 = await app.inject({
       method: 'POST',
-      url: `/api/panes/${pane2Id}/send`,
+      url: `/api/delas/${dela2Id}/send`,
       headers: { authorization: `Bearer ${tokenA2}` },
       payload: { recipientUserId: userBId, durationMs: 120_000 },
     });
@@ -520,11 +520,11 @@ describe('Phase B Stage 2: FCM token race, fail-closed test guardrails, server s
     });
     expect(pendRes.statusCode).toBe(200);
     const pending = pendRes.json().pending as Array<{
-      paneId: string;
+      delaId: string;
       tempWallpaperVersion: number;
     }>;
     expect(pending.length).toBeGreaterThanOrEqual(2);
-    expect(pending[0]?.paneId).toBe(pane2Id);
+    expect(pending[0]?.delaId).toBe(dela2Id);
     expect(pending[0]?.tempWallpaperVersion).toBeGreaterThan(
       pending[1]?.tempWallpaperVersion ?? 0,
     );

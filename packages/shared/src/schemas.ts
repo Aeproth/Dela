@@ -104,7 +104,7 @@ export const updateProfileSchema = z
     { message: 'Provide at least one profile field to update' },
   );
 
-// --- Phase 2: Panes, Crops & Canvas Operations ---
+// --- Phase 2: Delas, Crops & Canvas Operations ---
 
 export const wallpaperTargetSchema = z.enum([
   'none',
@@ -114,7 +114,7 @@ export const wallpaperTargetSchema = z.enum([
   'both',
 ]);
 
-export const paneKindSchema = z.enum(['blank', 'wallpaper']);
+export const delaKindSchema = z.enum(['blank', 'wallpaper']);
 
 export const aspectRatioSchema = z.enum(['9:16', '16:9', '4:5', '1:1', '3:4']);
 
@@ -131,19 +131,19 @@ export const backgroundCropSchema = z
     message: 'Crop rectangle must stay within image bounds',
   });
 
-export const createPaneSchema = z.object({
-  title: z.string().trim().min(1, 'Title is required').max(64).default('Untitled Pane'),
-  kind: paneKindSchema.default('blank'),
+export const createDelaSchema = z.object({
+  title: z.string().trim().min(1, 'Title is required').max(64).default('Untitled Dela'),
+  kind: delaKindSchema.default('blank'),
   wallpaperTarget: wallpaperTargetSchema.default('none'),
   aspectRatio: aspectRatioSchema.default('9:16'),
   backgroundAssetId: z.string().uuid().nullable().optional(),
   backgroundCrop: backgroundCropSchema.nullable().optional(),
 });
 
-export const updatePaneSchema = z
+export const updateDelaSchema = z
   .object({
     title: z.string().trim().min(1).max(64).optional(),
-    kind: paneKindSchema.optional(),
+    kind: delaKindSchema.optional(),
     wallpaperTarget: wallpaperTargetSchema.optional(),
     aspectRatio: aspectRatioSchema.optional(),
     backgroundAssetId: z.string().uuid().nullable().optional(),
@@ -157,7 +157,7 @@ export const updatePaneSchema = z
       val.aspectRatio !== undefined ||
       val.backgroundAssetId !== undefined ||
       val.backgroundCrop !== undefined,
-    { message: 'Provide at least one pane field to update' },
+    { message: 'Provide at least one dela field to update' },
   );
 
 const colorSchema = z
@@ -436,7 +436,7 @@ export const blockUserSchema = z.object({
 
 export const createReportSchema = z.object({
   reportedUserId: z.string().uuid('Invalid user ID'),
-  targetType: z.enum(['user', 'pane', 'sticky_note']),
+  targetType: z.enum(['user', 'dela', 'sticky_note']),
   targetId: z.string().min(1).max(80),
   reason: z.enum([
     'spam',
@@ -450,13 +450,13 @@ export const createReportSchema = z.object({
 
 export const shareableRoleSchema = z.enum(['editor', 'sticky_only', 'viewer']);
 
-export const addPaneMemberSchema = z.object({
+export const addDelaMemberSchema = z.object({
   userId: z.string().uuid('Invalid user ID'),
   role: shareableRoleSchema.default('editor'),
   canChangeWallpaper: z.boolean().default(false),
 });
 
-export const updatePaneMemberSchema = z
+export const updateDelaMemberSchema = z
   .object({
     role: shareableRoleSchema.optional(),
     canChangeWallpaper: z.boolean().optional(),
@@ -466,7 +466,7 @@ export const updatePaneMemberSchema = z
     { message: 'Provide role or canChangeWallpaper to update' },
   );
 
-export const updateMyPanePrefsSchema = z.object({
+export const updateMyDelaPrefsSchema = z.object({
   autoApplyWallpaper: z.boolean().optional(),
   wallpaperTargetOverride: wallpaperTargetSchema.nullable().optional(),
 });
@@ -494,7 +494,7 @@ const stickyStrokeSchema = strokeObjectSchema.extend({
 export const createStickyNoteSchema = z
   .object({
     recipientId: z.string().uuid('Select a friend to send this note to'),
-    paneId: z.string().uuid().nullable().optional(),
+    delaId: z.string().uuid().nullable().optional(),
     noteType: z.enum(['text', 'drawing', 'emoji', 'mixed']).default('text'),
     textContent: z.string().trim().max(280, 'Note text max 280 characters').default(''),
     drawingOps: z.array(stickyStrokeSchema).max(30).default([]),
@@ -526,34 +526,34 @@ export const updateStickyNoteSchema = z
 
 export const wsClientMessageSchema = z.discriminatedUnion('type', [
   z.object({
-    type: z.literal('join_pane'),
-    paneId: z.string().uuid(),
+    type: z.literal('join_dela'),
+    delaId: z.string().uuid(),
     lastSeq: z.number().int().min(0).optional(),
   }),
   z.object({
-    type: z.literal('leave_pane'),
-    paneId: z.string().uuid(),
+    type: z.literal('leave_dela'),
+    delaId: z.string().uuid(),
   }),
   z.object({
     type: z.literal('sync_request'),
-    paneId: z.string().uuid(),
+    delaId: z.string().uuid(),
     lastSeq: z.number().int().min(0),
   }),
   z.object({
     type: z.literal('submit_ops'),
-    paneId: z.string().uuid(),
+    delaId: z.string().uuid(),
     ops: z.array(canvasOpInputSchema).min(1).max(100),
   }),
   z.object({
     type: z.literal('cursor_move'),
-    paneId: z.string().uuid(),
+    delaId: z.string().uuid(),
     x: z.number().min(-0.5).max(1.5),
     y: z.number().min(-0.5).max(1.5),
     activeTool: z.string().max(24).optional(),
   }),
   z.object({
     type: z.literal('live_stroke'),
-    paneId: z.string().uuid(),
+    delaId: z.string().uuid(),
     stroke: strokeObjectSchema.nullable(),
   }),
   z.object({
@@ -566,7 +566,7 @@ export const wsClientMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('surface_received'),
     deviceId: deviceIdSchema,
-    paneId: z.string().uuid(),
+    delaId: z.string().uuid(),
     seq: z.number().int().min(0),
     syncUpdatedAt: z.string().max(80).optional(),
     tempWallpaperId: z.string().uuid().optional(),
@@ -580,8 +580,8 @@ export type RefreshInput = z.infer<typeof refreshSchema>;
 export type LogoutInput = z.infer<typeof logoutSchema>;
 export type WsTicketRequestInput = z.infer<typeof wsTicketRequestSchema>;
 export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
-export type CreatePaneInput = z.infer<typeof createPaneSchema>;
-export type UpdatePaneInput = z.infer<typeof updatePaneSchema>;
+export type CreateDelaInput = z.infer<typeof createDelaSchema>;
+export type UpdateDelaInput = z.infer<typeof updateDelaSchema>;
 export type CanvasOpInput = z.infer<typeof canvasOpInputSchema>;
 export type AppendOpsInput = z.infer<typeof appendOpsSchema>;
 export type SendFriendRequestInput = z.infer<typeof sendFriendRequestSchema>;
@@ -589,9 +589,9 @@ export type CreateInviteCodeInput = z.infer<typeof createInviteCodeSchema>;
 export type RedeemInviteCodeInput = z.infer<typeof redeemInviteCodeSchema>;
 export type BlockUserInput = z.infer<typeof blockUserSchema>;
 export type CreateReportInput = z.infer<typeof createReportSchema>;
-export type AddPaneMemberInput = z.infer<typeof addPaneMemberSchema>;
-export type UpdatePaneMemberInput = z.infer<typeof updatePaneMemberSchema>;
-export type UpdateMyPanePrefsInput = z.infer<typeof updateMyPanePrefsSchema>;
+export type AddDelaMemberInput = z.infer<typeof addDelaMemberSchema>;
+export type UpdateDelaMemberInput = z.infer<typeof updateDelaMemberSchema>;
+export type UpdateMyDelaPrefsInput = z.infer<typeof updateMyDelaPrefsSchema>;
 export type CreateStickyNoteInput = z.infer<typeof createStickyNoteSchema>;
 export type UpdateStickyNoteInput = z.infer<typeof updateStickyNoteSchema>;
 export type WsClientMessage = z.infer<typeof wsClientMessageSchema>;
@@ -641,7 +641,7 @@ export const createDirectTrustGrantSchema = z
     allowWallpaper: z.boolean().default(true),
     wallpaperTarget: wallpaperTargetSchema.default('both'),
     allowHomeStickies: z.boolean().default(true),
-    linkedPaneId: z.string().uuid().nullable().optional(),
+    linkedDelaId: z.string().uuid().nullable().optional(),
   })
   .refine((v) => v.allowWallpaper || v.allowHomeStickies, {
     message: 'Grant at least wallpaper or home screen sticky permission',
@@ -653,7 +653,7 @@ export const updateTrustGrantSchema = z
     allowWallpaper: z.boolean().optional(),
     wallpaperTarget: wallpaperTargetSchema.optional(),
     allowHomeStickies: z.boolean().optional(),
-    linkedPaneId: z.string().uuid().nullable().optional(),
+    linkedDelaId: z.string().uuid().nullable().optional(),
   })
   .refine(
     (v) =>
@@ -661,12 +661,12 @@ export const updateTrustGrantSchema = z
       v.allowWallpaper !== undefined ||
       v.wallpaperTarget !== undefined ||
       v.allowHomeStickies !== undefined ||
-      v.linkedPaneId !== undefined,
+      v.linkedDelaId !== undefined,
     { message: 'Provide at least one trust grant field to update' },
   );
 
 export const deviceSyncAckSchema = z.object({
-  paneId: z.string().uuid(),
+  delaId: z.string().uuid(),
   appliedSeq: z.number().int().min(0),
   status: z.enum(['synced', 'error', 'superseded', 'missing_original']).default('synced'),
   errorMessage: z.string().trim().max(300).nullable().optional(),
@@ -693,7 +693,7 @@ export const updateDevicePushTokenSchema = z
     },
   );
 
-export const sendPaneSchema = z.object({
+export const sendDelaSchema = z.object({
   recipientUserId: z.string().uuid().optional(),
   idempotencyKey: z.string().trim().min(4).max(128).optional(),
   /**
@@ -706,7 +706,7 @@ export const sendPaneSchema = z.object({
 export const sharedWallpaperSourceSchema = z.enum([
   'imported',
   'personal_canvas',
-  'permanent_pane',
+  'permanent_dela',
 ]);
 
 export const upsertSharedWallpaperSchema = z.object({
@@ -746,7 +746,7 @@ export type CreateDirectTrustGrantInput = z.infer<typeof createDirectTrustGrantS
 export type UpdateTrustGrantInput = z.infer<typeof updateTrustGrantSchema>;
 export type DeviceSyncAckInput = z.infer<typeof deviceSyncAckSchema>;
 export type UpdateDevicePushTokenInput = z.infer<typeof updateDevicePushTokenSchema>;
-export type SendPaneInput = z.infer<typeof sendPaneSchema>;
+export type SendDelaInput = z.infer<typeof sendDelaSchema>;
 export type UpsertSharedWallpaperInput = z.infer<typeof upsertSharedWallpaperSchema>;
 export type UpdateSharedWallpaperSharingInput = z.infer<typeof updateSharedWallpaperSharingSchema>;
 export type ConfirmTempWallpaperApplyInput = z.infer<typeof confirmTempWallpaperApplySchema>;

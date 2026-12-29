@@ -4,10 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 import { FcmAuthProvider } from '../src/push/fcm-auth.js';
 
-const servers: BuiltPaneServer[] = [];
+const servers: BuiltDelaServer[] = [];
 const tempDirs: string[] = [];
 
 afterEach(async () => {
@@ -32,8 +32,8 @@ function createTestRsaServiceAccount() {
   return {
     publicKey,
     serviceAccount: {
-      project_id: 'pane-test-proj',
-      client_email: 'pane-push@pane-test-proj.iam.gserviceaccount.com',
+      project_id: 'dela-test-proj',
+      client_email: 'dela-push@dela-test-proj.iam.gserviceaccount.com',
       private_key: privateKey,
       token_uri: 'https://oauth2.googleapis.com/token',
     },
@@ -43,13 +43,13 @@ function createTestRsaServiceAccount() {
 async function createServer(
   fcmAuth?: ConstructorParameters<typeof FcmAuthProvider>[0],
 ) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-fcm-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-fcm-test-'));
   tempDirs.push(dir);
   const server = await buildApp({
     host: '127.0.0.1',
     port: 0,
     dataDir: dir,
-    dbPath: path.join(dir, 'pane.db'),
+    dbPath: path.join(dir, 'dela.db'),
     uploadsDir: path.join(dir, 'uploads'),
     authRateLimitMax: 200,
     fcmAuth,
@@ -62,7 +62,7 @@ async function createServer(
 }
 
 async function registerUser(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   username: string,
   displayName: string,
 ) {
@@ -71,7 +71,7 @@ async function registerUser(
     url: '/api/auth/register',
     payload: {
       username,
-      email: `${username}@pane.test`,
+      email: `${username}@dela.test`,
       password: 'strongpassword123',
       displayName,
     },
@@ -215,7 +215,7 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      if (url.includes('fcm.googleapis.com/v1/projects/pane-test-proj/messages:send')) {
+      if (url.includes('fcm.googleapis.com/v1/projects/dela-test-proj/messages:send')) {
         if (fcmMode === 'retry_401_once' && !failed401Once) {
           failed401Once = true;
           return new Response('Unauthorized', { status: 401 });
@@ -225,7 +225,7 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
         }
         const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
         fcmSentMessages.push(parsed);
-        return new Response(JSON.stringify({ name: 'projects/pane-test-proj/messages/m1' }), {
+        return new Response(JSON.stringify({ name: 'projects/dela-test-proj/messages/m1' }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
@@ -309,11 +309,11 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
     expect(tokenRes.json().device.pushProvider).toBe('fcm');
     expect(tokenRes.json().device.hasPushToken).toBe(true);
 
-    // Create shared Pane & add phoneUser
-    const pane = (
+    // Create shared Dela & add phoneUser
+    const dela = (
       await server.app.inject({
         method: 'POST',
-        url: '/api/panes',
+        url: '/api/delas',
         headers: pcAuth,
         payload: {
           title: 'Cross-Network Board',
@@ -322,22 +322,22 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
           aspectRatio: '9:16',
         },
       })
-    ).json().pane as { id: string };
+    ).json().dela as { id: string };
 
     await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${pane.id}/members`,
+      url: `/api/delas/${dela.id}/members`,
       headers: pcAuth,
       payload: { userId: phoneUser.user.id, role: 'editor', canChangeWallpaper: true },
     });
 
-    // 1) PC sends first Send Pane while Android app is COMPLETELY CLOSED (no WS connected)
+    // 1) PC sends first Send Dela while Android app is COMPLETELY CLOSED (no WS connected)
     // Single-step mutual friend approval means accepting the friend request already granted access —
     // NO second awaiting_approval prompt or trust_grant_pending push!
     const firstSend = (
       await server.app.inject({
         method: 'POST',
-        url: `/api/panes/${pane.id}/send`,
+        url: `/api/delas/${dela.id}/send`,
         headers: pcAuth,
         payload: { recipientUserId: phoneUser.user.id },
       })
@@ -354,12 +354,12 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
     expect(initialWakeFcm.token).toBe(fcmToken);
     expect(initialWakeFcm.data.type).toBe('device_surface_update');
     expect(initialWakeFcm.data.deviceId).toBe(andDeviceId);
-    fcmSentMessages.length = 0; // reset before testing normal Send Pane with ops
+    fcmSentMessages.length = 0; // reset before testing normal Send Dela with ops
 
-    // 2) PC draws and presses Send Pane while Android is CLOSED on another network (tests 401 retry too!)
+    // 2) PC draws and presses Send Dela while Android is CLOSED on another network (tests 401 retry too!)
     await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${pane.id}/ops`,
+      url: `/api/delas/${dela.id}/ops`,
       headers: pcAuth,
       payload: {
         ops: [
@@ -394,7 +394,7 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
     const sendClosed = (
       await server.app.inject({
         method: 'POST',
-        url: `/api/panes/${pane.id}/send`,
+        url: `/api/delas/${dela.id}/send`,
         headers: pcAuth,
         payload: { recipientUserId: phoneUser.user.id },
       })
@@ -412,10 +412,10 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
     };
     expect(wakeupMsg.token).toBe(fcmToken);
     expect(wakeupMsg.android.priority).toBe('HIGH');
-    expect(wakeupMsg.android.collapse_key).toBe(`pane_${pane.id}`);
+    expect(wakeupMsg.android.collapse_key).toBe(`dela_${dela.id}`);
     expect(wakeupMsg.data.type).toBe('device_surface_update');
     expect(wakeupMsg.data.deviceId).toBe(andDeviceId);
-    expect(wakeupMsg.data.paneId).toBe(pane.id);
+    expect(wakeupMsg.data.delaId).toBe(dela.id);
     expect(wakeupMsg.data.seq).toBe('1');
     expect(wakeupMsg.data.syncUpdatedAt).toBeTruthy();
 
@@ -426,7 +426,7 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
         url: `/api/devices/${andDeviceId}/pending-sync`,
         headers: phoneAuth,
       })
-    ).json().pending as Array<{ paneId: string; currentSeq: number; pendingUpdatedAt: string }>;
+    ).json().pending as Array<{ delaId: string; currentSeq: number; pendingUpdatedAt: string }>;
     expect(pending1).toHaveLength(1);
     expect(pending1[0]!.pendingUpdatedAt).toBe(wakeupMsg.data.syncUpdatedAt);
 
@@ -435,7 +435,7 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
       url: `/api/devices/${andDeviceId}/sync-ack`,
       headers: phoneAuth,
       payload: {
-        paneId: pane.id,
+        delaId: dela.id,
         appliedSeq: pending1[0]!.currentSeq,
         status: 'synced',
         syncMarker: pending1[0]!.pendingUpdatedAt,
@@ -460,7 +460,7 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
     const sendWhileLive = (
       await server.app.inject({
         method: 'POST',
-        url: `/api/panes/${pane.id}/send`,
+        url: `/api/delas/${dela.id}/send`,
         headers: pcAuth,
         payload: { recipientUserId: phoneUser.user.id },
       })
@@ -469,7 +469,7 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
     expect(sendWhileLive.devices[0].transport).toBe('lan_ws');
     expect(fcmSentMessages).toHaveLength(0); // Never double-pushes over FCM when WS already delivered!
     const wsEvt = await wsPhone.waitFor((m) => m.type === 'device_surface_update');
-    expect(wsEvt.paneId).toBe(pane.id);
+    expect(wsEvt.delaId).toBe(dela.id);
     expect(wsEvt.syncUpdatedAt).toBeTruthy();
 
     await server.app.inject({
@@ -477,7 +477,7 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
       url: `/api/devices/${andDeviceId}/sync-ack`,
       headers: phoneAuth,
       payload: {
-        paneId: pane.id,
+        delaId: dela.id,
         appliedSeq: Number(wsEvt.seq),
         status: 'synced',
         syncMarker: String(wsEvt.syncUpdatedAt),
@@ -491,7 +491,7 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
     for (const n of [2, 3]) {
       await server.app.inject({
         method: 'POST',
-        url: `/api/panes/${pane.id}/ops`,
+        url: `/api/delas/${dela.id}/ops`,
         headers: pcAuth,
         payload: {
           ops: [
@@ -524,7 +524,7 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
       const queuedRes = (
         await server.app.inject({
           method: 'POST',
-          url: `/api/panes/${pane.id}/send`,
+          url: `/api/delas/${dela.id}/send`,
           headers: pcAuth,
           payload: { recipientUserId: phoneUser.user.id },
         })
@@ -548,7 +548,7 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
       url: `/api/devices/${andDeviceId}/sync-ack`,
       headers: phoneAuth,
       payload: {
-        paneId: pane.id,
+        delaId: dela.id,
         appliedSeq: 3,
         status: 'synced',
         syncMarker: coalescedPending[0]!.pendingUpdatedAt,
@@ -569,7 +569,7 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
     const revLive = (
       await server.app.inject({
         method: 'POST',
-        url: `/api/panes/${pane.id}/send`,
+        url: `/api/delas/${dela.id}/send`,
         headers: phoneAuth,
         payload: { recipientUserId: pcUser.user.id },
       })
@@ -578,11 +578,11 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
     expect(revLive.requestedApprovalCount).toBe(0);
     const pcEvt = await wsPc.waitFor((m) => m.type === 'device_surface_update');
     expect(pcEvt.deviceId).toBe(winDeviceId);
-    expect(pcEvt.paneId).toBe(pane.id);
+    expect(pcEvt.delaId).toBe(dela.id);
     wsPc.ws.close();
   });
 
-  it('preserves pending state if a newer Send Pane arrives while device is still acknowledging an older syncMarker', async () => {
+  it('preserves pending state if a newer Send Dela arrives while device is still acknowledging an older syncMarker', async () => {
     const { server } = await createServer();
     const alice = await registerUser(server, 'race_alice', 'Alice');
     const bob = await registerUser(server, 'race_bob', 'Bob');
@@ -618,17 +618,17 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
       },
     });
 
-    const pane = (
+    const dela = (
       await server.app.inject({
         method: 'POST',
-        url: '/api/panes',
+        url: '/api/delas',
         headers: aliceAuth,
         payload: { title: 'Race Test', kind: 'blank', wallpaperTarget: 'both', aspectRatio: '9:16' },
       })
-    ).json().pane as { id: string };
+    ).json().dela as { id: string };
     await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${pane.id}/members`,
+      url: `/api/delas/${dela.id}/members`,
       headers: aliceAuth,
       payload: { userId: bob.user.id, role: 'editor', canChangeWallpaper: true },
     });
@@ -643,14 +643,14 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
         allowWallpaper: true,
         wallpaperTarget: 'both',
         allowHomeStickies: true,
-        linkedPaneId: pane.id,
+        linkedDelaId: dela.id,
       },
     });
 
     // Send #1 -> marker T1
     await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${pane.id}/send`,
+      url: `/api/delas/${dela.id}/send`,
       headers: aliceAuth,
       payload: { recipientUserId: bob.user.id },
     });
@@ -666,7 +666,7 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
     // Send #2 arrives BEFORE Bob acks T1 -> monotonic marker T2 !== T1
     await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${pane.id}/send`,
+      url: `/api/delas/${dela.id}/send`,
       headers: aliceAuth,
       payload: { recipientUserId: bob.user.id },
     });
@@ -686,7 +686,7 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
         method: 'POST',
         url: `/api/devices/${devId}/sync-ack`,
         headers: bobAuth,
-        payload: { paneId: pane.id, appliedSeq: 0, status: 'synced', syncMarker: markerT1 },
+        payload: { delaId: dela.id, appliedSeq: 0, status: 'synced', syncMarker: markerT1 },
       })
     ).json().syncState;
     expect(ackStale.status).toBe('pending');
@@ -698,7 +698,7 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
         method: 'POST',
         url: `/api/devices/${devId}/sync-ack`,
         headers: bobAuth,
-        payload: { paneId: pane.id, appliedSeq: 0, status: 'synced', syncMarker: markerT2 },
+        payload: { delaId: dela.id, appliedSeq: 0, status: 'synced', syncMarker: markerT2 },
       })
     ).json().syncState;
     expect(ackCurrent.status).toBe('synced');
@@ -724,7 +724,7 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
           { status: 404, headers: { 'Content-Type': 'application/json' } },
         );
       }
-      return new Response(JSON.stringify({ name: 'projects/pane-test-proj/messages/ok' }), {
+      return new Response(JSON.stringify({ name: 'projects/dela-test-proj/messages/ok' }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -807,17 +807,17 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
       payload: { pushProvider: 'fcm', pushToken: 'fcm-dead-token-00001111' },
     });
 
-    const pane = (
+    const dela = (
       await server.app.inject({
         method: 'POST',
-        url: '/api/panes',
+        url: '/api/delas',
         headers: friendAuth,
-        payload: { title: 'Sec Pane', kind: 'blank', wallpaperTarget: 'both', aspectRatio: '9:16' },
+        payload: { title: 'Sec Dela', kind: 'blank', wallpaperTarget: 'both', aspectRatio: '9:16' },
       })
-    ).json().pane as { id: string };
+    ).json().dela as { id: string };
     await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${pane.id}/members`,
+      url: `/api/delas/${dela.id}/members`,
       headers: friendAuth,
       payload: { userId: owner.user.id, role: 'editor', canChangeWallpaper: true },
     });
@@ -832,7 +832,7 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
           allowWallpaper: true,
           wallpaperTarget: 'both',
           allowHomeStickies: true,
-          linkedPaneId: pane.id,
+          linkedDelaId: dela.id,
         },
       })
     ).json().grant as { id: string };
@@ -841,7 +841,7 @@ describe('Cross-Network Internet Delivery via FCM HTTP v1 & Unified LAN/Internet
     const sendDead = (
       await server.app.inject({
         method: 'POST',
-        url: `/api/panes/${pane.id}/send`,
+        url: `/api/delas/${dela.id}/send`,
         headers: friendAuth,
         payload: { recipientUserId: owner.user.id },
       })

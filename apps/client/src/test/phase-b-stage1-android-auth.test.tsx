@@ -23,7 +23,7 @@ import {
 import { AuthProvider } from '../lib/auth-context.js';
 import { App } from '../App.js';
 
-const STORAGE_KEY_TOKENS = 'pane.auth.tokens.v1';
+const STORAGE_KEY_TOKENS = 'dela.auth.tokens.v1';
 
 function setTauriMode(enabled: boolean): void {
   const win = window as unknown as Record<string, unknown>;
@@ -63,7 +63,7 @@ describe('Phase B Stage 1 — Android Single-Owner Token Vault & Anti-Accidental
 
   it('never retains refreshToken in Android WebView RAM or localStorage and never falls back to direct /api/auth/refresh', async () => {
     setTauriMode(true);
-    localStorage.setItem('pane.server.url.v1', 'http://192.168.3.2:4100');
+    localStorage.setItem('dela.server.url.v1', 'http://192.168.3.2:4100');
 
     let vaultedAccess: string | null = 'jwt.android.access.1';
     let vaultedRefresh: string | null = 'rt_android_native_only_secret_1';
@@ -234,7 +234,7 @@ describe('Phase B Stage 1 — Android Single-Owner Token Vault & Anti-Accidental
 
   it('discards stale in-flight native refresh response if logout occurs before it finishes', async () => {
     setTauriMode(true);
-    localStorage.setItem('pane.server.url.v1', 'http://192.168.3.2:4100');
+    localStorage.setItem('dela.server.url.v1', 'http://192.168.3.2:4100');
 
     let resolveNativeRefresh: ((val: unknown) => void) | null = null;
     invokeMock.mockImplementation(async (cmd: string) => {
@@ -290,7 +290,7 @@ describe('Phase B Stage 1 — Android Single-Owner Token Vault & Anti-Accidental
 
   it('never wipes Android native Keystore or cancels WorkManager during startup loading or offline/503 failure', async () => {
     setTauriMode(true);
-    localStorage.setItem('pane.server.url.v1', 'http://192.168.3.2:4100');
+    localStorage.setItem('dela.server.url.v1', 'http://192.168.3.2:4100');
 
     const configureCalls: Array<Record<string, unknown>> = [];
     let clearCalled = false;

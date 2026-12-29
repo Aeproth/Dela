@@ -3,17 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   CanvasOp,
   CanvasOpInput,
-  PaneDetail,
+  DelaDetail,
   PublicUserProfile,
-  SendPaneResult,
-} from '@pane/shared';
+  SendDelaResult,
+} from '@dela/shared';
 import { AuthScreen } from '../components/auth/AuthScreen.js';
-import { PaneStudioView } from '../components/studio/PaneStudioView.js';
+import { DelaStudioView } from '../components/studio/DelaStudioView.js';
 import { ProfileView } from '../components/views/ProfileView.js';
 import { api } from '../lib/api.js';
 import * as authCtx from '../lib/auth-context.js';
 import * as platform from '../lib/platform.js';
-import { PANE_THEMES, loadSavedTheme, saveAndApplyTheme } from '../lib/theme.js';
+import { DELA_THEMES, loadSavedTheme, saveAndApplyTheme } from '../lib/theme.js';
 
 vi.mock('../lib/api.js', () => ({
   ApiError: class ApiError extends Error {
@@ -29,15 +29,15 @@ vi.mock('../lib/api.js', () => ({
   hasConfiguredServerUrl: vi.fn(() => true),
   switchConfiguredServerUrl: vi.fn(async (url: string) => url),
   api: {
-    getPane: vi.fn(),
-    listPaneMembers: vi.fn().mockResolvedValue([]),
+    getDela: vi.fn(),
+    listDelaMembers: vi.fn().mockResolvedValue([]),
     appendOps: vi.fn(),
-    updatePane: vi.fn(),
+    updateDela: vi.fn(),
     uploadAsset: vi.fn(),
     fetchAssetBlob: vi.fn(),
-    sendPane: vi.fn(),
+    sendDela: vi.fn(),
     listSessions: vi.fn().mockResolvedValue([]),
-    listPanes: vi.fn().mockResolvedValue([]),
+    listDelas: vi.fn().mockResolvedValue([]),
     listMyDevices: vi.fn().mockResolvedValue([]),
     listTrustGrants: vi.fn().mockResolvedValue({
       incomingForMyDevices: [],
@@ -109,9 +109,9 @@ describe('DEL 2, 3, 4, 6.3, 7, 10.1, 11 — Studio Redesign, Clean New Photo, Cl
     window.localStorage.clear();
     document.documentElement.setAttribute('data-theme', 'dark');
     stubCanvas2D();
-    vi.mocked(api.listPaneMembers).mockResolvedValue([]);
+    vi.mocked(api.listDelaMembers).mockResolvedValue([]);
     vi.mocked(api.listSessions).mockResolvedValue([]);
-    vi.mocked(api.listPanes).mockResolvedValue([]);
+    vi.mocked(api.listDelas).mockResolvedValue([]);
     vi.mocked(api.listMyDevices).mockResolvedValue([]);
     vi.mocked(api.listTrustGrants).mockResolvedValue({
       incomingForMyDevices: [],
@@ -125,14 +125,14 @@ describe('DEL 2, 3, 4, 6.3, 7, 10.1, 11 — Studio Redesign, Clean New Photo, Cl
     });
     vi.mocked(api.getMySharedWallpaper).mockResolvedValue(null);
     let seq = 10;
-    vi.mocked(api.appendOps).mockImplementation(async (paneId, ops: CanvasOpInput[]) => {
+    vi.mocked(api.appendOps).mockImplementation(async (delaId, ops: CanvasOpInput[]) => {
       seq += ops.length;
       return {
         currentSeq: seq,
         ops: ops.map((o, i) => ({
           ...o,
           seq: seq - ops.length + i + 1,
-          paneId,
+          delaId,
           actorId: 'u-win',
           createdAt: '2026-12-07T14:00:00Z',
         })) as CanvasOp[],
@@ -148,8 +148,8 @@ describe('DEL 2, 3, 4, 6.3, 7, 10.1, 11 — Studio Redesign, Clean New Photo, Cl
   it('DEL 3, 4, 6.3 & 7: keeps submenus closed by default, supports Mirror/Rotate, clears ALL old edits on new photo, and Clear All preserves photo with Undo/Redo', async () => {
     const oldAssetId = '11111111-1111-4111-8111-111111111111';
     const freshAssetId = '22222222-2222-4222-8222-222222222222';
-    const paneWithEdits: PaneDetail = {
-      id: 'pane-master-1',
+    const delaWithEdits: DelaDetail = {
+      id: 'dela-master-1',
       ownerId: 'u-win',
       title: 'Test Android (OnePlus)',
       kind: 'wallpaper',
@@ -167,7 +167,7 @@ describe('DEL 2, 3, 4, 6.3, 7, 10.1, 11 — Studio Redesign, Clean New Photo, Cl
         {
           seq: 1,
           opId: 'op-1',
-          paneId: 'pane-master-1',
+          delaId: 'dela-master-1',
           actorId: 'u-win',
           clientOpId: 'c-1',
           opType: 'set_background',
@@ -189,7 +189,7 @@ describe('DEL 2, 3, 4, 6.3, 7, 10.1, 11 — Studio Redesign, Clean New Photo, Cl
         {
           seq: 2,
           opId: 'op-2',
-          paneId: 'pane-master-1',
+          delaId: 'dela-master-1',
           actorId: 'u-win',
           clientOpId: 'c-2',
           opType: 'add_object',
@@ -212,7 +212,7 @@ describe('DEL 2, 3, 4, 6.3, 7, 10.1, 11 — Studio Redesign, Clean New Photo, Cl
         {
           seq: 3,
           opId: 'op-3',
-          paneId: 'pane-master-1',
+          delaId: 'dela-master-1',
           actorId: 'u-win',
           clientOpId: 'c-3',
           opType: 'add_object',
@@ -240,7 +240,7 @@ describe('DEL 2, 3, 4, 6.3, 7, 10.1, 11 — Studio Redesign, Clean New Photo, Cl
       ],
     };
 
-    vi.mocked(api.getPane).mockResolvedValue(paneWithEdits);
+    vi.mocked(api.getDela).mockResolvedValue(delaWithEdits);
     vi.mocked(api.uploadAsset).mockResolvedValue({
       id: freshAssetId,
       ownerId: 'u-win',
@@ -255,8 +255,8 @@ describe('DEL 2, 3, 4, 6.3, 7, 10.1, 11 — Studio Redesign, Clean New Photo, Cl
     });
 
     const { container } = render(
-      <PaneStudioView
-        paneId={paneWithEdits.id}
+      <DelaStudioView
+        delaId={delaWithEdits.id}
         userId="u-win"
         recipientFriend={FRIEND_ONEPLUS}
         onBack={() => {}}
@@ -279,7 +279,7 @@ describe('DEL 2, 3, 4, 6.3, 7, 10.1, 11 — Studio Redesign, Clean New Photo, Cl
     fireEvent.click(screen.getByRole('button', { name: /Mirror/i }));
     await waitFor(() => {
       expect(api.appendOps).toHaveBeenLastCalledWith(
-        paneWithEdits.id,
+        delaWithEdits.id,
         expect.arrayContaining([
           expect.objectContaining({
             opType: 'set_background',
@@ -351,9 +351,9 @@ describe('DEL 2, 3, 4, 6.3, 7, 10.1, 11 — Studio Redesign, Clean New Photo, Cl
     });
   });
 
-  it('DEL 10.1: shows discreet green "Pane sent!" toast that auto-dismisses after ~2.5s', async () => {
-    const pane: PaneDetail = {
-      id: 'pane-toast-1',
+  it('DEL 10.1: shows discreet green "Dela sent!" toast that auto-dismisses after ~2.5s', async () => {
+    const dela: DelaDetail = {
+      id: 'dela-toast-1',
       ownerId: 'u-win',
       title: 'Test Android (OnePlus)',
       kind: 'wallpaper',
@@ -369,10 +369,10 @@ describe('DEL 2, 3, 4, 6.3, 7, 10.1, 11 — Studio Redesign, Clean New Photo, Cl
       updatedAt: '2026-12-07T14:00:00Z',
       ops: [],
     };
-    vi.mocked(api.getPane).mockResolvedValue(pane);
-    const sentRes: SendPaneResult = {
+    vi.mocked(api.getDela).mockResolvedValue(dela);
+    const sentRes: SendDelaResult = {
       status: 'sent',
-      paneId: pane.id,
+      delaId: dela.id,
       seq: 1,
       recipientUserId: FRIEND_ONEPLUS.id,
       recipientDisplayName: FRIEND_ONEPLUS.displayName,
@@ -381,18 +381,18 @@ describe('DEL 2, 3, 4, 6.3, 7, 10.1, 11 — Studio Redesign, Clean New Photo, Cl
       requestedApprovalCount: 0,
       devices: [],
     };
-    vi.mocked(api.sendPane).mockResolvedValue(sentRes);
+    vi.mocked(api.sendDela).mockResolvedValue(sentRes);
 
     render(
-      <PaneStudioView
-        paneId={pane.id}
+      <DelaStudioView
+        delaId={dela.id}
         userId="u-win"
         recipientFriend={FRIEND_ONEPLUS}
         onBack={() => {}}
       />,
     );
 
-    const sendBtn = await screen.findByRole('button', { name: /Skicka Pane/i });
+    const sendBtn = await screen.findByRole('button', { name: /Skicka Dela/i });
     vi.useFakeTimers();
 
     await act(async () => {
@@ -401,17 +401,17 @@ describe('DEL 2, 3, 4, 6.3, 7, 10.1, 11 — Studio Redesign, Clean New Photo, Cl
       await Promise.resolve();
     });
 
-    expect(screen.getByText('Pane sent!')).toBeInTheDocument();
+    expect(screen.getByText('Dela sent!')).toBeInTheDocument();
 
     // Auto-dismisses cleanly after 2.5 seconds with no user click required
     await act(async () => {
       vi.advanceTimersByTime(2600);
     });
-    expect(screen.queryByText('Pane sent!')).not.toBeInTheDocument();
+    expect(screen.queryByText('Dela sent!')).not.toBeInTheDocument();
   });
 
   it('DEL 11: exposes all 5 themes (Aurora default, Dark, Light, Neon Pink, Sunset) in Settings and persists selection across restarts', async () => {
-    expect(PANE_THEMES.map((t) => t.id)).toEqual([
+    expect(DELA_THEMES.map((t) => t.id)).toEqual([
       'aurora',
       'dark',
       'light',
@@ -423,7 +423,7 @@ describe('DEL 2, 3, 4, 6.3, 7, 10.1, 11 — Studio Redesign, Clean New Photo, Cl
       user: {
         id: 'u-win',
         username: 'win_tester',
-        email: 'win@pane.test',
+        email: 'win@dela.test',
         displayName: 'Test Windows PC',
         bio: '',
         statusText: '',
@@ -446,7 +446,7 @@ describe('DEL 2, 3, 4, 6.3, 7, 10.1, 11 — Studio Redesign, Clean New Photo, Cl
     render(<ProfileView capabilities={null} />);
 
     // All 5 visual theme cards are rendered in Settings
-    for (const opt of PANE_THEMES) {
+    for (const opt of DELA_THEMES) {
       expect(screen.getByRole('button', { name: new RegExp(opt.label, 'i') })).toBeInTheDocument();
     }
 

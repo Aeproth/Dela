@@ -78,7 +78,7 @@ export function loadFcmAuthConfigFromEnv(
   dataDir?: string,
   opts: { isTestMode?: boolean } = {},
 ): FcmAuthConfig {
-  const disableFlag = env.PANE_DISABLE_FCM?.trim().toLowerCase();
+  const disableFlag = env.DELA_DISABLE_FCM?.trim().toLowerCase();
   if (disableFlag === 'true' || disableFlag === '1') {
     return {
       serviceAccount: null,
@@ -87,7 +87,7 @@ export function loadFcmAuthConfigFromEnv(
     };
   }
 
-  const rawJson = env.PANE_FCM_SERVICE_ACCOUNT_JSON?.trim();
+  const rawJson = env.DELA_FCM_SERVICE_ACCOUNT_JSON?.trim();
   if (rawJson) {
     const sa = parseServiceAccountJson(rawJson);
     if (sa) {
@@ -98,8 +98,8 @@ export function loadFcmAuthConfigFromEnv(
   const candidatePaths: string[] = [];
   // In test mode, NEVER auto-discover host-global GOOGLE_APPLICATION_CREDENTIALS (could point to prod!)
   const envPath = opts.isTestMode
-    ? env.PANE_FCM_SERVICE_ACCOUNT_PATH?.trim()
-    : env.PANE_FCM_SERVICE_ACCOUNT_PATH?.trim() ||
+    ? env.DELA_FCM_SERVICE_ACCOUNT_PATH?.trim()
+    : env.DELA_FCM_SERVICE_ACCOUNT_PATH?.trim() ||
       env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
   if (envPath) {
     candidatePaths.push(envPath);
@@ -121,8 +121,8 @@ export function loadFcmAuthConfigFromEnv(
     }
   }
 
-  const projectId = env.PANE_FCM_PROJECT_ID?.trim() || null;
-  const staticAccessToken = env.PANE_FCM_ACCESS_TOKEN?.trim() || null;
+  const projectId = env.DELA_FCM_PROJECT_ID?.trim() || null;
+  const staticAccessToken = env.DELA_FCM_ACCESS_TOKEN?.trim() || null;
   return {
     serviceAccount: null,
     projectId,

@@ -10,7 +10,7 @@ import {
 import type {
   PlatformCapabilities,
   SharedWallpaperRecord,
-} from '@pane/shared';
+} from '@dela/shared';
 import { api } from '../../lib/api.js';
 import { backgroundSync } from '../../lib/background-sync.js';
 import { getExistingLocalDeviceId } from '../../lib/device.js';
@@ -79,7 +79,7 @@ export function MySharedWallpaperCard({
 
   async function uploadAndSaveWallpaper(
     file: File,
-    sourceLabel: 'imported' | 'personal_canvas' | 'permanent_pane' = 'imported',
+    sourceLabel: 'imported' | 'personal_canvas' | 'permanent_dela' = 'imported',
     autoApplyToDevice = true,
     target: 'both' | 'home' | 'lock' = 'both',
   ) {
@@ -195,7 +195,7 @@ export function MySharedWallpaperCard({
     const localDeviceId = getExistingLocalDeviceId();
     try {
       if (!isNative) {
-        setError('Restoring device wallpaper requires the native Pane app.');
+        setError('Restoring device wallpaper requires the native Dela app.');
         return;
       }
 
@@ -330,7 +330,7 @@ export function MySharedWallpaperCard({
 
   return (
     <section
-      className="pane-card profile-section featured-wallpaper-card"
+      className="dela-card profile-section featured-wallpaper-card"
       aria-label="My Wallpaper"
     >
       <div className="featured-wallpaper-card__header">
@@ -338,12 +338,12 @@ export function MySharedWallpaperCard({
       </div>
 
       {notice && (
-        <div className="pane-alert pane-alert--success" role="status">
+        <div className="dela-alert dela-alert--success" role="status">
           {notice}
         </div>
       )}
       {error && (
-        <div className="pane-alert pane-alert--error" role="alert">
+        <div className="dela-alert dela-alert--error" role="alert">
           {error}
         </div>
       )}
@@ -369,7 +369,7 @@ export function MySharedWallpaperCard({
           <div className="featured-wallpaper-card__primary-actions">
             <button
               type="button"
-              className="pane-button pane-button--secondary"
+              className="dela-button dela-button--secondary"
               disabled={controlsDisabled}
               onClick={() => void handleRestoreWallpaper()}
             >
@@ -377,7 +377,7 @@ export function MySharedWallpaperCard({
             </button>
             <button
               type="button"
-              className="pane-button pane-button--primary"
+              className="dela-button dela-button--primary"
               disabled={controlsDisabled}
               onClick={() => openPickerForTarget('both')}
             >
@@ -389,7 +389,7 @@ export function MySharedWallpaperCard({
             <div className="featured-wallpaper-card__actions">
               <button
                 type="button"
-                className="pane-button pane-button--secondary minimal-sm-btn"
+                className="dela-button dela-button--secondary minimal-sm-btn"
                 disabled={controlsDisabled}
                 onClick={() => openPickerForTarget('home')}
               >
@@ -397,7 +397,7 @@ export function MySharedWallpaperCard({
               </button>
               <button
                 type="button"
-                className="pane-button pane-button--secondary minimal-sm-btn"
+                className="dela-button dela-button--secondary minimal-sm-btn"
                 disabled={controlsDisabled}
                 onClick={() => openPickerForTarget('lock')}
               >
@@ -425,7 +425,7 @@ export function MySharedWallpaperCard({
               {shared && (
                 <button
                   type="button"
-                  className="pane-button pane-button--secondary minimal-sm-btn"
+                  className="dela-button dela-button--secondary minimal-sm-btn"
                   aria-pressed={shared.sharingEnabled}
                   disabled={controlsDisabled}
                   onClick={() => void handleToggleSharing(!shared.sharingEnabled)}
@@ -437,7 +437,7 @@ export function MySharedWallpaperCard({
               {isDesktopNative && (
                 <button
                   type="button"
-                  className="pane-button pane-button--secondary minimal-sm-btn"
+                  className="dela-button dela-button--secondary minimal-sm-btn"
                   disabled={controlsDisabled}
                   onClick={() => void handleImportDesktopWallpaper()}
                 >
@@ -447,7 +447,7 @@ export function MySharedWallpaperCard({
               {shared && (
                 <button
                   type="button"
-                  className="pane-button pane-button--danger minimal-sm-btn"
+                  className="dela-button dela-button--danger minimal-sm-btn"
                   disabled={controlsDisabled}
                   onClick={() => void handleRemove()}
                   aria-label="Remove"

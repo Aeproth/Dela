@@ -6,7 +6,7 @@ import {
   keepTempWallpaperPermanentSchema,
   updateSharedWallpaperSharingSchema,
   upsertSharedWallpaperSchema,
-} from '@pane/shared';
+} from '@dela/shared';
 import type { SurfacePushDispatcher } from '../push/push-transport.js';
 import type { RealtimeWsHub } from '../realtime/ws-hub.js';
 import type { AssetRepository } from '../repositories/asset-repository.js';
@@ -130,8 +130,8 @@ export function registerWallpaperRoutes(
               device: deviceRow,
               ownerUserId: userId,
               grantId: item.grantId ?? '',
-              paneId: item.paneId,
-              seq: item.paneSeq,
+              delaId: item.delaId,
+              seq: item.delaSeq,
               actorId: item.senderUserId ?? userId,
               reason: 'manual_sync',
               debounceMs: 0,
@@ -147,7 +147,7 @@ export function registerWallpaperRoutes(
         }
       }
 
-      // Safely purge replaced asset ONLY if no active temporary wallpaper revert or Pane references it
+      // Safely purge replaced asset ONLY if no active temporary wallpaper revert or Dela references it
       if (previousAssetId) {
         deps.assets.purgeUnreferencedAssets([previousAssetId]);
         if (deps.storage) {

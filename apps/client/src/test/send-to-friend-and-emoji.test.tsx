@@ -2,11 +2,11 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   FriendsOverview,
-  PaneDetail,
+  DelaDetail,
   PublicUserProfile,
-  SendPaneResult,
-} from '@pane/shared';
-import { PaneStudioView } from '../components/studio/PaneStudioView.js';
+  SendDelaResult,
+} from '@dela/shared';
+import { DelaStudioView } from '../components/studio/DelaStudioView.js';
 import { api } from '../lib/api.js';
 import { EMOJI_FONT_FAMILY } from '../lib/canvas-renderer.js';
 import {
@@ -21,12 +21,12 @@ vi.mock('../lib/api.js', () => ({
   api: {
     getFriendsOverview: vi.fn(),
     listTrustGrants: vi.fn(),
-    openPersonalPane: vi.fn(),
-    openFriendPane: vi.fn(),
-    getPane: vi.fn(),
-    listPaneMembers: vi.fn(),
+    openPersonalDela: vi.fn(),
+    openFriendDela: vi.fn(),
+    getDela: vi.fn(),
+    listDelaMembers: vi.fn(),
     appendOps: vi.fn(),
-    sendPane: vi.fn(),
+    sendDela: vi.fn(),
     fetchAssetBlob: vi.fn(),
   },
 }));
@@ -63,10 +63,10 @@ const FRIEND_ALEX: PublicUserProfile = {
   avatarUrl: null,
 };
 
-const PERSONAL_PANE: PaneDetail = {
-  id: 'pane-personal-1',
+const PERSONAL_DELA: DelaDetail = {
+  id: 'dela-personal-1',
   ownerId: 'u-me',
-  title: 'My Pane',
+  title: 'My Dela',
   kind: 'wallpaper',
   wallpaperTarget: 'both',
   backgroundAssetId: null,
@@ -131,15 +131,15 @@ describe('Personal Canvas Send to Friend & Expanded Noto Emoji Picker', () => {
       incomingForMyDevices: [],
       outgoingToFriends: [],
     });
-    vi.mocked(api.getPane).mockResolvedValue(PERSONAL_PANE);
-    vi.mocked(api.listPaneMembers).mockResolvedValue([]);
+    vi.mocked(api.getDela).mockResolvedValue(PERSONAL_DELA);
+    vi.mocked(api.listDelaMembers).mockResolvedValue([]);
     vi.mocked(api.appendOps).mockResolvedValue({ ops: [], currentSeq: 2 });
   });
 
   it('shows both Set My Wallpaper and Send to Friend on personal canvas with explicit recipient confirmation before sending', async () => {
-    const sentResult: SendPaneResult = {
+    const sentResult: SendDelaResult = {
       status: 'sent',
-      paneId: 'pane-shared-maya',
+      delaId: 'dela-shared-maya',
       recipientUserId: 'u-maya',
       recipientDisplayName: 'Maya',
       seq: 3,
@@ -157,13 +157,13 @@ describe('Personal Canvas Send to Friend & Expanded Noto Emoji Picker', () => {
         },
       ],
     };
-    vi.mocked(api.sendPane).mockResolvedValue(sentResult);
+    vi.mocked(api.sendDela).mockResolvedValue(sentResult);
 
     render(
-      <PaneStudioView
-        paneId={PERSONAL_PANE.id}
+      <DelaStudioView
+        delaId={PERSONAL_DELA.id}
         userId="u-me"
-        isPersonalPane={true}
+        isPersonalDela={true}
         onBack={vi.fn()}
       />,
     );
@@ -190,20 +190,20 @@ describe('Personal Canvas Send to Friend & Expanded Noto Emoji Picker', () => {
       screen.getByText(/Sends a separate copy — your personal canvas stays private/i),
     ).toBeInTheDocument();
 
-    // Confirm send -> invokes existing api.sendPane with personal pane ID + recipient friend ID
+    // Confirm send -> invokes existing api.sendDela with personal dela ID + recipient friend ID
     const confirmBtn = screen.getByRole('button', { name: /send to maya/i });
     fireEvent.click(confirmBtn);
 
     await waitFor(() => {
-      expect(api.sendPane).toHaveBeenCalledWith(PERSONAL_PANE.id, 'u-maya');
+      expect(api.sendDela).toHaveBeenCalledWith(PERSONAL_DELA.id, 'u-maya');
     });
-    expect(await screen.findByText('Pane sent!')).toBeInTheDocument();
+    expect(await screen.findByText('Dela sent!')).toBeInTheDocument();
   });
 
   it('provides categorized Unicode emoji library with bilingual search, skin tones, ZWJ support, and Noto font stack', () => {
     expect(EMOJI_CATALOG.length).toBeGreaterThanOrEqual(350);
     expect(EMOJI_CATEGORIES.length).toBe(9);
-    expect(EMOJI_FONT_FAMILY.startsWith('"PaneNotoColorEmoji"')).toBe(true);
+    expect(EMOJI_FONT_FAMILY.startsWith('"DelaNotoColorEmoji"')).toBe(true);
 
     // Bilingual search (English & Swedish)
     expect(searchEmojis('coffee').some((e) => e.emoji === '☕')).toBe(true);
@@ -218,12 +218,12 @@ describe('Personal Canvas Send to Friend & Expanded Noto Emoji Picker', () => {
     expect(applySkinTone({ emoji: '❤️', skinTone: false }, 'dark')).toBe('❤️');
   });
 
-  it('filters emojis, applies skin tones, and inserts ZWJ sequences onto canvas in PaneStudioView', async () => {
+  it('filters emojis, applies skin tones, and inserts ZWJ sequences onto canvas in DelaStudioView', async () => {
     render(
-      <PaneStudioView
-        paneId={PERSONAL_PANE.id}
+      <DelaStudioView
+        delaId={PERSONAL_DELA.id}
         userId="u-me"
-        isPersonalPane={true}
+        isPersonalDela={true}
         onBack={vi.fn()}
       />,
     );

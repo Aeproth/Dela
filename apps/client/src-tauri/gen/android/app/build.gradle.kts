@@ -17,8 +17,8 @@ val tauriProperties = Properties().apply {
 // External release signing configuration (NEVER stored in Git; NEVER silently falls back to debug signing)
 val releaseKeystoreProperties = Properties().apply {
     val candidatePaths = listOfNotNull(
-        System.getenv("PANE_KEYSTORE_PROPERTIES")?.takeIf { it.isNotBlank() }?.let { file(it) },
-        file("${System.getProperty("user.home")}/.pane-keys/keystore.properties"),
+        System.getenv("DELA_KEYSTORE_PROPERTIES")?.takeIf { it.isNotBlank() }?.let { file(it) },
+        file("${System.getProperty("user.home")}/.dela-keys/keystore.properties"),
         file("keystore.properties"),
     )
     val existing = candidatePaths.firstOrNull { it.exists() && it.isFile }
@@ -27,13 +27,13 @@ val releaseKeystoreProperties = Properties().apply {
     }
 }
 
-val releaseStoreFilePath = System.getenv("PANE_RELEASE_STORE_FILE")?.takeIf { it.isNotBlank() }
+val releaseStoreFilePath = System.getenv("DELA_RELEASE_STORE_FILE")?.takeIf { it.isNotBlank() }
     ?: releaseKeystoreProperties.getProperty("storeFile")?.takeIf { it.isNotBlank() }
-val releaseStorePassword = System.getenv("PANE_RELEASE_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val releaseStorePassword = System.getenv("DELA_RELEASE_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
     ?: releaseKeystoreProperties.getProperty("storePassword")?.takeIf { it.isNotBlank() }
-val releaseKeyAlias = System.getenv("PANE_RELEASE_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val releaseKeyAlias = System.getenv("DELA_RELEASE_KEY_ALIAS")?.takeIf { it.isNotBlank() }
     ?: releaseKeystoreProperties.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
-val releaseKeyPassword = System.getenv("PANE_RELEASE_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val releaseKeyPassword = System.getenv("DELA_RELEASE_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
     ?: releaseKeystoreProperties.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
 
 val hasReleaseSigningConfig = releaseStoreFilePath != null &&
@@ -42,22 +42,22 @@ val hasReleaseSigningConfig = releaseStoreFilePath != null &&
     releaseKeyAlias != null &&
     releaseKeyPassword != null
 
-val requireReleaseSigning = (project.findProperty("paneRequireReleaseSigning") as? String)
+val requireReleaseSigning = (project.findProperty("delaRequireReleaseSigning") as? String)
     ?.equals("true", ignoreCase = true) == true ||
-    System.getenv("PANE_REQUIRE_RELEASE_SIGNING")?.equals("true", ignoreCase = true) == true
+    System.getenv("DELA_REQUIRE_RELEASE_SIGNING")?.equals("true", ignoreCase = true) == true
 if (requireReleaseSigning && !hasReleaseSigningConfig) {
     throw GradleException(
         "Google Play release signing keystore is not configured. " +
-            "Run scripts/generate-android-release-keystore.ps1 first or set PANE_KEYSTORE_PROPERTIES."
+            "Run scripts/generate-android-release-keystore.ps1 first or set DELA_KEYSTORE_PROPERTIES."
     )
 }
 
 android {
     compileSdk = 37
-    namespace = "com.pane.app"
+    namespace = "com.dela.app"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
-        applicationId = "com.pane.app"
+        applicationId = "com.dela.app"
         minSdk = 24
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
@@ -104,7 +104,7 @@ android {
             versionNameSuffix = "-test-r8"
             manifestPlaceholders["usesCleartextTraffic"] = "true"
             // Must be non-debuggable so AGP runs full R8 shrinking, optimization, and obfuscation
-            // while remaining debug-signed under `com.pane.app.test` with private LAN cleartext allowed.
+            // while remaining debug-signed under `com.dela.app.test` with private LAN cleartext allowed.
             isDebuggable = false
             isJniDebuggable = false
             isMinifyEnabled = true
@@ -185,23 +185,23 @@ apply(from = file("tauri.build.gradle.kts"))
 
 // Automatically activate Firebase google-services resource generation when google-services.json is placed in app/.
 // Fail-closed test Firebase guardrails:
-// - Production Firebase (`pane-3e545`) is NEVER permitted in `debug` or `testMinified` (`com.pane.app.test`) APKs.
+// - Production Firebase (`dela-3e545`) is NEVER permitted in `debug` or `testMinified` (`com.dela.app.test`) APKs.
 // - A dedicated test Firebase project may optionally be placed in `src/debug/google-services.json`
-//   (and/or `src/testMinified/google-services.json`) ONLY if its package is `com.pane.app.test` and its
-//   project_id is NOT `pane-3e545`.
-val prodFirebaseProjectId = "pane-3e545"
+//   (and/or `src/testMinified/google-services.json`) ONLY if its package is `com.dela.app.test` and its
+//   project_id is NOT `dela-3e545`.
+val prodFirebaseProjectId = "dela-3e545"
 fun validateDedicatedTestGoogleServices(gsFile: java.io.File): Boolean {
     if (!gsFile.exists() || !gsFile.isFile) return false
     val raw = gsFile.readText(Charsets.UTF_8)
     if (raw.contains(prodFirebaseProjectId, ignoreCase = true)) {
         throw GradleException(
             "SAFETY GUARD: ${gsFile.path} references production Firebase project '$prodFirebaseProjectId'. " +
-                "Use a dedicated test Firebase project for com.pane.app.test."
+                "Use a dedicated test Firebase project for com.dela.app.test."
         )
     }
-    if (!raw.contains("\"com.pane.app.test\"")) {
+    if (!raw.contains("\"com.dela.app.test\"")) {
         throw GradleException(
-            "SAFETY GUARD: ${gsFile.path} does not target test package 'com.pane.app.test'."
+            "SAFETY GUARD: ${gsFile.path} does not target test package 'com.dela.app.test'."
         )
     }
     return true

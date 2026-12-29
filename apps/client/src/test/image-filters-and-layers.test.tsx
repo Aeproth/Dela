@@ -6,9 +6,9 @@ import {
   getVisibleCanvasObjects,
   type CanvasOp,
   type ImageFilterSettings,
-  type PaneDetail,
-} from '@pane/shared';
-import { PaneStudioView } from '../components/studio/PaneStudioView.js';
+  type DelaDetail,
+} from '@dela/shared';
+import { DelaStudioView } from '../components/studio/DelaStudioView.js';
 import { api } from '../lib/api.js';
 import {
   DEFAULT_IMAGE_FILTER,
@@ -20,8 +20,8 @@ import {
 vi.mock('../lib/api.js', () => ({
   ApiError: class ApiError extends Error {},
   api: {
-    getPane: vi.fn(),
-    listPaneMembers: vi.fn(),
+    getDela: vi.fn(),
+    listDelaMembers: vi.fn(),
     appendOps: vi.fn(),
     fetchAssetBlob: vi.fn(),
     uploadAsset: vi.fn(),
@@ -108,11 +108,11 @@ describe('DEL 4 — Non-Destructive Image Filters, Export & Layer Ordering', () 
     expect(buildCanvasFilterCss(cool)).toContain('saturate(92%)');
 
     // Render and export with filter -> ctx.filter is applied and reset to 'none', original image untouched
-    const baseState = createEmptyCanvasState('pane-filter-1');
+    const baseState = createEmptyCanvasState('dela-filter-1');
     const state = applyCanvasOp(baseState, {
       seq: 1,
       opId: 'op-bg-1',
-      paneId: 'pane-filter-1',
+      delaId: 'dela-filter-1',
       actorId: 'u-1',
       clientOpId: 'c-bg-1',
       opType: 'set_background',
@@ -140,11 +140,11 @@ describe('DEL 4 — Non-Destructive Image Filters, Export & Layer Ordering', () 
   });
 
   it('orders visible canvas objects cleanly by zIndex for layer management', () => {
-    let state = createEmptyCanvasState('pane-layer-1');
+    let state = createEmptyCanvasState('dela-layer-1');
     const addA: CanvasOp = {
       seq: 1,
       opId: 'op-a',
-      paneId: 'pane-layer-1',
+      delaId: 'dela-layer-1',
       actorId: 'u-1',
       clientOpId: 'c-a',
       opType: 'add_object',
@@ -167,7 +167,7 @@ describe('DEL 4 — Non-Destructive Image Filters, Export & Layer Ordering', () 
     const addB: CanvasOp = {
       seq: 2,
       opId: 'op-b',
-      paneId: 'pane-layer-1',
+      delaId: 'dela-layer-1',
       actorId: 'u-1',
       clientOpId: 'c-b',
       opType: 'add_object',
@@ -194,7 +194,7 @@ describe('DEL 4 — Non-Destructive Image Filters, Export & Layer Ordering', () 
     state = applyCanvasOp(state, {
       seq: 3,
       opId: 'op-z',
-      paneId: 'pane-layer-1',
+      delaId: 'dela-layer-1',
       actorId: 'u-1',
       clientOpId: 'c-z',
       opType: 'update_object',
@@ -205,10 +205,10 @@ describe('DEL 4 — Non-Destructive Image Filters, Export & Layer Ordering', () 
     expect(getVisibleCanvasObjects(state).map((o) => o.id)).toEqual(['obj-b', 'obj-a']);
   });
 
-  it('applies non-destructive filters in PaneStudioView and supports Undo/Redo without modifying original assetId', async () => {
+  it('applies non-destructive filters in DelaStudioView and supports Undo/Redo without modifying original assetId', async () => {
     const assetId = '22222222-2222-2222-2222-222222222222';
-    const pane: PaneDetail = {
-      id: 'pane-ui-filter',
+    const dela: DelaDetail = {
+      id: 'dela-ui-filter',
       ownerId: 'u-1',
       title: 'Filtered Photo',
       kind: 'wallpaper',
@@ -224,20 +224,20 @@ describe('DEL 4 — Non-Destructive Image Filters, Export & Layer Ordering', () 
       updatedAt: '2026-12-05T00:00:00Z',
       ops: [],
     };
-    vi.mocked(api.getPane).mockResolvedValue(pane);
-    vi.mocked(api.listPaneMembers).mockResolvedValue([]);
+    vi.mocked(api.getDela).mockResolvedValue(dela);
+    vi.mocked(api.listDelaMembers).mockResolvedValue([]);
     vi.mocked(api.appendOps).mockImplementation(async (_id, ops) => ({
       ops: ops.map((o, i) => ({
         ...o,
         seq: i + 2,
-        paneId: pane.id,
+        delaId: dela.id,
         actorId: 'u-1',
         createdAt: '2026-12-05T00:00:01Z',
       })) as CanvasOp[],
       currentSeq: 2,
     }));
 
-    render(<PaneStudioView paneId={pane.id} userId="u-1" onBack={() => {}} />);
+    render(<DelaStudioView delaId={dela.id} userId="u-1" onBack={() => {}} />);
 
     const filtersBtn = await screen.findByRole('button', { name: /Filters/i });
     fireEvent.click(filtersBtn);
@@ -246,7 +246,7 @@ describe('DEL 4 — Non-Destructive Image Filters, Export & Layer Ordering', () 
 
     await waitFor(() => {
       expect(api.appendOps).toHaveBeenCalledWith(
-        pane.id,
+        dela.id,
         expect.arrayContaining([
           expect.objectContaining({
             opType: 'set_background',
@@ -263,7 +263,7 @@ describe('DEL 4 — Non-Destructive Image Filters, Export & Layer Ordering', () 
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     await waitFor(() => {
       expect(api.appendOps).toHaveBeenLastCalledWith(
-        pane.id,
+        dela.id,
         expect.arrayContaining([
           expect.objectContaining({
             opType: 'set_background',
@@ -277,9 +277,9 @@ describe('DEL 4 — Non-Destructive Image Filters, Export & Layer Ordering', () 
     });
   });
 
-  it('adjusts brush opacity slider in PaneStudioView and preserves stroke opacity on render and persistence', async () => {
-    const pane: PaneDetail = {
-      id: 'pane-ui-opacity',
+  it('adjusts brush opacity slider in DelaStudioView and preserves stroke opacity on render and persistence', async () => {
+    const dela: DelaDetail = {
+      id: 'dela-ui-opacity',
       ownerId: 'u-1',
       title: 'Opacity Canvas',
       kind: 'blank',
@@ -295,13 +295,13 @@ describe('DEL 4 — Non-Destructive Image Filters, Export & Layer Ordering', () 
       updatedAt: '2026-12-05T00:00:00Z',
       ops: [],
     };
-    vi.mocked(api.getPane).mockResolvedValue(pane);
-    vi.mocked(api.listPaneMembers).mockResolvedValue([]);
+    vi.mocked(api.getDela).mockResolvedValue(dela);
+    vi.mocked(api.listDelaMembers).mockResolvedValue([]);
     vi.mocked(api.appendOps).mockImplementation(async (_id, ops) => ({
       ops: ops.map((o, i) => ({
         ...o,
         seq: i + 1,
-        paneId: pane.id,
+        delaId: dela.id,
         actorId: 'u-1',
         createdAt: '2026-12-05T00:00:01Z',
       })) as CanvasOp[],
@@ -309,7 +309,7 @@ describe('DEL 4 — Non-Destructive Image Filters, Export & Layer Ordering', () 
     }));
 
     const { container } = render(
-      <PaneStudioView paneId={pane.id} userId="u-1" onBack={() => {}} />,
+      <DelaStudioView delaId={dela.id} userId="u-1" onBack={() => {}} />,
     );
 
     fireEvent.click(await screen.findByRole('button', { name: 'Draw tool' }));
@@ -341,7 +341,7 @@ describe('DEL 4 — Non-Destructive Image Filters, Export & Layer Ordering', () 
 
     await waitFor(() => {
       expect(api.appendOps).toHaveBeenCalledWith(
-        pane.id,
+        dela.id,
         expect.arrayContaining([
           expect.objectContaining({
             opType: 'add_object',

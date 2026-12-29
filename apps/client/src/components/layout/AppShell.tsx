@@ -10,11 +10,11 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import type { PlatformCapabilities, UserProfile } from '@pane/shared';
+import type { PlatformCapabilities, UserProfile } from '@dela/shared';
 import type { RealtimeStatus } from '../../lib/realtime.js';
 import { useAuthenticatedImage } from '../../lib/use-auth-image.js';
 
-export type NavTab = 'panes' | 'friends' | 'notes' | 'profile';
+export type NavTab = 'delas' | 'friends' | 'notes' | 'profile';
 
 interface AppShellProps {
   activeTab: NavTab;
@@ -30,7 +30,7 @@ interface AppShellProps {
 }
 
 const TAB_META: Record<NavTab, { label: string; title: string }> = {
-  panes: { label: 'Panes', title: 'Shared Panes' },
+  delas: { label: 'Delas', title: 'Shared Delas' },
   friends: { label: 'Friends', title: 'Friends & Permissions' },
   notes: { label: 'Notes', title: 'Sticky Notes' },
   profile: { label: 'Profile', title: 'Profile & Device' },
@@ -59,18 +59,18 @@ export function AppShell({
             <div className="brand-mark" aria-hidden="true">
               <Layers size={18} strokeWidth={2} />
             </div>
-            <span className="sidebar-title">Pane</span>
+            <span className="sidebar-title">Dela</span>
           </div>
 
           <nav className="nav-list">
             <button
               type="button"
               className="nav-item"
-              aria-current={activeTab === 'panes' ? 'page' : undefined}
-              onClick={() => onSelectTab('panes')}
+              aria-current={activeTab === 'delas' ? 'page' : undefined}
+              onClick={() => onSelectTab('delas')}
             >
               <Layers size={18} strokeWidth={1.8} />
-              <span>Panes</span>
+              <span>Delas</span>
             </button>
 
             <button
@@ -158,10 +158,10 @@ export function AppShell({
             <span
               className={
                 realtimeStatus === 'connected'
-                  ? 'pane-badge pane-badge--green'
+                  ? 'dela-badge dela-badge--green'
                   : realtimeStatus === 'offline'
-                    ? 'pane-badge pane-badge--amber'
-                    : 'pane-badge pane-badge--neutral'
+                    ? 'dela-badge dela-badge--amber'
+                    : 'dela-badge dela-badge--neutral'
               }
             >
               {realtimeStatus === 'connected' ? (
@@ -183,8 +183,8 @@ export function AppShell({
               <span
                 className={
                   capabilities.runtime === 'tauri-native'
-                    ? 'pane-badge pane-badge--green'
-                    : 'pane-badge pane-badge--neutral'
+                    ? 'dela-badge dela-badge--green'
+                    : 'dela-badge dela-badge--neutral'
                 }
                 title={capabilities.wallpaperLimitationNote ?? 'Native desktop integration ready'}
               >
@@ -197,7 +197,7 @@ export function AppShell({
 
             <button
               type="button"
-              className="pane-button pane-button--ghost"
+              className="dela-button dela-button--ghost"
               style={{ width: 38, height: 38, padding: 0 }}
               onClick={onToggleTheme}
               aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} appearance`}

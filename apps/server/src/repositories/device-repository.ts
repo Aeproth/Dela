@@ -9,8 +9,8 @@ import type {
   PushProvider,
   RegisterDeviceInput,
   WallpaperTarget,
-} from '@pane/shared';
-import type { PaneDatabase } from '../db/database.js';
+} from '@dela/shared';
+import type { DelaDatabase } from '../db/database.js';
 
 export interface DeviceRow {
   id: string;
@@ -33,7 +33,7 @@ export interface DeviceRow {
 
 interface SyncStateRow {
   device_id: string;
-  pane_id: string;
+  dela_id: string;
   last_applied_seq: number;
   last_applied_at: string | null;
   status: DeviceSyncStatus;
@@ -43,8 +43,8 @@ interface SyncStateRow {
 
 interface PendingSyncJoinedRow {
   grant_id: string;
-  pane_id: string;
-  pane_title: string;
+  dela_id: string;
+  dela_title: string;
   grantee_user_id: string;
   grantee_display_name: string;
   current_seq: number;
@@ -87,7 +87,7 @@ export function toDeviceRecord(row: DeviceRow): DeviceRecord {
 export function toDeviceSyncStateRecord(row: SyncStateRow): DeviceSyncStateRecord {
   return {
     deviceId: row.device_id,
-    paneId: row.pane_id,
+    delaId: row.dela_id,
     lastAppliedSeq: row.last_applied_seq,
     lastAppliedAt: row.last_applied_at,
     status: row.status,
@@ -97,7 +97,7 @@ export function toDeviceSyncStateRecord(row: SyncStateRow): DeviceSyncStateRecor
 }
 
 export class DeviceRepository {
-  constructor(private readonly db: PaneDatabase) {}
+  constructor(private readonly db: DelaDatabase) {}
 
   public findRawById(deviceId: string): DeviceRow | null {
     const row = this.db.sqlite
@@ -511,12 +511,12 @@ export class DeviceRepository {
     };
   }
 
-  public markPendingSync(deviceId: string, paneId: string): string {
+  public markPendingSync(deviceId: string, delaId: string): string {
     const existing = this.db.sqlite
       .prepare(
-        'SELECT last_applied_seq, last_applied_at, updated_at FROM device_sync_state WHERE device_id = ? AND pane_id = ?',
+        'SELECT last_applied_seq, last_applied_at, updated_at FROM device_sync_state WHERE device_id = ? AND dela_id = ?',
       )
-      .get(deviceId, paneId) as
+      .get(deviceId, delaId) as
       | { last_applied_seq: number; last_applied_at: string | null; updated_at: string }
       | undefined;
 
@@ -533,18 +533,18 @@ export class DeviceRepository {
       this.db.sqlite
         .prepare(
           `INSERT INTO device_sync_state (
-             device_id, pane_id, last_applied_seq, last_applied_at, status, last_error, updated_at
+             device_id, dela_id, last_applied_seq, last_applied_at, status, last_error, updated_at
            ) VALUES (?, ?, 0, NULL, 'pending', NULL, ?)`,
         )
-        .run(deviceId, paneId, now);
+        .run(deviceId, delaId, now);
     } else {
       this.db.sqlite
         .prepare(
           `UPDATE device_sync_state
            SET status = 'pending', updated_at = ?
-           WHERE device_id = ? AND pane_id = ?`,
+           WHERE device_id = ? AND dela_id = ?`,
         )
-        .run(now, deviceId, paneId);
+        .run(now, deviceId, delaId);
     }
     return now;
   }
@@ -564,9 +564,9 @@ export class DeviceRepository {
     const now = new Date().toISOString();
     const existing = this.db.sqlite
       .prepare(
-        'SELECT * FROM device_sync_state WHERE device_id = ? AND pane_id = ?',
+        'SELECT * FROM device_sync_state WHERE device_id = ? AND dela_id = ?',
       )
-      .get(deviceId, input.paneId) as SyncStateRow | undefined;
+      .get(deviceId, input.delaId) as SyncStateRow | undefined;
 
     // Stage 3: When a device holds back a temporary wallpaper because no original backup is
     // saved yet (`missing_original`), keep `device_sync_state.status = 'pending'` so the
@@ -591,9 +591,9 @@ export class DeviceRepository {
           ? (input.errorMessage ?? 'Sync error')
           : null;
 
-    // Race-safe ack (H-03): if a newer Send Pane marked 'pending' while this device was still
+    // Race-safe ack (H-03): if a newer Send Dela marked 'pending' while this device was still
     // rendering an older syncMarker, keep status='pending' and preserve the newer updated_at marker
-    // even for stale 'error' acks so an older failure can never drop a newer queued Pane!
+    // even for stale 'error' acks so an older failure can never drop a newer queued Dela!
     const newerPendingArrived =
       (normalizedInputStatus === 'synced' || normalizedInputStatus === 'error') &&
       Boolean(input.syncMarker) &&
@@ -612,10 +612,10 @@ export class DeviceRepository {
       this.db.sqlite
         .prepare(
           `INSERT INTO device_sync_state (
-             device_id, pane_id, last_applied_seq, last_applied_at, status, last_error, updated_at
+             device_id, dela_id, last_applied_seq, last_applied_at, status, last_error, updated_at
            ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(deviceId, input.paneId, nextSeq, appliedAt, effectiveStatus, errMsg, effectiveUpdatedAt);
+        .run(deviceId, input.delaId, nextSeq, appliedAt, effectiveStatus, errMsg, effectiveUpdatedAt);
     } else {
       this.db.sqlite
         .prepare(
@@ -625,31 +625,31 @@ export class DeviceRepository {
                status = ?,
                last_error = ?,
                updated_at = ?
-           WHERE device_id = ? AND pane_id = ?`,
+           WHERE device_id = ? AND dela_id = ?`,
         )
-        .run(nextSeq, appliedAt, effectiveStatus, errMsg, effectiveUpdatedAt, deviceId, input.paneId);
+        .run(nextSeq, appliedAt, effectiveStatus, errMsg, effectiveUpdatedAt, deviceId, input.delaId);
     }
 
     this.touchLastSeen(deviceId, ownerUserId);
 
     const row = this.db.sqlite
       .prepare(
-        'SELECT * FROM device_sync_state WHERE device_id = ? AND pane_id = ?',
+        'SELECT * FROM device_sync_state WHERE device_id = ? AND dela_id = ?',
       )
-      .get(deviceId, input.paneId) as unknown as SyncStateRow;
+      .get(deviceId, input.delaId) as unknown as SyncStateRow;
 
     return { ok: true, syncState: toDeviceSyncStateRecord(row) };
   }
 
   public getSyncState(
     deviceId: string,
-    paneId: string,
+    delaId: string,
   ): DeviceSyncStateRecord | null {
     const row = this.db.sqlite
       .prepare(
-        'SELECT * FROM device_sync_state WHERE device_id = ? AND pane_id = ?',
+        'SELECT * FROM device_sync_state WHERE device_id = ? AND dela_id = ?',
       )
-      .get(deviceId, paneId) as SyncStateRow | undefined;
+      .get(deviceId, delaId) as SyncStateRow | undefined;
     return row ? toDeviceSyncStateRecord(row) : null;
   }
 
@@ -662,12 +662,12 @@ export class DeviceRepository {
          WHERE status = 'pending'
            AND device_id IN (SELECT id FROM devices WHERE user_id = ?)
            AND (
-             pane_id IN (
-               SELECT linked_pane_id FROM device_trust_grants
-               WHERE owner_user_id = ? AND grantee_user_id = ? AND linked_pane_id IS NOT NULL
+             dela_id IN (
+               SELECT linked_dela_id FROM device_trust_grants
+               WHERE owner_user_id = ? AND grantee_user_id = ? AND linked_dela_id IS NOT NULL
              )
-             OR pane_id IN (
-               SELECT pane_id FROM temporary_wallpapers
+             OR dela_id IN (
+               SELECT dela_id FROM temporary_wallpapers
                WHERE recipient_user_id = ? AND sender_user_id = ? AND status IN ('pending','declined')
              )
            )`,
@@ -680,7 +680,7 @@ export class DeviceRepository {
     deviceId: string,
     ownerUserId: string,
     granteeUserId: string,
-    linkedPaneId?: string | null,
+    linkedDelaId?: string | null,
   ): number {
     const now = new Date().toISOString();
     const res = this.db.sqlite
@@ -690,9 +690,9 @@ export class DeviceRepository {
          WHERE device_id = ?
            AND status = 'pending'
            AND (
-             (? IS NOT NULL AND pane_id = ?)
-             OR pane_id IN (
-               SELECT pane_id FROM temporary_wallpapers
+             (? IS NOT NULL AND dela_id = ?)
+             OR dela_id IN (
+               SELECT dela_id FROM temporary_wallpapers
                WHERE device_id = ? AND recipient_user_id = ? AND sender_user_id = ?
                  AND status IN ('pending','declined')
              )
@@ -701,8 +701,8 @@ export class DeviceRepository {
       .run(
         now,
         deviceId,
-        linkedPaneId ?? null,
-        linkedPaneId ?? null,
+        linkedDelaId ?? null,
+        linkedDelaId ?? null,
         deviceId,
         ownerUserId,
         granteeUserId,
@@ -711,7 +711,7 @@ export class DeviceRepository {
   }
 
   /**
-   * Returns coalesced pending surface updates explicitly sent via Send Pane
+   * Returns coalesced pending surface updates explicitly sent via Send Dela
    * for an online or offline-recovering device.
    * Drawing/editing alone NEVER marks device_sync_state as 'pending'.
    * Strictly enforces active grant + accepted non-blocked friendship + active pair sharing permission.
@@ -731,8 +731,8 @@ export class DeviceRepository {
     const rows = this.db.sqlite
       .prepare(
         `SELECT g.id AS grant_id,
-                p.id AS pane_id,
-                p.title AS pane_title,
+                p.id AS dela_id,
+                p.title AS dela_title,
                 g.grantee_user_id,
                 u.display_name AS grantee_display_name,
                 p.current_seq,
@@ -745,14 +745,14 @@ export class DeviceRepository {
                 d.debounce_ms
          FROM device_trust_grants g
          JOIN devices d ON d.id = g.device_id
-         JOIN panes p ON p.id = g.linked_pane_id
+         JOIN delas p ON p.id = g.linked_dela_id
          JOIN users u ON u.id = g.grantee_user_id
-         JOIN pane_members pm_grantee
-           ON pm_grantee.pane_id = g.linked_pane_id
+         JOIN dela_members pm_grantee
+           ON pm_grantee.dela_id = g.linked_dela_id
           AND pm_grantee.user_id = g.grantee_user_id
           AND (pm_grantee.role = 'owner' OR (pm_grantee.role = 'editor' AND pm_grantee.can_change_wallpaper = 1))
-         JOIN pane_members pm_owner
-           ON pm_owner.pane_id = g.linked_pane_id
+         JOIN dela_members pm_owner
+           ON pm_owner.dela_id = g.linked_dela_id
           AND pm_owner.user_id = g.owner_user_id
          JOIN friendships f
            ON f.status = 'accepted'
@@ -764,14 +764,14 @@ export class DeviceRepository {
            ON fwp.owner_user_id = g.owner_user_id
           AND fwp.friend_user_id = g.grantee_user_id
          JOIN device_sync_state s
-           ON s.device_id = g.device_id AND s.pane_id = g.linked_pane_id
+           ON s.device_id = g.device_id AND s.dela_id = g.linked_dela_id
          LEFT JOIN (
-           SELECT device_id, pane_id, MAX(version) AS max_pending_version
+           SELECT device_id, dela_id, MAX(version) AS max_pending_version
            FROM temporary_wallpapers
            WHERE status = 'pending'
-           GROUP BY device_id, pane_id
+           GROUP BY device_id, dela_id
          ) twm
-           ON twm.device_id = g.device_id AND twm.pane_id = g.linked_pane_id
+           ON twm.device_id = g.device_id AND twm.dela_id = g.linked_dela_id
          WHERE g.device_id = ?
            AND g.owner_user_id = ?
            AND g.status = 'active'
@@ -799,11 +799,11 @@ export class DeviceRepository {
               .prepare(
                 `SELECT id, version, original_asset_id, original_wallpaper_version, duration_ms, created_at, revert_at
                  FROM temporary_wallpapers
-                 WHERE device_id = ? AND pane_id = ? AND status = 'pending'
+                 WHERE device_id = ? AND dela_id = ? AND status = 'pending'
                  ORDER BY version DESC
                  LIMIT 1`,
               )
-              .get(deviceId, r.pane_id) as
+              .get(deviceId, r.dela_id) as
               | {
                   id: string;
                   version: number;
@@ -834,9 +834,9 @@ export class DeviceRepository {
             .prepare(
               `UPDATE device_sync_state
                SET status = 'synced', updated_at = ?
-               WHERE device_id = ? AND pane_id = ? AND status = 'pending'`,
+               WHERE device_id = ? AND dela_id = ? AND status = 'pending'`,
             )
-            .run(nowIso, deviceId, r.pane_id);
+            .run(nowIso, deviceId, r.dela_id);
           continue;
         }
       } else {
@@ -844,28 +844,28 @@ export class DeviceRepository {
         // this send was ALREADY finalized (declined, expired, reverted, superseded, kept_permanent).
         const latestFinalized = this.db.sqlite
           .prepare(
-            `SELECT id, status, pane_seq, updated_at
+            `SELECT id, status, dela_seq, updated_at
              FROM temporary_wallpapers
-             WHERE device_id = ? AND pane_id = ?
+             WHERE device_id = ? AND dela_id = ?
              ORDER BY version DESC
              LIMIT 1`,
           )
-          .get(deviceId, r.pane_id) as
-          | { id: string; status: string; pane_seq: number; updated_at: string }
+          .get(deviceId, r.dela_id) as
+          | { id: string; status: string; dela_seq: number; updated_at: string }
           | undefined;
         if (
           latestFinalized &&
           latestFinalized.status !== 'pending' &&
-          latestFinalized.pane_seq >= r.current_seq &&
+          latestFinalized.dela_seq >= r.current_seq &&
           Date.parse(latestFinalized.updated_at) >= Date.parse(r.sync_updated_at)
         ) {
           this.db.sqlite
             .prepare(
               `UPDATE device_sync_state
                SET status = 'synced', updated_at = ?
-               WHERE device_id = ? AND pane_id = ? AND status = 'pending'`,
+               WHERE device_id = ? AND dela_id = ? AND status = 'pending'`,
             )
-            .run(nowIso, deviceId, r.pane_id);
+            .run(nowIso, deviceId, r.dela_id);
           continue;
         }
       }
@@ -879,8 +879,8 @@ export class DeviceRepository {
 
       out.push({
         grantId: r.grant_id,
-        paneId: r.pane_id,
-        paneTitle: r.pane_title,
+        delaId: r.dela_id,
+        delaTitle: r.dela_title,
         granteeUserId: r.grantee_user_id,
         granteeDisplayName: r.grantee_display_name,
         currentSeq: r.current_seq,
@@ -891,7 +891,7 @@ export class DeviceRepository {
         debounceMs: r.debounce_ms,
         forceApply: r.sync_status === 'pending',
         pendingUpdatedAt: r.sync_updated_at,
-        deliveryId: latestPending?.id ?? `${r.pane_id}:${r.current_seq}:${r.sync_updated_at}`,
+        deliveryId: latestPending?.id ?? `${r.dela_id}:${r.current_seq}:${r.sync_updated_at}`,
         tempWallpaperId: latestPending?.id ?? null,
         tempWallpaperVersion: latestPending?.version ?? null,
         originalAssetId: latestPending?.original_asset_id ?? null,

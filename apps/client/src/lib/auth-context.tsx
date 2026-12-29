@@ -4,7 +4,7 @@ import type {
   RegisterInput,
   UpdateProfileInput,
   UserProfile,
-} from '@pane/shared';
+} from '@dela/shared';
 import {
   api,
   clearLocalAuthSession,
@@ -38,7 +38,7 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
-const CSP_BOOTSTRAP_RELOAD_KEY = 'pane.csp.bootstrap.reloaded';
+const CSP_BOOTSTRAP_RELOAD_KEY = 'dela.csp.bootstrap.reloaded';
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);

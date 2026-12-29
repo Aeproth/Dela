@@ -36,7 +36,7 @@ describe('canvas-reducer', () => {
       {
         seq: 1,
         opId: 'op-1',
-        paneId: 'pane-1',
+        delaId: 'dela-1',
         actorId: 'user-a',
         clientOpId: 'c-1',
         opType: 'add_object',
@@ -47,7 +47,7 @@ describe('canvas-reducer', () => {
       {
         seq: 2,
         opId: 'op-2',
-        paneId: 'pane-1',
+        delaId: 'dela-1',
         actorId: 'user-b',
         clientOpId: 'c-2',
         opType: 'add_object',
@@ -59,7 +59,7 @@ describe('canvas-reducer', () => {
       {
         seq: 3,
         opId: 'op-3',
-        paneId: 'pane-1',
+        delaId: 'dela-1',
         actorId: 'user-a',
         clientOpId: 'c-3',
         opType: 'delete_object',
@@ -69,17 +69,17 @@ describe('canvas-reducer', () => {
       },
     ];
 
-    const afterUndo = reduceCanvasOps('pane-1', ops);
+    const afterUndo = reduceCanvasOps('dela-1', ops);
     expect(afterUndo.lastSeq).toBe(3);
     expect(getVisibleCanvasObjects(afterUndo).map((o) => o.id)).toEqual(['obj-b']);
 
     // User A redoes via forward restore_object op
-    const afterRedo = reduceCanvasOps('pane-1', [
+    const afterRedo = reduceCanvasOps('dela-1', [
       ...ops,
       {
         seq: 4,
         opId: 'op-4',
-        paneId: 'pane-1',
+        delaId: 'dela-1',
         actorId: 'user-a',
         clientOpId: 'c-4',
         opType: 'restore_object',

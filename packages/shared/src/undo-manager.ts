@@ -95,7 +95,7 @@ export function canRedo(history: UndoHistoryState): boolean {
 }
 
 interface BuildOpParams {
-  paneId: string;
+  delaId: string;
   actorId: string;
   createId: () => string;
   now?: string;
@@ -109,7 +109,7 @@ function makeOp(
 ): CanvasOp {
   return {
     opId: params.createId(),
-    paneId: params.paneId,
+    delaId: params.delaId,
     actorId: params.actorId,
     clientOpId: params.createId(),
     opType,

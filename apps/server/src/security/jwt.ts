@@ -162,7 +162,7 @@ function deriveRefreshRecoveryKey(
   // HKDF-SHA256 using rawParentToken (never persisted on disk) as IKM, serverSecret as salt,
   // and strict domain + row-binding info so a DB dump + secret leak still cannot decrypt the successor.
   const info = Buffer.from(
-    `pane-refresh-recovery-key-v1:${ctx.oldTokenId}:${ctx.sessionId}:${ctx.deviceId}`,
+    `dela-refresh-recovery-key-v1:${ctx.oldTokenId}:${ctx.sessionId}:${ctx.deviceId}`,
     'utf8',
   );
   const derived = crypto.hkdfSync(

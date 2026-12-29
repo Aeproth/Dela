@@ -3,14 +3,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 import {
   ApnsAuthProvider,
   type ApnsHttp2RequestParams,
   type ApnsHttp2Response,
 } from '../src/push/apns-provider.js';
 
-const servers: BuiltPaneServer[] = [];
+const servers: BuiltDelaServer[] = [];
 const tempDirs: string[] = [];
 
 afterEach(async () => {
@@ -44,7 +44,7 @@ interface RecordedApns {
 }
 
 async function registerUser(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   username: string,
   displayName: string,
 ) {
@@ -53,7 +53,7 @@ async function registerUser(
     url: '/api/auth/register',
     payload: {
       username,
-      email: `${username}@pane.test`,
+      email: `${username}@dela.test`,
       password: 'strongpassword123',
       displayName,
       acceptTerms: true,
@@ -67,7 +67,7 @@ async function registerUser(
 }
 
 async function makeFriends(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   tokenA: string,
   userIdB: string,
   tokenB: string,
@@ -91,7 +91,7 @@ async function makeFriends(
 describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, APNs HTTP/2 & WidgetKit Push', () => {
   it('sends data-only HIGH-priority FCM wakeups with deliveryId/durationMs (zero senderName leak) and downgrades silent revocations to NORMAL', async () => {
     const fcmCalls: RecordedFcm[] = [];
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-bg-fcm-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-bg-fcm-'));
     tempDirs.push(dir);
 
     const mockFetch: typeof fetch = async (_input, init) => {
@@ -100,7 +100,7 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
         rawBody,
         body: JSON.parse(rawBody) as RecordedFcm['body'],
       });
-      return new Response(JSON.stringify({ name: 'projects/pane-test/messages/m1' }), {
+      return new Response(JSON.stringify({ name: 'projects/dela-test/messages/m1' }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -110,11 +110,11 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
       host: '127.0.0.1',
       port: 0,
       dataDir: dir,
-      dbPath: path.join(dir, 'pane.db'),
+      dbPath: path.join(dir, 'dela.db'),
       uploadsDir: path.join(dir, 'uploads'),
       isProduction: false,
       fcmAuth: {
-        projectId: 'pane-test-proj',
+        projectId: 'dela-test-proj',
         staticAccessToken: 'test-fcm-bearer',
         fetchImpl: mockFetch,
       },
@@ -143,18 +143,18 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
     });
     expect(devRes.statusCode).toBe(200);
 
-    const paneRes = await server.app.inject({
+    const delaRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${erik.user.id}`,
+      url: `/api/delas/with-friend/${erik.user.id}`,
       headers: { Authorization: `Bearer ${anna.tokens.accessToken}` },
     });
-    expect(paneRes.statusCode).toBe(200);
-    const paneId = (paneRes.json() as { pane: { id: string } }).pane.id;
+    expect(delaRes.statusCode).toBe(200);
+    const delaId = (delaRes.json() as { dela: { id: string } }).dela.id;
 
     // Non-production test TTL override: 2 minutes (120_000 ms)
     const sendRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { Authorization: `Bearer ${anna.tokens.accessToken}` },
       payload: {
         recipientUserId: erik.user.id,
@@ -201,7 +201,7 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
       url: '/api/devices/dev-erik-oneplus/sync-ack',
       headers: { Authorization: `Bearer ${erik.tokens.accessToken}` },
       payload: {
-        paneId,
+        delaId,
         appliedSeq: 1,
         status: 'synced',
         tempWallpaperId: tempId,
@@ -222,7 +222,7 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
     // Idempotent duplicate send with same idempotencyKey MUST NOT create duplicate FCM wakeups
     const dupRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { Authorization: `Bearer ${anna.tokens.accessToken}` },
       payload: {
         recipientUserId: erik.user.id,
@@ -247,14 +247,14 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
   });
 
   it('strictly ignores client durationMs override in production and enforces 24-hour TTL', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-bg-prod-ttl-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-bg-prod-ttl-'));
     tempDirs.push(dir);
 
     const server = await buildApp({
       host: '127.0.0.1',
       port: 0,
       dataDir: dir,
-      dbPath: path.join(dir, 'pane.db'),
+      dbPath: path.join(dir, 'dela.db'),
       uploadsDir: path.join(dir, 'uploads'),
       isProduction: true,
     });
@@ -280,17 +280,17 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
       },
     });
 
-    const paneRes = await server.app.inject({
+    const delaRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${erik.user.id}`,
+      url: `/api/delas/with-friend/${erik.user.id}`,
       headers: { Authorization: `Bearer ${anna.tokens.accessToken}` },
     });
-    const paneId = (paneRes.json() as { pane: { id: string } }).pane.id;
+    const delaId = (delaRes.json() as { dela: { id: string } }).dela.id;
 
     // Attempt 15-second override in production -> MUST be ignored and clamped to 24h (86_400_000 ms)
     const sendRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { Authorization: `Bearer ${anna.tokens.accessToken}` },
       payload: {
         recipientUserId: erik.user.id,
@@ -323,7 +323,7 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
     const authProvider = new ApnsAuthProvider({
       keyId: 'KEY1234567',
       teamId: 'TEAM890123',
-      bundleId: 'com.pane.app',
+      bundleId: 'com.dela.app',
       privateKey,
       useSandbox: true,
       nowMs: () => fakeNow,
@@ -360,19 +360,19 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
     let widgetStatusOverride = 200;
     let alertStatusOverride = 200;
 
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-bg-apns-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-bg-apns-'));
     tempDirs.push(dir);
 
     const server = await buildApp({
       host: '127.0.0.1',
       port: 0,
       dataDir: dir,
-      dbPath: path.join(dir, 'pane.db'),
+      dbPath: path.join(dir, 'dela.db'),
       uploadsDir: path.join(dir, 'uploads'),
       apnsAuth: {
         keyId: 'KEY1234567',
         teamId: 'TEAM890123',
-        bundleId: 'com.pane.app',
+        bundleId: 'com.dela.app',
         privateKey,
         useSandbox: true,
         http2RequestImpl: async (params): Promise<ApnsHttp2Response> => {
@@ -443,17 +443,17 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
       true,
     );
 
-    const paneRes = await server.app.inject({
+    const delaRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${erik.user.id}`,
+      url: `/api/delas/with-friend/${erik.user.id}`,
       headers: { Authorization: `Bearer ${anna.tokens.accessToken}` },
     });
-    const paneId = (paneRes.json() as { pane: { id: string } }).pane.id;
+    const delaId = (delaRes.json() as { dela: { id: string } }).dela.id;
 
-    // Send Pane to closed iPhone -> dispatches BOTH mutable-content alert AND WidgetKit push!
+    // Send Dela to closed iPhone -> dispatches BOTH mutable-content alert AND WidgetKit push!
     const send1 = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { Authorization: `Bearer ${anna.tokens.accessToken}` },
       payload: { recipientUserId: erik.user.id },
     });
@@ -464,19 +464,19 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
     expect(alertCall.params.origin).toBe('https://api.sandbox.push.apple.com');
     expect(alertCall.params.path).toBe('/3/device/apns-alert-hex-token-abcdef1234567890');
     expect(alertCall.params.headers['apns-push-type']).toBe('alert');
-    expect(alertCall.params.headers['apns-topic']).toBe('com.pane.app');
+    expect(alertCall.params.headers['apns-topic']).toBe('com.dela.app');
     expect(alertCall.params.headers['apns-priority']).toBe('10');
     const alertAps = alertCall.parsedBody.aps as Record<string, unknown>;
-    const alertPane = alertCall.parsedBody.pane as Record<string, unknown>;
+    const alertDela = alertCall.parsedBody.dela as Record<string, unknown>;
     expect(alertAps['mutable-content']).toBe(1);
-    expect(alertPane.action).toBe('UPDATE_WALLPAPER');
-    expect(alertPane.deliveryId).toBeTruthy();
+    expect(alertDela.action).toBe('UPDATE_WALLPAPER');
+    expect(alertDela.deliveryId).toBeTruthy();
     // D-01: iOS widget-capable devices MUST receive full temporary_wallpapers tracking
     // (non-null sessionId, durationMs, expiresAt) just like Android/Windows devices!
-    expect(alertPane.sessionId).toBeTruthy();
-    expect(alertPane.deliveryId).toBe(alertPane.sessionId);
-    expect(alertPane.durationMs).toBe(86_400_000);
-    expect(typeof alertPane.expiresAt).toBe('string');
+    expect(alertDela.sessionId).toBeTruthy();
+    expect(alertDela.deliveryId).toBe(alertDela.sessionId);
+    expect(alertDela.durationMs).toBe(86_400_000);
+    expect(typeof alertDela.expiresAt).toBe('string');
     // Never embed signed URLs or auth tokens in APNs payload
     expect(alertCall.params.body).not.toContain('Authorization');
     expect(alertCall.params.body).not.toContain('/api/assets/');
@@ -484,7 +484,7 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
     const widgetCall = apnsCalls[1]!;
     expect(widgetCall.params.path).toBe('/3/device/apns-widget-hex-token-9876543210fedcba');
     expect(widgetCall.params.headers['apns-push-type']).toBe('widgets');
-    expect(widgetCall.params.headers['apns-topic']).toBe('com.pane.app.push-type.widgets');
+    expect(widgetCall.params.headers['apns-topic']).toBe('com.dela.app.push-type.widgets');
     expect(widgetCall.params.headers['apns-priority']).toBe('5');
     expect((widgetCall.parsedBody.aps as Record<string, unknown>)['content-changed']).toBe(true);
 
@@ -492,7 +492,7 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
     widgetStatusOverride = 410;
     const send2 = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { Authorization: `Bearer ${anna.tokens.accessToken}` },
       payload: { recipientUserId: erik.user.id },
     });
@@ -502,7 +502,7 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
     // Next send only dispatches alert push (stale widget token was cleaned up!)
     const send3 = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { Authorization: `Bearer ${anna.tokens.accessToken}` },
       payload: { recipientUserId: erik.user.id },
     });
@@ -514,7 +514,7 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
     alertStatusOverride = 410;
     const send4 = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { Authorization: `Bearer ${anna.tokens.accessToken}` },
       payload: { recipientUserId: erik.user.id },
     });
@@ -533,7 +533,7 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
   it('prevents duplicate FCM push on pending idempotencyKey retry (D-02), expires stale 7-day pending deliveries (D-03), handles superseded batch acks (D-06), and updates pending baseline when user replaces original wallpaper (D-04)', async () => {
     const fcmCalls: RecordedFcm[] = [];
     let virtualNow = Date.parse('2026-12-22T12:00:00.000Z');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-audit-repairs-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-audit-repairs-'));
     tempDirs.push(dir);
 
     const mockFetch: typeof fetch = async (_input, init) => {
@@ -542,7 +542,7 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
         rawBody,
         body: JSON.parse(rawBody) as RecordedFcm['body'],
       });
-      return new Response(JSON.stringify({ name: 'projects/pane-test/messages/m1' }), {
+      return new Response(JSON.stringify({ name: 'projects/dela-test/messages/m1' }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
@@ -553,11 +553,11 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
         host: '127.0.0.1',
         port: 0,
         dataDir: dir,
-        dbPath: path.join(dir, 'pane.db'),
+        dbPath: path.join(dir, 'dela.db'),
         uploadsDir: path.join(dir, 'uploads'),
         isProduction: false,
         fcmAuth: {
-          projectId: 'pane-test-proj',
+          projectId: 'dela-test-proj',
           staticAccessToken: 'test-fcm-bearer',
           fetchImpl: mockFetch,
         },
@@ -593,7 +593,7 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
       'hex',
     );
     const uploadWallpaper = async (token: string, suffix: string) => {
-      const boundary = `----pane-audit-${suffix}`;
+      const boundary = `----dela-audit-${suffix}`;
       const body = Buffer.concat([
         Buffer.from(
           `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="orig-${suffix}.png"\r\nContent-Type: image/png\r\n\r\n`,
@@ -626,17 +626,17 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
     });
     expect(putV1.statusCode).toBe(200);
 
-    const paneRes = await server.app.inject({
+    const delaRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${erik.user.id}`,
+      url: `/api/delas/with-friend/${erik.user.id}`,
       headers: { Authorization: `Bearer ${anna.tokens.accessToken}` },
     });
-    const paneId = (paneRes.json() as { pane: { id: string } }).pane.id;
+    const delaId = (delaRes.json() as { dela: { id: string } }).dela.id;
 
-    // 1. Anna sends Pane while Erik is closed (status='pending')
+    // 1. Anna sends Dela while Erik is closed (status='pending')
     const send1 = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { Authorization: `Bearer ${anna.tokens.accessToken}` },
       payload: { recipientUserId: erik.user.id, idempotencyKey: 'idem-pending-retry-1' },
     });
@@ -650,14 +650,14 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
     // MUST NOT dispatch a second FCM wakeup!
     const retryPending = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { Authorization: `Bearer ${anna.tokens.accessToken}` },
       payload: { recipientUserId: erik.user.id, idempotencyKey: 'idem-pending-retry-1' },
     });
     expect(retryPending.statusCode).toBe(200);
     expect(fcmCalls).toHaveLength(1);
 
-    // 3. D-04: Before Erik's device syncs the pending Pane, Erik updates his permanent original to origV2
+    // 3. D-04: Before Erik's device syncs the pending Dela, Erik updates his permanent original to origV2
     const putV2 = await server.app.inject({
       method: 'PUT',
       url: '/api/wallpaper/shared',
@@ -694,7 +694,7 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
       url: '/api/devices/dev-erik-audit/sync-ack',
       headers: { Authorization: `Bearer ${erik.tokens.accessToken}` },
       payload: {
-        paneId,
+        delaId,
         appliedSeq: 0,
         status: 'superseded',
         tempWallpaperId: temp1Id,
@@ -714,7 +714,7 @@ describe('Background Wallpaper Architecture — FCM Priority, Short Test TTL, AP
     // Expired pending delivery MUST NOT appear in pending-sync AND MUST be rejected with 410 on confirm-apply!
     const sendStale = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { Authorization: `Bearer ${anna.tokens.accessToken}` },
       payload: { recipientUserId: erik.user.id, idempotencyKey: 'idem-stale-7d' },
     });

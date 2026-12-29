@@ -1,8 +1,8 @@
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
-const clientHost = process.env.PANE_CLIENT_HOST ?? '127.0.0.1';
-const apiProxyTarget = process.env.PANE_API_PROXY_TARGET ?? 'http://127.0.0.1:4000';
+const clientHost = process.env.DELA_CLIENT_HOST ?? '127.0.0.1';
+const apiProxyTarget = process.env.DELA_API_PROXY_TARGET ?? 'http://127.0.0.1:4000';
 const wsProxyTarget = apiProxyTarget.replace(/^http/i, 'ws');
 
 const apiAndWsProxy = {

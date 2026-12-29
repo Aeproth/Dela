@@ -1,5 +1,5 @@
 /**
- * Isolated 10-concurrent-user verification load test for Pane.
+ * Isolated 10-concurrent-user verification load test for Dela.
  * Runs against a completely isolated temporary SQLite DB and ephemeral loopback port.
  * NEVER touches port 4000, apps/server/data, production secrets, or real Firebase FCM.
  */
@@ -42,7 +42,7 @@ async function timedJson(baseUrl, method, urlPath, { token, body } = {}) {
 }
 
 async function main() {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-isolated-load10-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-isolated-load10-'));
   const cpuStart = process.cpuUsage();
   const wallStart = performance.now();
   const memStart = process.memoryUsage();
@@ -51,11 +51,11 @@ async function main() {
     host: '127.0.0.1',
     port: 0,
     dataDir: tmpDir,
-    dbPath: path.join(tmpDir, 'pane.db'),
+    dbPath: path.join(tmpDir, 'dela.db'),
     uploadsDir: path.join(tmpDir, 'uploads'),
     authRateLimitMax: 200,
-    sendPaneBurstMax: 100,
-    sendPaneWindowMax: 300,
+    sendDelaBurstMax: 100,
+    sendDelaWindowMax: 300,
     fcmAuth: { serviceAccount: null, projectId: null, staticAccessToken: null },
   });
 
@@ -88,7 +88,7 @@ async function main() {
           await timedJson(baseUrl, 'POST', '/api/auth/register', {
             body: {
               username: u,
-              email: `${u}@pane.test`,
+              email: `${u}@dela.test`,
               displayName: `Load User ${i}`,
               password: 'LoadTestPassword123!',
               acceptTerms: true,
@@ -100,7 +100,7 @@ async function main() {
       }),
     );
 
-    // 2. Pair users into 5 friend pairs & create 5 shared Panes
+    // 2. Pair users into 5 friend pairs & create 5 shared Delas
     const pairs = [];
     for (let i = 0; i < USER_COUNT; i += 2) {
       const a = users[i];
@@ -118,16 +118,16 @@ async function main() {
         }),
         200,
       );
-      const paneRes = track(
-        await timedJson(baseUrl, 'POST', `/api/panes/with-friend/${b.user.id}`, {
+      const delaRes = track(
+        await timedJson(baseUrl, 'POST', `/api/delas/with-friend/${b.user.id}`, {
           token: a.tokens.accessToken,
         }),
         200,
       );
-      pairs.push({ a, b, paneId: paneRes.json.pane.id });
+      pairs.push({ a, b, delaId: delaRes.json.dela.id });
     }
 
-    // 3. Connect all 10 users via F-11 one-time WS tickets simultaneously and join their shared Panes
+    // 3. Connect all 10 users via F-11 one-time WS tickets simultaneously and join their shared Delas
     await Promise.all(
       users.map(async (u, idx) => {
         const pair = pairs[Math.floor(idx / 2)];
@@ -148,8 +148,8 @@ async function main() {
             const msg = JSON.parse(String(raw));
             if (msg.type === 'connected') {
               wsConnected += 1;
-              ws.send(JSON.stringify({ type: 'join_pane', paneId: pair.paneId, sinceSeq: 0 }));
-            } else if (msg.type === 'pane_joined') {
+              ws.send(JSON.stringify({ type: 'join_dela', delaId: pair.delaId, sinceSeq: 0 }));
+            } else if (msg.type === 'dela_joined') {
               clearTimeout(timer);
               resolve();
             } else if (msg.type === 'ops_broadcast' || msg.type === 'sticky_note_received') {
@@ -175,7 +175,7 @@ async function main() {
         for (let k = 0; k < OPS_PER_USER; k += 1) {
           const id = `stroke-${idx}-${k}`;
           track(
-            await timedJson(baseUrl, 'POST', `/api/panes/${pair.paneId}/ops`, {
+            await timedJson(baseUrl, 'POST', `/api/delas/${pair.delaId}/ops`, {
               token: u.tokens.accessToken,
               body: {
                 ops: [
@@ -217,7 +217,7 @@ async function main() {
             token: u.tokens.accessToken,
             body: {
               recipientId: peer.user.id,
-              paneId: pair.paneId,
+              delaId: pair.delaId,
               textContent: `Load sticky from user ${idx}`,
               colorTheme: 'cream',
               drawingOps: [],
@@ -234,7 +234,7 @@ async function main() {
     const integrity = server.db.sqlite.prepare('PRAGMA integrity_check').get();
     const opsCount = server.db.sqlite.prepare('SELECT COUNT(*) as c FROM canvas_ops').get();
     const notesCount = server.db.sqlite.prepare('SELECT COUNT(*) as c FROM sticky_notes').get();
-    const dbSizeBytes = fs.statSync(path.join(tmpDir, 'pane.db')).size;
+    const dbSizeBytes = fs.statSync(path.join(tmpDir, 'dela.db')).size;
 
     const wallMs = performance.now() - wallStart;
     const cpuDelta = process.cpuUsage(cpuStart);

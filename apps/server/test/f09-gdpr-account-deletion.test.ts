@@ -3,14 +3,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 
 const VALID_1X1_PNG = Buffer.from(
   '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
   'hex',
 );
 
-const servers: BuiltPaneServer[] = [];
+const servers: BuiltDelaServer[] = [];
 const tempDirs: string[] = [];
 
 afterEach(async () => {
@@ -27,7 +27,7 @@ afterEach(async () => {
 });
 
 function buildMultipart(filename: string, content: Buffer) {
-  const boundary = '----PaneF09Boundary';
+  const boundary = '----DelaF09Boundary';
   const body = Buffer.concat([
     Buffer.from(
       `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: image/png\r\n\r\n`,
@@ -43,7 +43,7 @@ function buildMultipart(filename: string, content: Buffer) {
 
 async function createIsolatedServer() {
   const fcmCalls: Array<{ token: string; data: Record<string, string> }> = [];
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-f09-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-f09-'));
   tempDirs.push(dir);
   const uploadsDir = path.join(dir, 'uploads');
 
@@ -55,7 +55,7 @@ async function createIsolatedServer() {
       token: parsed.message?.token ?? '',
       data: parsed.message?.data ?? {},
     });
-    return new Response(JSON.stringify({ name: 'projects/pane-test/messages/m1' }), {
+    return new Response(JSON.stringify({ name: 'projects/dela-test/messages/m1' }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
     });
@@ -65,11 +65,11 @@ async function createIsolatedServer() {
     host: '127.0.0.1',
     port: 0,
     dataDir: dir,
-    dbPath: path.join(dir, 'pane.db'),
+    dbPath: path.join(dir, 'dela.db'),
     uploadsDir,
     authRateLimitMax: 200,
     fcmAuth: {
-      projectId: 'pane-test-proj',
+      projectId: 'dela-test-proj',
       staticAccessToken: 'test-fcm-bearer',
       fetchImpl: mockFetch,
     },
@@ -83,7 +83,7 @@ async function createIsolatedServer() {
 }
 
 async function registerUser(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   username: string,
   acceptTerms = true,
 ) {
@@ -92,7 +92,7 @@ async function registerUser(
     url: '/api/auth/register',
     payload: {
       username,
-      email: `${username}@pane.test`,
+      email: `${username}@dela.test`,
       password: 'strongpassword123',
       displayName: username,
       acceptTerms,
@@ -126,7 +126,7 @@ describe('F-09 — GDPR Complete Account Erasure, Uploads Cleanup, Legal Endpoin
       url: '/api/auth/register',
       payload: {
         username: 'f09_no_terms',
-        email: 'noterms@pane.test',
+        email: 'noterms@dela.test',
         password: 'strongpassword123',
         displayName: 'No Terms',
         acceptTerms: false,
@@ -189,44 +189,44 @@ describe('F-09 — GDPR Complete Account Erasure, Uploads Cleanup, Legal Endpoin
     const filesBefore = fs.readdirSync(uploadsDir);
     expect(filesBefore).toHaveLength(3); // 2 Alice + 1 Bob
 
-    // Alice owns a Pane shared with Bob; Bob owns a Pane where Alice is a member AND test FK `pane_members.added_by = alice`
-    const alicePaneId = (
+    // Alice owns a Dela shared with Bob; Bob owns a Dela where Alice is a member AND test FK `dela_members.added_by = alice`
+    const aliceDelaId = (
       (
         await server.app.inject({
           method: 'POST',
-          url: '/api/panes',
+          url: '/api/delas',
           headers: aliceAuth,
-          payload: { title: 'Alice Owned Pane' },
+          payload: { title: 'Alice Owned Dela' },
         })
-      ).json() as { pane: { id: string } }
-    ).pane.id;
+      ).json() as { dela: { id: string } }
+    ).dela.id;
     await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${alicePaneId}/members`,
+      url: `/api/delas/${aliceDelaId}/members`,
       headers: aliceAuth,
       payload: { userId: bob.user.id, role: 'editor', canChangeWallpaper: true },
     });
 
-    const bobPaneId = (
+    const bobDelaId = (
       (
         await server.app.inject({
           method: 'POST',
-          url: '/api/panes',
+          url: '/api/delas',
           headers: bobAuth,
-          payload: { title: 'Bob Owned Pane' },
+          payload: { title: 'Bob Owned Dela' },
         })
-      ).json() as { pane: { id: string } }
-    ).pane.id;
+      ).json() as { dela: { id: string } }
+    ).dela.id;
     await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${bobPaneId}/members`,
+      url: `/api/delas/${bobDelaId}/members`,
       headers: bobAuth,
       payload: { userId: alice.user.id, role: 'editor', canChangeWallpaper: true },
     });
-    // Simulate a surviving pane_members row with added_by = alice.user.id to verify FK safety!
+    // Simulate a surviving dela_members row with added_by = alice.user.id to verify FK safety!
     server.db.sqlite
-      .prepare('UPDATE pane_members SET added_by = ? WHERE pane_id = ? AND user_id = ?')
-      .run(alice.user.id, bobPaneId, bob.user.id);
+      .prepare('UPDATE dela_members SET added_by = ? WHERE dela_id = ? AND user_id = ?')
+      .run(alice.user.id, bobDelaId, bob.user.id);
 
     // Sticky notes in both directions + invite code + Bob's closed Android device + active trust grant
     await server.app.inject({
@@ -264,7 +264,7 @@ describe('F-09 — GDPR Complete Account Erasure, Uploads Cleanup, Legal Endpoin
         allowWallpaper: true,
         wallpaperTarget: 'both',
         allowHomeStickies: true,
-        linkedPaneId: bobPaneId,
+        linkedDelaId: bobDelaId,
       },
     });
 
@@ -359,20 +359,20 @@ describe('F-09 — GDPR Complete Account Erasure, Uploads Cleanup, Legal Endpoin
       Number((server.db.sqlite.prepare(sql).get(...params) as { c: number }).c);
     expect(count('SELECT COUNT(*) AS c FROM users WHERE id = ?', alice.user.id)).toBe(0);
     expect(count('SELECT COUNT(*) AS c FROM assets WHERE owner_id = ?', alice.user.id)).toBe(0);
-    expect(count('SELECT COUNT(*) AS c FROM panes WHERE owner_id = ?', alice.user.id)).toBe(0);
-    expect(count('SELECT COUNT(*) AS c FROM pane_members WHERE user_id = ?', alice.user.id)).toBe(0);
+    expect(count('SELECT COUNT(*) AS c FROM delas WHERE owner_id = ?', alice.user.id)).toBe(0);
+    expect(count('SELECT COUNT(*) AS c FROM dela_members WHERE user_id = ?', alice.user.id)).toBe(0);
     expect(count('SELECT COUNT(*) AS c FROM sticky_notes WHERE sender_id = ? OR recipient_id = ?', alice.user.id, alice.user.id)).toBe(0);
     expect(count('SELECT COUNT(*) AS c FROM friendships WHERE requester_id = ? OR addressee_id = ?', alice.user.id, alice.user.id)).toBe(0);
     expect(count('SELECT COUNT(*) AS c FROM device_trust_grants WHERE owner_user_id = ? OR grantee_user_id = ?', alice.user.id, alice.user.id)).toBe(0);
     expect(count('SELECT COUNT(*) AS c FROM refresh_tokens WHERE user_id = ?', alice.user.id)).toBe(0);
 
-    // Bob's account and Bob's own Pane & asset remain 100% intact!
-    const bobPaneGet = await server.app.inject({
+    // Bob's account and Bob's own Dela & asset remain 100% intact!
+    const bobDelaGet = await server.app.inject({
       method: 'GET',
-      url: `/api/panes/${bobPaneId}`,
+      url: `/api/delas/${bobDelaId}`,
       headers: bobAuth,
     });
-    expect(bobPaneGet.statusCode).toBe(200);
+    expect(bobDelaGet.statusCode).toBe(200);
   });
 
   it('serves public privacy policy, terms of service, and working web account deletion page (Google Play dual-path compliance)', async () => {
@@ -431,7 +431,7 @@ describe('F-09 — GDPR Complete Account Erasure, Uploads Cleanup, Legal Endpoin
     expect(afterMe.statusCode).toBe(401);
   });
 
-  it('DEL 8: preserves shared assets on surviving users Panes when uploader deletes account, cleans them once unreferenced, and recovers interrupted deletions', async () => {
+  it('DEL 8: preserves shared assets on surviving users Delas when uploader deletes account, cleans them once unreferenced, and recovers interrupted deletions', async () => {
     const { server, uploadsDir } = await createIsolatedServer();
     const dataDir = server.config.dataDir;
     const dbPath = server.config.dbPath;
@@ -455,17 +455,17 @@ describe('F-09 — GDPR Complete Account Erasure, Uploads Cleanup, Legal Endpoin
     });
     expect(acceptRes.statusCode).toBe(200);
 
-    // Bob creates a Pane and shares it with Alice (editor + canChangeWallpaper)
-    const bobPaneRes = await server.app.inject({
+    // Bob creates a Dela and shares it with Alice (editor + canChangeWallpaper)
+    const bobDelaRes = await server.app.inject({
       method: 'POST',
-      url: '/api/panes',
+      url: '/api/delas',
       headers: bobAuth,
       payload: { title: 'Bob Shared Canvas', kind: 'wallpaper' },
     });
-    const bobPaneId = (bobPaneRes.json() as { pane: { id: string } }).pane.id;
+    const bobDelaId = (bobDelaRes.json() as { dela: { id: string } }).dela.id;
     const memberRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${bobPaneId}/members`,
+      url: `/api/delas/${bobDelaId}/members`,
       headers: bobAuth,
       payload: { userId: alice.user.id, role: 'editor', canChangeWallpaper: true },
     });
@@ -473,8 +473,8 @@ describe('F-09 — GDPR Complete Account Erasure, Uploads Cleanup, Legal Endpoin
 
     // Alice uploads 3 files:
     //  1) private avatar (must be deleted when Alice deletes account)
-    //  2) shared background photo placed on Bob's Pane (must SURVIVE for Bob!)
-    //  3) shared independent image object placed on Bob's Pane (must SURVIVE for Bob!)
+    //  2) shared background photo placed on Bob's Dela (must SURVIVE for Bob!)
+    //  3) shared independent image object placed on Bob's Dela (must SURVIVE for Bob!)
     const avUp = buildMultipart('alice-avatar.png', VALID_1X1_PNG);
     expect(
       (
@@ -511,10 +511,10 @@ describe('F-09 — GDPR Complete Account Erasure, Uploads Cleanup, Legal Endpoin
       ).json() as { asset: { id: string } }
     ).asset.id;
 
-    // Alice applies shared background & places independent ImageCanvasObject onto Bob's Pane
+    // Alice applies shared background & places independent ImageCanvasObject onto Bob's Dela
     const opsRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${bobPaneId}/ops`,
+      url: `/api/delas/${bobDelaId}/ops`,
       headers: aliceAuth,
       payload: {
         ops: [
@@ -555,7 +555,7 @@ describe('F-09 — GDPR Complete Account Erasure, Uploads Cleanup, Legal Endpoin
     expect(fs.readdirSync(uploadsDir)).toHaveLength(3);
 
     // Alice deletes her account -> ONLY Alice's private avatar is removed (1 file);
-    // the 2 shared assets referenced by Bob's surviving Pane stay intact on disk & in DB!
+    // the 2 shared assets referenced by Bob's surviving Dela stay intact on disk & in DB!
     const delAlice = await server.app.inject({
       method: 'DELETE',
       url: '/api/account',
@@ -566,14 +566,14 @@ describe('F-09 — GDPR Complete Account Erasure, Uploads Cleanup, Legal Endpoin
     expect(delAlice.json()).toEqual({ ok: true, deletedFiles: 1 });
     expect(fs.readdirSync(uploadsDir)).toHaveLength(2);
 
-    // Bob can still load his Pane, its surface document, AND download both shared image assets (200 OK)!
-    const bobPaneAfter = await server.app.inject({
+    // Bob can still load his Dela, its surface document, AND download both shared image assets (200 OK)!
+    const bobDelaAfter = await server.app.inject({
       method: 'GET',
-      url: `/api/panes/${bobPaneId}`,
+      url: `/api/delas/${bobDelaId}`,
       headers: bobAuth,
     });
-    expect(bobPaneAfter.statusCode).toBe(200);
-    expect((bobPaneAfter.json() as { pane: { backgroundAssetId: string } }).pane.backgroundAssetId).toBe(sharedBgId);
+    expect(bobDelaAfter.statusCode).toBe(200);
+    expect((bobDelaAfter.json() as { dela: { backgroundAssetId: string } }).dela.backgroundAssetId).toBe(sharedBgId);
 
     const bgDownload = await server.app.inject({
       method: 'GET',
@@ -599,13 +599,13 @@ describe('F-09 — GDPR Complete Account Erasure, Uploads Cleanup, Legal Endpoin
     );
     expect(aliceCount).toBe(0);
 
-    // Once Bob deletes his Pane, those 2 previously-shared assets now have 0 references and ARE cleaned from disk!
-    const delBobPane = await server.app.inject({
+    // Once Bob deletes his Dela, those 2 previously-shared assets now have 0 references and ARE cleaned from disk!
+    const delBobDela = await server.app.inject({
       method: 'DELETE',
-      url: `/api/panes/${bobPaneId}`,
+      url: `/api/delas/${bobDelaId}`,
       headers: bobAuth,
     });
-    expect(delBobPane.statusCode).toBe(200);
+    expect(delBobDela.statusCode).toBe(200);
     expect(fs.readdirSync(uploadsDir)).toHaveLength(0);
 
     // Crash-interruption consistency test:

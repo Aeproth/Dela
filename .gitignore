@@ -13,8 +13,8 @@ google-services.json
 keystore.properties
 *.aab
 *.apk
-.pane-keys/
-.pane-config/
+.dela-keys/
+.dela-config/
 apps/server/data/
 apps/client/src-tauri/target/
 *.db

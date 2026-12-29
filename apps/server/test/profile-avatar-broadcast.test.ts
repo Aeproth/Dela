@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 
 // Valid minimal 1x1 PNG buffer (67 bytes)
 const TINY_PNG = Buffer.from(
@@ -74,12 +74,12 @@ async function openWs(baseUrl: string, accessToken: string): Promise<{
 }
 
 describe('Section 3 — Live Profile & Avatar Updates Broadcast to Friends', () => {
-  let srv: BuiltPaneServer;
+  let srv: BuiltDelaServer;
   let baseUrl: string;
   let tmpDir: string;
 
   beforeAll(async () => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-avatar-broadcast-'));
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-avatar-broadcast-'));
     srv = await buildApp({
       host: '127.0.0.1',
       port: 0,

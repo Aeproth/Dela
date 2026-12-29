@@ -27,7 +27,7 @@ async function main() {
     port: server.config.port,
   });
 
-  console.log(`Pane server listening at ${address}`);
+  console.log(`Dela server listening at ${address}`);
   if (server.config.host === '0.0.0.0') {
     console.log(`  Local:   http://127.0.0.1:${server.config.port}`);
     for (const ip of getLanIpv4Addresses()) {
@@ -49,7 +49,7 @@ async function main() {
     );
   } else {
     console.log(
-      'FCM Push:        not configured (LAN/WebSocket mode only — set PANE_FCM_SERVICE_ACCOUNT_PATH or PANE_FCM_SERVICE_ACCOUNT_JSON)',
+      'FCM Push:        not configured (LAN/WebSocket mode only — set DELA_FCM_SERVICE_ACCOUNT_PATH or DELA_FCM_SERVICE_ACCOUNT_JSON)',
     );
   }
 
@@ -63,6 +63,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('Failed to start Pane server:', err);
+  console.error('Failed to start Dela server:', err);
   process.exit(1);
 });

@@ -102,7 +102,7 @@ describe('Phase B — Independent Sticky & Image Canvas Objects + Unified Surfac
       {
         seq: 1,
         opId: 'op-bg',
-        paneId: 'pane-1',
+        delaId: 'dela-1',
         actorId: 'user-a',
         clientOpId: 'c-bg',
         opType: 'set_background',
@@ -113,7 +113,7 @@ describe('Phase B — Independent Sticky & Image Canvas Objects + Unified Surfac
       {
         seq: 2,
         opId: 'op-1',
-        paneId: 'pane-1',
+        delaId: 'dela-1',
         actorId: 'user-a',
         clientOpId: 'c-1',
         opType: 'add_object',
@@ -124,7 +124,7 @@ describe('Phase B — Independent Sticky & Image Canvas Objects + Unified Surfac
       {
         seq: 3,
         opId: 'op-2',
-        paneId: 'pane-1',
+        delaId: 'dela-1',
         actorId: 'user-b',
         clientOpId: 'c-2',
         opType: 'add_object',
@@ -135,7 +135,7 @@ describe('Phase B — Independent Sticky & Image Canvas Objects + Unified Surfac
       {
         seq: 4,
         opId: 'op-3',
-        paneId: 'pane-1',
+        delaId: 'dela-1',
         actorId: 'user-a',
         clientOpId: 'c-3',
         opType: 'update_object',
@@ -155,7 +155,7 @@ describe('Phase B — Independent Sticky & Image Canvas Objects + Unified Surfac
       },
     ];
 
-    const state = reduceCanvasOps('pane-1', ops);
+    const state = reduceCanvasOps('dela-1', ops);
     const updatedSticky = state.objects[sticky1.id] as StickyCanvasObject;
     expect(updatedSticky.x).toBe(0.2);
     expect(updatedSticky.y).toBe(0.35);
@@ -180,20 +180,20 @@ describe('Phase B — Independent Sticky & Image Canvas Objects + Unified Surfac
     });
     let seq = 10;
     const undo = buildUndoOps(history, {
-      paneId: 'pane-1',
+      delaId: 'dela-1',
       actorId: 'user-a',
       createId: () => `u-${seq++}`,
     });
-    const afterUndo = reduceCanvasOps('pane-1', [...ops, ...undo.ops]);
+    const afterUndo = reduceCanvasOps('dela-1', [...ops, ...undo.ops]);
     expect((afterUndo.objects[sticky1.id] as StickyCanvasObject).colorTheme).toBe('cream');
     expect((afterUndo.objects[photoObj.id] as ImageCanvasObject).assetId).toBe(ASSET_PHOTO);
 
     const redo = buildRedoOps(undo.nextHistory, {
-      paneId: 'pane-1',
+      delaId: 'dela-1',
       actorId: 'user-a',
       createId: () => `r-${seq++}`,
     });
-    const afterRedo = reduceCanvasOps('pane-1', [...ops, ...undo.ops, ...redo.ops]);
+    const afterRedo = reduceCanvasOps('dela-1', [...ops, ...undo.ops, ...redo.ops]);
     expect((afterRedo.objects[sticky1.id] as StickyCanvasObject).colorTheme).toBe('sky');
 
     // Canonical SurfaceRenderDocument for Android Wallpaper vs Android Sticky Board Widget

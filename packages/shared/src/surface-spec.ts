@@ -11,8 +11,8 @@ import type {
 /**
  * Canonical cross-platform rendering specification version.
  * Shared identically by:
- *   1. Pane Web & Desktop Studio (HTML5 2D Canvas)
- *   2. Android Remote Wallpaper (native Kotlin PaneCanvasRenderer)
+ *   1. Dela Web & Desktop Studio (HTML5 2D Canvas)
+ *   2. Android Remote Wallpaper (native Kotlin DelaCanvasRenderer)
  *   3. Android Sticky Board Home Screen Widget (native Kotlin AppWidgetProvider)
  */
 export const SURFACE_RENDER_SPEC_VERSION = 1 as const;
@@ -95,7 +95,7 @@ export const STICKY_THEME_PALETTE: Record<StickyColorTheme, StickyThemeStyle> = 
 
 /**
  * Normalized 9:16 phone safe-zone guides (status bar, lock screen clock, home icon dock).
- * Displayed optionally inside Pane Studio; never rendered into exported wallpapers or widgets.
+ * Displayed optionally inside Dela Studio; never rendered into exported wallpapers or widgets.
  */
 export const PHONE_SAFE_ZONES = {
   statusBar: { x: 0, y: 0, width: 1, height: 0.055, label: 'Status bar' },
@@ -105,7 +105,7 @@ export const PHONE_SAFE_ZONES = {
 
 export interface SurfaceRenderDocument {
   specVersion: typeof SURFACE_RENDER_SPEC_VERSION;
-  paneId: string;
+  delaId: string;
   seq: number;
   aspectRatio: CanvasAspectRatio;
   target: SurfaceRenderTarget;
@@ -145,7 +145,7 @@ export function collectReferencedAssetIds(
 
 /**
  * Builds the canonical, platform-independent SurfaceRenderDocument consumed by
- * Pane Studio, Android WallpaperManager, and Android Sticky Board Home Screen Widgets.
+ * Dela Studio, Android WallpaperManager, and Android Sticky Board Home Screen Widgets.
  *
  * Independent objects (sticky_note, image, stroke, shape, text, emoji, sticker) are always
  * preserved in exact z-order with normalized coordinates rather than flattened server-side.
@@ -172,7 +172,7 @@ export function buildSurfaceRenderDocument(params: {
 
   return {
     specVersion: SURFACE_RENDER_SPEC_VERSION,
-    paneId: state.paneId,
+    delaId: state.delaId,
     seq: Math.max(state.lastSeq, params.seq ?? 0),
     aspectRatio,
     target,

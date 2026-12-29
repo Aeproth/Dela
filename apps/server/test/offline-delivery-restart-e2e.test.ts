@@ -5,12 +5,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import type {
   DevicePendingSyncItem,
-  PaneDetail,
-  SendPaneResult,
+  DelaDetail,
+  SendDelaResult,
   TemporaryWallpaperRecord,
   WsServerMessage,
-} from '@pane/shared';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+} from '@dela/shared';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 
 interface AuthPayload {
   user: { id: string; username: string; displayName: string };
@@ -82,7 +82,7 @@ function connectWs(port: number, token: string, deviceId?: string) {
 
 describe('Section 5 & 8 — Bidirectional Offline Delivery, Server Restart Durability, Lifecycle Stages & Idempotency', () => {
   let tmpDir: string;
-  let server: BuiltPaneServer;
+  let server: BuiltDelaServer;
   let port: number;
   let winUser: AuthPayload;
   let andUser: AuthPayload;
@@ -93,7 +93,7 @@ describe('Section 5 & 8 — Bidirectional Offline Delivery, Server Restart Durab
       host: '127.0.0.1',
       port: 0,
       dataDir: tmpDir,
-      dbPath: path.join(tmpDir, 'pane.db'),
+      dbPath: path.join(tmpDir, 'dela.db'),
       uploadsDir: path.join(tmpDir, 'uploads'),
       authRateLimitMax: 300,
     });
@@ -103,7 +103,7 @@ describe('Section 5 & 8 — Bidirectional Offline Delivery, Server Restart Durab
   }
 
   beforeAll(async () => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-offline-durability-'));
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-offline-durability-'));
     await startServer();
 
     const reg = async (username: string, displayName: string): Promise<AuthPayload> => {
@@ -112,7 +112,7 @@ describe('Section 5 & 8 — Bidirectional Offline Delivery, Server Restart Durab
         url: '/api/auth/register',
         payload: {
           username,
-          email: `${username}@pane.test`,
+          email: `${username}@dela.test`,
           password: 'Password123!',
           displayName,
         },
@@ -162,7 +162,7 @@ describe('Section 5 & 8 — Bidirectional Offline Delivery, Server Restart Durab
         winUser.tokens.accessToken,
         {
           id: winDeviceId,
-          deviceName: 'Pane Desktop (Windows)',
+          deviceName: 'Dela Desktop (Windows)',
           platform: 'windows',
           pushProvider: 'lan_ws',
           supportsWallpaper: true,
@@ -175,7 +175,7 @@ describe('Section 5 & 8 — Bidirectional Offline Delivery, Server Restart Durab
         andUser.tokens.accessToken,
         {
           id: andDeviceId,
-          deviceName: 'Pane Mobile (Android)',
+          deviceName: 'Dela Mobile (Android)',
           platform: 'android',
           pushProvider: 'lan_ws',
           supportsWallpaper: true,
@@ -194,14 +194,14 @@ describe('Section 5 & 8 — Bidirectional Offline Delivery, Server Restart Durab
       expect(reg.statusCode).toBe(200);
     }
 
-    // Create shared 1:1 pane & mutually authorize both devices once
+    // Create shared 1:1 dela & mutually authorize both devices once
     const openRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${andUser.user.id}`,
+      url: `/api/delas/with-friend/${andUser.user.id}`,
       headers: { authorization: `Bearer ${winUser.tokens.accessToken}` },
     });
     expect(openRes.statusCode).toBe(200);
-    const sharedPane = (openRes.json() as { pane: PaneDetail }).pane;
+    const sharedDela = (openRes.json() as { dela: DelaDetail }).dela;
 
     // Authorize Windows -> Android AND Android -> Windows
     const g1 = await server.app.inject({
@@ -214,7 +214,7 @@ describe('Section 5 & 8 — Bidirectional Offline Delivery, Server Restart Durab
         allowWallpaper: true,
         wallpaperTarget: 'both',
         allowHomeStickies: true,
-        linkedPaneId: sharedPane.id,
+        linkedDelaId: sharedDela.id,
       },
     });
     expect(g1.statusCode).toBe(201);
@@ -229,7 +229,7 @@ describe('Section 5 & 8 — Bidirectional Offline Delivery, Server Restart Durab
         allowWallpaper: true,
         wallpaperTarget: 'desktop',
         allowHomeStickies: true,
-        linkedPaneId: sharedPane.id,
+        linkedDelaId: sharedDela.id,
       },
     });
     expect(g2.statusCode).toBe(201);
@@ -237,12 +237,12 @@ describe('Section 5 & 8 — Bidirectional Offline Delivery, Server Restart Durab
     // 1. WINDOWS -> ANDROID while Android is COMPLETELY OFFLINE (zero active Android WS!)
     const sendWinToOffAnd = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${sharedPane.id}/send`,
+      url: `/api/delas/${sharedDela.id}/send`,
       headers: { authorization: `Bearer ${winUser.tokens.accessToken}` },
       payload: { recipientUserId: andUser.user.id },
     });
     expect(sendWinToOffAnd.statusCode).toBe(200);
-    const res1 = (sendWinToOffAnd.json() as { result: SendPaneResult }).result;
+    const res1 = (sendWinToOffAnd.json() as { result: SendDelaResult }).result;
     expect(res1.status).toBe('queued_offline');
     expect(res1.queuedOfflineCount).toBe(1);
     const queuedTempId = res1.devices[0]?.tempWallpaperId;
@@ -251,12 +251,12 @@ describe('Section 5 & 8 — Bidirectional Offline Delivery, Server Restart Durab
     // 2. ANDROID -> WINDOWS while Windows is ALSO OFFLINE (bidirectional offline queue!)
     const sendAndToOffWin = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${sharedPane.id}/send`,
+      url: `/api/delas/${sharedDela.id}/send`,
       headers: { authorization: `Bearer ${andUser.tokens.accessToken}` },
       payload: { recipientUserId: winUser.user.id },
     });
     expect(sendAndToOffWin.statusCode).toBe(200);
-    const res2 = (sendAndToOffWin.json() as { result: SendPaneResult }).result;
+    const res2 = (sendAndToOffWin.json() as { result: SendDelaResult }).result;
     expect(res2.status).toBe('queued_offline');
     expect(res2.queuedOfflineCount).toBe(1);
 
@@ -270,7 +270,7 @@ describe('Section 5 & 8 — Bidirectional Offline Delivery, Server Restart Durab
     const autoPushAnd = await andWs.waitFor((m) => m.type === 'device_surface_update');
     expect(autoPushAnd.type).toBe('device_surface_update');
     if (autoPushAnd.type === 'device_surface_update') {
-      expect(autoPushAnd.paneId).toBe(sharedPane.id);
+      expect(autoPushAnd.delaId).toBe(sharedDela.id);
       expect(autoPushAnd.tempWallpaperId).toBe(queuedTempId);
     }
 
@@ -305,7 +305,7 @@ describe('Section 5 & 8 — Bidirectional Offline Delivery, Server Restart Durab
       url: `/api/devices/${andDeviceId}/sync-ack`,
       headers: { authorization: `Bearer ${andUser.tokens.accessToken}` },
       payload: {
-        paneId: sharedPane.id,
+        delaId: sharedDela.id,
         appliedSeq: pendingAnd[0]!.currentSeq,
         syncMarker: pendingAnd[0]!.pendingUpdatedAt,
         status: 'synced',
@@ -325,7 +325,7 @@ describe('Section 5 & 8 — Bidirectional Offline Delivery, Server Restart Durab
       url: `/api/devices/${andDeviceId}/sync-ack`,
       headers: { authorization: `Bearer ${andUser.tokens.accessToken}` },
       payload: {
-        paneId: sharedPane.id,
+        delaId: sharedDela.id,
         appliedSeq: pendingAnd[0]!.currentSeq,
         syncMarker: pendingAnd[0]!.pendingUpdatedAt,
         status: 'synced',
@@ -362,7 +362,7 @@ describe('Section 5 & 8 — Bidirectional Offline Delivery, Server Restart Durab
       url: `/api/devices/${winDeviceId}/sync-ack`,
       headers: { authorization: `Bearer ${winUser.tokens.accessToken}` },
       payload: {
-        paneId: sharedPane.id,
+        delaId: sharedDela.id,
         appliedSeq: 0,
         status: 'error',
         errorMessage: 'Original wallpaper backup missing on Windows test device',
@@ -394,7 +394,7 @@ describe('Section 5 & 8 — Bidirectional Offline Delivery, Server Restart Durab
       headers: { authorization: `Bearer ${andUser.tokens.accessToken}` },
       payload: {
         id: newAndDeviceId,
-        deviceName: 'Pane Mobile (Android)',
+        deviceName: 'Dela Mobile (Android)',
         platform: 'android',
         pushProvider: 'lan_ws',
         supportsWallpaper: true,
@@ -409,12 +409,12 @@ describe('Section 5 & 8 — Bidirectional Offline Delivery, Server Restart Durab
 
     const sendShadowCheck = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${sharedPane.id}/send`,
+      url: `/api/delas/${sharedDela.id}/send`,
       headers: { authorization: `Bearer ${winUser.tokens.accessToken}` },
       payload: { recipientUserId: andUser.user.id },
     });
     expect(sendShadowCheck.statusCode).toBe(200);
-    const shadowResult = (sendShadowCheck.json() as { result: SendPaneResult }).result;
+    const shadowResult = (sendShadowCheck.json() as { result: SendDelaResult }).result;
     expect(shadowResult.status).toBe('sent');
     expect(shadowResult.deliveredLiveCount).toBe(1);
     expect(shadowResult.requestedApprovalCount).toBe(0);

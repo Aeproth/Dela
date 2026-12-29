@@ -18,7 +18,7 @@ import type {
   FriendWallpaperPermissionStatus,
   InviteCodeInfo,
   UserSearchResult,
-} from '@pane/shared';
+} from '@dela/shared';
 import { api } from '../../lib/api.js';
 import { BackPriority, useBackHandler } from '../../lib/navigation-back.js';
 import { realtimeClient } from '../../lib/realtime.js';
@@ -254,7 +254,7 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
       await api.blockUser(userId);
       setFeedback({
         kind: 'success',
-        text: 'User blocked. Shared Panes and live sessions revoked.',
+        text: 'User blocked. Shared Delas and live sessions revoked.',
       });
       setSearchResults((prev) => prev.filter((u) => u.id !== userId));
       await loadOverview();
@@ -349,8 +349,8 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       {feedback && (
         <div
-          className={`pane-alert ${
-            feedback.kind === 'success' ? 'pane-alert--success' : 'pane-alert--error'
+          className={`dela-alert ${
+            feedback.kind === 'success' ? 'dela-alert--success' : 'dela-alert--error'
           }`}
           role="status"
         >
@@ -361,14 +361,14 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
       <div className="social-grid">
         {/* Left Column: Search + Friends List */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          <section className="pane-card social-card">
+          <section className="dela-card social-card">
             <h3>Find Friends</h3>
             <form
               onSubmit={handleSearch}
               style={{ display: 'flex', gap: 8, alignItems: 'center' }}
             >
               <input
-                className="pane-input"
+                className="dela-input"
                 aria-label="Search by username or display name"
                 placeholder="Search @username or name…"
                 value={searchQuery}
@@ -376,7 +376,7 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
               />
               <button
                 type="submit"
-                className="pane-button pane-button--primary"
+                className="dela-button dela-button--primary"
                 disabled={searching}
               >
                 <Search size={15} /> Search
@@ -396,13 +396,13 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
                     </div>
                     <div className="person-row__actions">
                       {u.relationship === 'friends' ? (
-                        <span className="pane-badge pane-badge--green">Friends</span>
+                        <span className="dela-badge dela-badge--green">Friends</span>
                       ) : u.relationship === 'outgoing_request' ? (
-                        <span className="pane-badge pane-badge--neutral">Requested</span>
+                        <span className="dela-badge dela-badge--neutral">Requested</span>
                       ) : u.relationship === 'incoming_request' && u.friendshipId ? (
                         <button
                           type="button"
-                          className="pane-button pane-button--primary"
+                          className="dela-button dela-button--primary"
                           style={{ height: 32, padding: '0 12px', fontSize: 12 }}
                           onClick={() => void handleRespond(u.friendshipId!, true)}
                         >
@@ -411,7 +411,7 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
                       ) : (
                         <button
                           type="button"
-                          className="pane-button pane-button--primary"
+                          className="dela-button dela-button--primary"
                           style={{ height: 32, padding: '0 12px', fontSize: 12 }}
                           onClick={() => void handleSendRequest(u.id)}
                         >
@@ -434,12 +434,12 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
             )}
           </section>
 
-          <section className="pane-card social-card">
+          <section className="dela-card social-card">
             <h3>Your Friends ({overview.friends.length})</h3>
             {overview.friends.length === 0 ? (
               <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)' }}>
                 No friends connected yet. Search a username or share an invite code to
-                start sharing Panes and Sticky Notes.
+                start sharing Delas and Sticky Notes.
               </p>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -477,12 +477,12 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
                         </div>
 
                         <span
-                          className={`pane-badge ${
+                          className={`dela-badge ${
                             myPerm === 'active'
-                              ? 'pane-badge--green'
+                              ? 'dela-badge--green'
                               : myPerm === 'paused'
-                                ? 'pane-badge--amber'
-                                : 'pane-badge--neutral'
+                                ? 'dela-badge--amber'
+                                : 'dela-badge--neutral'
                           }`}
                         >
                           {myPerm === 'active'
@@ -498,7 +498,7 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
                           {myPerm === 'active' ? (
                             <button
                               type="button"
-                              className="pane-button pane-button--secondary"
+                              className="dela-button dela-button--secondary"
                               style={{ height: 28, padding: '0 10px', fontSize: 12 }}
                               disabled={isBusy}
                               aria-label={`Pause wallpaper sharing for ${f.user.username}`}
@@ -511,7 +511,7 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
                           ) : (
                             <button
                               type="button"
-                              className="pane-button pane-button--primary"
+                              className="dela-button dela-button--primary"
                               style={{ height: 28, padding: '0 10px', fontSize: 12 }}
                               disabled={isBusy}
                               aria-label={`Resume wallpaper sharing for ${f.user.username}`}
@@ -527,7 +527,7 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
                           {myPerm !== 'revoked' && (
                             <button
                               type="button"
-                              className="pane-button pane-button--ghost"
+                              className="dela-button dela-button--ghost"
                               style={{ height: 28, padding: '0 10px', fontSize: 12 }}
                               disabled={isBusy}
                               aria-label={`Revoke wallpaper sharing for ${f.user.username}`}
@@ -585,7 +585,7 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
 
         {/* Right Column: Requests, Invites & Blocked */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          <section className="pane-card social-card">
+          <section className="dela-card social-card">
             <h3 style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               Incoming Requests ({overview.incomingRequests.length})
               {overview.incomingRequests.length > 0 && (
@@ -627,7 +627,7 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
                     <div className="person-row__actions">
                       <button
                         type="button"
-                        className="pane-button pane-button--primary"
+                        className="dela-button dela-button--primary"
                         style={{ height: 32, padding: '0 10px', fontSize: 12 }}
                         disabled={Boolean(busyActionIds[req.id])}
                         onClick={() => void handleRespond(req.id, true)}
@@ -636,7 +636,7 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
                       </button>
                       <button
                         type="button"
-                        className="pane-button pane-button--secondary"
+                        className="dela-button dela-button--secondary"
                         style={{ height: 32, padding: '0 10px', fontSize: 12 }}
                         disabled={Boolean(busyActionIds[req.id])}
                         onClick={() => void handleRespond(req.id, false)}
@@ -666,7 +666,7 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
                       </div>
                       <button
                         type="button"
-                        className="pane-button pane-button--ghost"
+                        className="dela-button dela-button--ghost"
                         style={{ height: 30, padding: '0 10px', fontSize: 12 }}
                         onClick={() => void handleCancel(req.id)}
                       >
@@ -679,20 +679,20 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
             )}
           </section>
 
-          <section className="pane-card social-card">
+          <section className="dela-card social-card">
             <h3 style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <KeyRound size={15} /> Invite Codes
             </h3>
             <button
               type="button"
-              className="pane-button pane-button--secondary"
+              className="dela-button dela-button--secondary"
               onClick={() => void handleGenerateInvite()}
             >
               Generate Shareable Code
             </button>
 
             {inviteCode && (
-              <div className="pane-alert pane-alert--info">
+              <div className="dela-alert dela-alert--info">
                 Share code: <strong>{inviteCode.code}</strong> (valid 72h, up to{' '}
                 {inviteCode.maxUses} uses)
               </div>
@@ -703,15 +703,15 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
               style={{ display: 'flex', gap: 8, marginTop: 4 }}
             >
               <input
-                className="pane-input"
+                className="dela-input"
                 aria-label="Enter invite code"
-                placeholder="PANE-XXXXXXXX"
+                placeholder="DELA-XXXXXXXX"
                 value={redeemInput}
                 onChange={(e) => setRedeemInput(e.target.value)}
               />
               <button
                 type="submit"
-                className="pane-button pane-button--primary"
+                className="dela-button dela-button--primary"
                 style={{ flexShrink: 0 }}
               >
                 Redeem
@@ -720,7 +720,7 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
           </section>
 
           {overview.blocked.length > 0 && (
-            <section className="pane-card social-card">
+            <section className="dela-card social-card">
               <h3>Blocked Users ({overview.blocked.length})</h3>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {overview.blocked.map((b) => (
@@ -734,7 +734,7 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
                     </div>
                     <button
                       type="button"
-                      className="pane-button pane-button--secondary"
+                      className="dela-button dela-button--secondary"
                       style={{ height: 30, padding: '0 10px', fontSize: 12 }}
                       onClick={() => void handleUnblock(b.user.id)}
                     >
@@ -750,16 +750,16 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
 
       {reportTarget && (
         <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Report user">
-          <form className="pane-card modal-card" onSubmit={handleSubmitReport}>
+          <form className="dela-card modal-card" onSubmit={handleSubmitReport}>
             <h3 style={{ margin: '0 0 12px', fontSize: 17 }}>
               Report @{reportTarget.username}
             </h3>
             <div className="auth-form">
-              <div className="pane-field">
+              <div className="dela-field">
                 <label htmlFor="report-reason">Reason</label>
                 <select
                   id="report-reason"
-                  className="pane-input"
+                  className="dela-input"
                   value={reportReason}
                   onChange={(e) =>
                     setReportReason(e.target.value as typeof reportReason)
@@ -772,11 +772,11 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
                   <option value="other">Other</option>
                 </select>
               </div>
-              <div className="pane-field">
+              <div className="dela-field">
                 <label htmlFor="report-details">Details (optional)</label>
                 <textarea
                   id="report-details"
-                  className="pane-textarea"
+                  className="dela-textarea"
                   value={reportDetails}
                   onChange={(e) => setReportDetails(e.target.value)}
                   maxLength={500}
@@ -785,12 +785,12 @@ export function FriendsView({ onCountChange }: FriendsViewProps) {
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                 <button
                   type="button"
-                  className="pane-button pane-button--secondary"
+                  className="dela-button dela-button--secondary"
                   onClick={() => setReportTarget(null)}
                 >
                   Cancel
                 </button>
-                <button type="submit" className="pane-button pane-button--danger">
+                <button type="submit" className="dela-button dela-button--danger">
                   Submit Report
                 </button>
               </div>

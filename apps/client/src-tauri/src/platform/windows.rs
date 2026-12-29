@@ -28,14 +28,14 @@ use crate::config::{app_data_dir, originals_dir, WallpaperFit};
 use crate::platform::{ApplyWallpaperResult, MonitorInfo};
 
 #[cfg(debug_assertions)]
-const APP_USER_MODEL_ID: &str = "com.pane.app.test";
+const APP_USER_MODEL_ID: &str = "com.dela.app.test";
 #[cfg(not(debug_assertions))]
-const APP_USER_MODEL_ID: &str = "com.pane.app";
+const APP_USER_MODEL_ID: &str = "com.dela.app";
 const RUN_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(debug_assertions)]
-const RUN_VALUE_NAME: &str = "PaneTestSyncAgent";
+const RUN_VALUE_NAME: &str = "DelaTestSyncAgent";
 #[cfg(not(debug_assertions))]
-const RUN_VALUE_NAME: &str = "Pane";
+const RUN_VALUE_NAME: &str = "Dela";
 const EMBEDDED_ICON_128: &[u8] = include_bytes!("../../icons/128x128.png");
 
 struct ComGuard {
@@ -257,13 +257,13 @@ pub fn backup_original_wallpaper_verified(
         .unwrap_or(0);
 
     let wall_dir_lower = crate::config::wallpapers_dir().to_string_lossy().to_lowercase();
-    let is_pane_rendered = |p: &PathBuf| -> bool {
+    let is_dela_rendered = |p: &PathBuf| -> bool {
         let lower = p.to_string_lossy().to_lowercase();
         !wall_dir_lower.is_empty() && lower.starts_with(&wall_dir_lower)
     };
 
     for src in candidates {
-        if !src.exists() || !src.is_file() || is_pane_rendered(&src) {
+        if !src.exists() || !src.is_file() || is_dela_rendered(&src) {
             continue;
         }
         let Ok(bytes) = fs::read(&src) else {
@@ -518,7 +518,7 @@ fn get_autostart_enabled_for_value(value_name: &str) -> Result<bool, String> {
 }
 
 fn ensure_app_user_model_id() -> PathBuf {
-    let icon_path = app_data_dir().join("pane-icon.png");
+    let icon_path = app_data_dir().join("dela-icon.png");
     if !icon_path.exists() {
         let _ = fs::write(&icon_path, EMBEDDED_ICON_128);
     }
@@ -527,9 +527,9 @@ fn ensure_app_user_model_id() -> PathBuf {
     let subkey = format!(r"Software\Classes\AppUserModelId\{APP_USER_MODEL_ID}");
     if let Ok((key, _)) = hkcu.create_subkey(&subkey) {
         #[cfg(debug_assertions)]
-        let display_name = "Pane Test";
+        let display_name = "Dela Test";
         #[cfg(not(debug_assertions))]
-        let display_name = "Pane";
+        let display_name = "Dela";
         let _ = key.set_value("DisplayName", &display_name);
         if let Ok(clean_icon) = clean_windows_path(&icon_path) {
             let _ = key.set_value("IconUri", &clean_icon);
@@ -611,8 +611,8 @@ mod tests {
 
     #[test]
     fn toggles_windows_autostart_registry_cleanly() {
-        // Use an isolated throwaway Run value so unit tests NEVER touch real "Pane" or "PaneTestSyncAgent"!
-        const TEST_RUN_VALUE: &str = "PaneUnitTestAutostart_Isolated";
+        // Use an isolated throwaway Run value so unit tests NEVER touch real "Dela" or "DelaTestSyncAgent"!
+        const TEST_RUN_VALUE: &str = "DelaUnitTestAutostart_Isolated";
         let _ = set_autostart_for_value(TEST_RUN_VALUE, false);
         assert!(set_autostart_for_value(TEST_RUN_VALUE, true).expect("enable autostart"));
         assert!(get_autostart_enabled_for_value(TEST_RUN_VALUE).expect("verify enabled"));

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { StickyNoteRecord, TextObject } from '@pane/shared';
+import type { StickyNoteRecord, TextObject } from '@dela/shared';
 import * as platform from '../lib/platform.js';
 import {
   __resetTokenStoreForTests,
@@ -166,7 +166,7 @@ describe('Skeptical Audit — Batch 4 Client Regression Tests', () => {
         avatarAssetId: null,
         avatarUrl: null,
       },
-      paneId: null,
+      delaId: null,
       noteType: 'text',
       textContent: 'Already read note should never resurrect',
       drawingOps: [],

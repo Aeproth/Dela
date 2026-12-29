@@ -16,7 +16,7 @@ export interface AccountDeletionDeps {
 
 /**
  * Executes complete GDPR Art. 17 account erasure across SQLite, crash-safe physical media cleanup
- * under `uploads/` (preserving any shared assets still referenced by other users' surviving Panes),
+ * under `uploads/` (preserving any shared assets still referenced by other users' surviving Delas),
  * live WebSocket sessions, pending WS tickets, and offline friend Android devices (F-09 + DEL 8).
  */
 export async function executeAccountDeletion(
@@ -32,12 +32,12 @@ export async function executeAccountDeletion(
   deps.wsTickets?.revokeForUser(userId);
   deps.wsHub?.disconnectUser(userId, 'Account deleted');
 
-  // 2. Remove user from surviving shared rooms and notify collaborators on deleted panes
-  for (const paneId of result.sharedPaneIds) {
-    deps.wsHub?.revokeUserFromPane(paneId, userId, 'Account deleted');
+  // 2. Remove user from surviving shared rooms and notify collaborators on deleted delas
+  for (const delaId of result.sharedDelaIds) {
+    deps.wsHub?.revokeUserFromDela(delaId, userId, 'Account deleted');
   }
-  for (const collab of result.ownedPaneCollaborators) {
-    deps.wsHub?.revokeUserFromPane(collab.paneId, collab.userId, 'Pane owner deleted account');
+  for (const collab of result.ownedDelaCollaborators) {
+    deps.wsHub?.revokeUserFromDela(collab.delaId, collab.userId, 'Dela owner deleted account');
   }
 
   // 3. Notify friends' devices (WS + offline FCM) that grants involving the deleted account are revoked

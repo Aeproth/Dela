@@ -1,6 +1,6 @@
 ﻿# Third-Party Licenses
 
-Pane bundles and uses the following third-party open-source font software in full compliance with its licenses. No proprietary emoji artwork from Apple, Meta/Facebook, or Instagram is copied or bundled.
+Dela bundles and uses the following third-party open-source font software in full compliance with its licenses. No proprietary emoji artwork from Apple, Meta/Facebook, or Instagram is copied or bundled.
 
 ---
 

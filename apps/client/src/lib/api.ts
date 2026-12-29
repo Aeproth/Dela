@@ -1,5 +1,5 @@
 import type {
-  AddPaneMemberInput,
+  AddDelaMemberInput,
   AssetInfo,
   AssetKind,
   AuthResponse,
@@ -7,7 +7,7 @@ import type {
   CanvasOp,
   CanvasOpInput,
   CreateDirectTrustGrantInput,
-  CreatePaneInput,
+  CreateDelaInput,
   CreateReportInput,
   CreateStickyNoteInput,
   DeleteAccountResponse,
@@ -21,13 +21,13 @@ import type {
   FriendWallpaperPermissionStatus,
   InviteCodeInfo,
   LoginInput,
-  PaneDetail,
-  PaneMemberInfo,
-  PaneSummary,
+  DelaDetail,
+  DelaMemberInfo,
+  DelaSummary,
   PublicDeviceSummary,
   RegisterDeviceInput,
   RegisterInput,
-  SendPaneResult,
+  SendDelaResult,
   ServerPushCapabilities,
   SessionInfo,
   SharedWallpaperRecord,
@@ -38,16 +38,16 @@ import type {
   TemporaryWallpaperRecord,
   TrustGrantsOverview,
   UpdateDevicePushTokenInput,
-  UpdateMyPanePrefsInput,
-  UpdatePaneInput,
-  UpdatePaneMemberInput,
+  UpdateMyDelaPrefsInput,
+  UpdateDelaInput,
+  UpdateDelaMemberInput,
   UpdateProfileInput,
   UpdateStickyNoteInput,
   UpdateTrustGrantInput,
   UserProfile,
   UserSearchResult,
   WsTicketResponse,
-} from '@pane/shared';
+} from '@dela/shared';
 import {
   getExistingLocalDeviceId,
   rotateStableLocalDeviceId,
@@ -68,8 +68,8 @@ import {
 } from './platform.js';
 import { readStorage, removeStorage, writeStorage } from './storage.js';
 
-const STORAGE_KEY_TOKENS = 'pane.auth.tokens.v1';
-const STORAGE_KEY_SERVER_URL = 'pane.server.url.v1';
+const STORAGE_KEY_TOKENS = 'dela.auth.tokens.v1';
+const STORAGE_KEY_SERVER_URL = 'dela.server.url.v1';
 
 export class ApiError extends Error {
   constructor(
@@ -92,7 +92,7 @@ export function normalizeServerUrl(raw: string): string {
     parsed = new URL(trimmed);
   } catch {
     throw new Error(
-      'Server URL must include http:// or https:// (for example, https://pane.example.com or http://192.168.x.x:4100)',
+      'Server URL must include http:// or https:// (for example, https://dela.example.com or http://192.168.x.x:4100)',
     );
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -150,7 +150,7 @@ function resolveRequiredApiBaseUrl(): string {
   const base = getApiBaseUrl();
   if (!base && isTauriRuntime()) {
     throw new Error(
-      'No Pane server URL is configured yet. Enter your HTTPS Pane server address and tap Save Server first.',
+      'No Dela server URL is configured yet. Enter your HTTPS Dela server address and tap Save Server first.',
     );
   }
   return base;
@@ -221,7 +221,7 @@ function clearLocalAccountCaches(clearDeviceId = false): void {
     if (typeof sessionStorage !== 'undefined') {
       for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
         const k = sessionStorage.key(i);
-        if (k && k.startsWith('pane.nav.secondaryStack.v1.')) {
+        if (k && k.startsWith('dela.nav.secondaryStack.v1.')) {
           sessionStorage.removeItem(k);
         }
       }
@@ -233,7 +233,7 @@ function clearLocalAccountCaches(clearDeviceId = false): void {
     if (typeof localStorage !== 'undefined') {
       for (let i = localStorage.length - 1; i >= 0; i -= 1) {
         const k = localStorage.key(i);
-        if (k && k.startsWith('pane.appliedMarkers.v1:')) {
+        if (k && k.startsWith('dela.appliedMarkers.v1:')) {
           localStorage.removeItem(k);
         }
       }
@@ -242,7 +242,7 @@ function clearLocalAccountCaches(clearDeviceId = false): void {
     // ignore storage restrictions
   }
   if (clearDeviceId) {
-    removeStorage('pane.device.id.v1');
+    removeStorage('dela.device.id.v1');
   }
 }
 
@@ -263,7 +263,7 @@ export async function clearLocalAuthSession(): Promise<void> {
 }
 
 /**
- * Switches the active Pane server URL with strict security guards:
+ * Switches the active Dela server URL with strict security guards:
  * - Requires logged-out state (rejects while active session tokens exist or OS vault is unavailable).
  * - In Tauri runtime, clears any residual OS token vault state BEFORE saving the new origin in Rust,
  *   and returns `needsReload: true` so WebView reloads with the updated per-origin production CSP.
@@ -277,7 +277,7 @@ export async function switchConfiguredServerUrl(
     );
   }
   if (loadStoredTokens() !== null) {
-    throw new Error('Sign out before changing the Pane server URL.');
+    throw new Error('Sign out before changing the Dela server URL.');
   }
 
   const normalized = raw && raw.trim() ? normalizeServerUrl(raw) : null;
@@ -799,7 +799,7 @@ export async function persistAuthTokens(
 }
 
 /**
- * On Android, PaneSyncWorker may rotate tokens in the background while WebView is paused.
+ * On Android, DelaSyncWorker may rotate tokens in the background while WebView is paused.
  * Adopts ONLY the latest access token into WebView RAM — refreshToken stays exclusively in native Keystore.
  * Strictly guarded by both `jsSessionGeneration` and monotonic native `authGeneration` so a stale
  * IPC response can NEVER resurrect a logged-out or superseded account session.
@@ -934,8 +934,8 @@ async function performRefresh(failedAccessToken?: string): Promise<AuthResponse 
   const baseUrl = getApiBaseUrl();
 
   // On native Tauri runtimes (Android & Windows), ALL refreshes MUST route exclusively through
-  // the serialized native bridge (Android `PaneSyncWorker.authRefreshLock` / Windows named mutex
-  // `Local\PaneAuthRefreshMutex_*`). Direct WebView `fetch('/api/auth/refresh')` is strictly banned.
+  // the serialized native bridge (Android `DelaSyncWorker.authRefreshLock` / Windows named mutex
+  // `Local\DelaAuthRefreshMutex_*`). Direct WebView `fetch('/api/auth/refresh')` is strictly banned.
   if (isTauriRuntime()) {
     if (!baseUrl) return null;
     if (!tokens?.accessToken && !tokens?.refreshToken && !isNativeManaged) {
@@ -1385,63 +1385,63 @@ export const api = {
     return data.asset;
   },
 
-  async listPanes(): Promise<PaneSummary[]> {
-    const res = await authedFetch('/api/panes');
+  async listDelas(): Promise<DelaSummary[]> {
+    const res = await authedFetch('/api/delas');
     if (!res.ok) throw await parseError(res);
-    const data = (await res.json()) as { panes: PaneSummary[] };
-    return data.panes;
+    const data = (await res.json()) as { delas: DelaSummary[] };
+    return data.delas;
   },
 
-  async createPane(input: Partial<CreatePaneInput>): Promise<PaneDetail> {
-    const res = await authedFetch('/api/panes', {
+  async createDela(input: Partial<CreateDelaInput>): Promise<DelaDetail> {
+    const res = await authedFetch('/api/delas', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
     });
     if (!res.ok) throw await parseError(res);
-    const data = (await res.json()) as { pane: PaneDetail };
-    return data.pane;
+    const data = (await res.json()) as { dela: DelaDetail };
+    return data.dela;
   },
 
-  async openPersonalPane(): Promise<PaneDetail> {
-    const res = await authedFetch('/api/panes/personal', {
+  async openPersonalDela(): Promise<DelaDetail> {
+    const res = await authedFetch('/api/delas/personal', {
       method: 'POST',
     });
     if (!res.ok) throw await parseError(res);
-    const data = (await res.json()) as { pane: PaneDetail };
-    return data.pane;
+    const data = (await res.json()) as { dela: DelaDetail };
+    return data.dela;
   },
 
-  async openFriendPane(friendUserId: string): Promise<PaneDetail> {
-    const res = await this.openFriendPaneWithWallpaper(friendUserId);
-    return res.pane;
+  async openFriendDela(friendUserId: string): Promise<DelaDetail> {
+    const res = await this.openFriendDelaWithWallpaper(friendUserId);
+    return res.dela;
   },
 
-  async openFriendPaneWithWallpaper(friendUserId: string): Promise<{
-    pane: PaneDetail;
+  async openFriendDelaWithWallpaper(friendUserId: string): Promise<{
+    dela: DelaDetail;
     friendSharedWallpaper: FriendSharedWallpaperResponse | null;
   }> {
     const res = await authedFetch(
-      `/api/panes/with-friend/${encodeURIComponent(friendUserId)}`,
+      `/api/delas/with-friend/${encodeURIComponent(friendUserId)}`,
       { method: 'POST' },
     );
     if (!res.ok) throw await parseError(res);
     const data = (await res.json()) as {
-      pane: PaneDetail;
+      dela: DelaDetail;
       friendSharedWallpaper?: FriendSharedWallpaperResponse | null;
     };
     return {
-      pane: data.pane,
+      dela: data.dela,
       friendSharedWallpaper: data.friendSharedWallpaper ?? null,
     };
   },
 
-  async sendPane(
-    paneId: string,
+  async sendDela(
+    delaId: string,
     recipientUserId?: string,
     idempotencyKey?: string,
     durationMs?: number,
-  ): Promise<SendPaneResult> {
+  ): Promise<SendDelaResult> {
     const body: Record<string, string | number> = {
       idempotencyKey: idempotencyKey || generateClientIdempotencyKey(),
     };
@@ -1450,7 +1450,7 @@ export const api = {
       body.durationMs = Math.round(durationMs);
     }
     const res = await authedFetch(
-      `/api/panes/${encodeURIComponent(paneId)}/send`,
+      `/api/delas/${encodeURIComponent(delaId)}/send`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1458,56 +1458,56 @@ export const api = {
       },
     );
     if (!res.ok) throw await parseError(res);
-    const data = (await res.json()) as { result: SendPaneResult };
+    const data = (await res.json()) as { result: SendDelaResult };
     return data.result;
   },
 
-  async getPane(paneId: string, afterSeq = 0): Promise<PaneDetail> {
+  async getDela(delaId: string, afterSeq = 0): Promise<DelaDetail> {
     const suffix = afterSeq > 0 ? `?afterSeq=${afterSeq}` : '';
-    const res = await authedFetch(`/api/panes/${encodeURIComponent(paneId)}${suffix}`);
+    const res = await authedFetch(`/api/delas/${encodeURIComponent(delaId)}${suffix}`);
     if (!res.ok) throw await parseError(res);
-    const data = (await res.json()) as { pane: PaneDetail };
-    return data.pane;
+    const data = (await res.json()) as { dela: DelaDetail };
+    return data.dela;
   },
 
-  async getPaneSurface(
-    paneId: string,
+  async getDelaSurface(
+    delaId: string,
     target: SurfaceRenderTarget = 'app_canvas',
   ): Promise<SurfaceRenderDocument> {
     const res = await authedFetch(
-      `/api/panes/${encodeURIComponent(paneId)}/surface?target=${encodeURIComponent(target)}`,
+      `/api/delas/${encodeURIComponent(delaId)}/surface?target=${encodeURIComponent(target)}`,
     );
     if (!res.ok) throw await parseError(res);
     const data = (await res.json()) as { surface: SurfaceRenderDocument };
     return data.surface;
   },
 
-  async updatePane(
-    paneId: string,
-    input: UpdatePaneInput,
-  ): Promise<PaneSummary> {
-    const res = await authedFetch(`/api/panes/${encodeURIComponent(paneId)}`, {
+  async updateDela(
+    delaId: string,
+    input: UpdateDelaInput,
+  ): Promise<DelaSummary> {
+    const res = await authedFetch(`/api/delas/${encodeURIComponent(delaId)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input),
     });
     if (!res.ok) throw await parseError(res);
-    const data = (await res.json()) as { pane: PaneSummary };
-    return data.pane;
+    const data = (await res.json()) as { dela: DelaSummary };
+    return data.dela;
   },
 
-  async deletePane(paneId: string): Promise<void> {
-    const res = await authedFetch(`/api/panes/${encodeURIComponent(paneId)}`, {
+  async deleteDela(delaId: string): Promise<void> {
+    const res = await authedFetch(`/api/delas/${encodeURIComponent(delaId)}`, {
       method: 'DELETE',
     });
     if (!res.ok) throw await parseError(res);
   },
 
   async appendOps(
-    paneId: string,
+    delaId: string,
     ops: CanvasOpInput[],
   ): Promise<{ ops: CanvasOp[]; currentSeq: number }> {
-    const res = await authedFetch(`/api/panes/${encodeURIComponent(paneId)}/ops`, {
+    const res = await authedFetch(`/api/delas/${encodeURIComponent(delaId)}/ops`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ops }),
@@ -1626,23 +1626,23 @@ export const api = {
     if (!res.ok) throw await parseError(res);
   },
 
-  // --- Phase 3: Pane Sharing & Member Permissions ---
+  // --- Phase 3: Dela Sharing & Member Permissions ---
 
-  async listPaneMembers(paneId: string): Promise<PaneMemberInfo[]> {
+  async listDelaMembers(delaId: string): Promise<DelaMemberInfo[]> {
     const res = await authedFetch(
-      `/api/panes/${encodeURIComponent(paneId)}/members`,
+      `/api/delas/${encodeURIComponent(delaId)}/members`,
     );
     if (!res.ok) throw await parseError(res);
-    const data = (await res.json()) as { members: PaneMemberInfo[] };
+    const data = (await res.json()) as { members: DelaMemberInfo[] };
     return data.members;
   },
 
-  async addPaneMember(
-    paneId: string,
-    input: AddPaneMemberInput,
-  ): Promise<PaneMemberInfo> {
+  async addDelaMember(
+    delaId: string,
+    input: AddDelaMemberInput,
+  ): Promise<DelaMemberInfo> {
     const res = await authedFetch(
-      `/api/panes/${encodeURIComponent(paneId)}/members`,
+      `/api/delas/${encodeURIComponent(delaId)}/members`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1650,17 +1650,17 @@ export const api = {
       },
     );
     if (!res.ok) throw await parseError(res);
-    const data = (await res.json()) as { member: PaneMemberInfo };
+    const data = (await res.json()) as { member: DelaMemberInfo };
     return data.member;
   },
 
-  async updatePaneMember(
-    paneId: string,
+  async updateDelaMember(
+    delaId: string,
     targetUserId: string,
-    input: UpdatePaneMemberInput,
-  ): Promise<PaneMemberInfo> {
+    input: UpdateDelaMemberInput,
+  ): Promise<DelaMemberInfo> {
     const res = await authedFetch(
-      `/api/panes/${encodeURIComponent(paneId)}/members/${encodeURIComponent(targetUserId)}`,
+      `/api/delas/${encodeURIComponent(delaId)}/members/${encodeURIComponent(targetUserId)}`,
       {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -1668,24 +1668,24 @@ export const api = {
       },
     );
     if (!res.ok) throw await parseError(res);
-    const data = (await res.json()) as { member: PaneMemberInfo };
+    const data = (await res.json()) as { member: DelaMemberInfo };
     return data.member;
   },
 
-  async removePaneMember(paneId: string, targetUserId: string): Promise<void> {
+  async removeDelaMember(delaId: string, targetUserId: string): Promise<void> {
     const res = await authedFetch(
-      `/api/panes/${encodeURIComponent(paneId)}/members/${encodeURIComponent(targetUserId)}`,
+      `/api/delas/${encodeURIComponent(delaId)}/members/${encodeURIComponent(targetUserId)}`,
       { method: 'DELETE' },
     );
     if (!res.ok) throw await parseError(res);
   },
 
-  async updateMyPanePrefs(
-    paneId: string,
-    input: UpdateMyPanePrefsInput,
-  ): Promise<PaneSummary> {
+  async updateMyDelaPrefs(
+    delaId: string,
+    input: UpdateMyDelaPrefsInput,
+  ): Promise<DelaSummary> {
     const res = await authedFetch(
-      `/api/panes/${encodeURIComponent(paneId)}/my-preferences`,
+      `/api/delas/${encodeURIComponent(delaId)}/my-preferences`,
       {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -1693,8 +1693,8 @@ export const api = {
       },
     );
     if (!res.ok) throw await parseError(res);
-    const data = (await res.json()) as { pane: PaneSummary };
-    return data.pane;
+    const data = (await res.json()) as { dela: DelaSummary };
+    return data.dela;
   },
 
   // --- Phase 3: Sticky Notes ---

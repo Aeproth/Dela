@@ -8,12 +8,12 @@ import type {
   AuthResponse,
   DevicePendingSyncItem,
   FriendsOverview,
-  PaneDetail,
-  SendPaneResult,
+  DelaDetail,
+  SendDelaResult,
   ServerWsMessage,
   TemporaryWallpaperRecord,
-} from '@pane/shared';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+} from '@dela/shared';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -42,12 +42,12 @@ async function createLargePng(r: number, g: number, b: number): Promise<Buffer> 
     .toBuffer();
 }
 
-async function startServer(dataDir: string): Promise<{ server: BuiltPaneServer; port: number }> {
+async function startServer(dataDir: string): Promise<{ server: BuiltDelaServer; port: number }> {
   const server = await buildApp({
     host: '127.0.0.1',
     port: 0,
     dataDir,
-    dbPath: path.join(dataDir, 'pane.db'),
+    dbPath: path.join(dataDir, 'dela.db'),
     uploadsDir: path.join(dataDir, 'uploads'),
   });
   await server.app.listen({ host: '127.0.0.1', port: 0 });
@@ -57,7 +57,7 @@ async function startServer(dataDir: string): Promise<{ server: BuiltPaneServer; 
 }
 
 async function registerUser(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   username: string,
   displayName: string,
 ): Promise<AuthResponse> {
@@ -66,8 +66,8 @@ async function registerUser(
     url: '/api/auth/register',
     payload: {
       username,
-      email: `${username}@pane.test`,
-      password: 'PaneStrongPassword123!',
+      email: `${username}@dela.test`,
+      password: 'DelaStrongPassword123!',
       displayName,
       acceptTerms: true,
     },
@@ -77,7 +77,7 @@ async function registerUser(
 }
 
 async function connectWs(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   port: number,
   accessToken: string,
   deviceId?: string,
@@ -142,12 +142,12 @@ async function connectWs(
 }
 
 async function uploadImageAsset(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   token: string,
   pngBytes: Buffer,
   filename = 'wall.png',
 ): Promise<string> {
-  const boundary = '----PaneBoundaryThumbTest';
+  const boundary = '----DelaBoundaryThumbTest';
   const body = Buffer.concat([
     Buffer.from(
       `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: image/png\r\n\r\n`,
@@ -170,7 +170,7 @@ async function uploadImageAsset(
 
 describe('Single-Step Mutual Friend Approval, Wallpaper Thumbnails, Pause/Revoke Queue Purge & Idempotency E2E', () => {
   it('enforces friend request persistence, duplicate prevention, immediate mutual wallpaper permission across restarts, and removes legacy approval routes', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-ux-friends-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-ux-friends-'));
     let active = await startServer(tmpDir);
     cleanups.push(async () => {
       await active.server.close();
@@ -298,22 +298,22 @@ describe('Single-Step Mutual Friend Approval, Wallpaper Thumbnails, Pause/Revoke
     await wsAlice.waitFor((m) => m.type === 'friend_event' && m.event === 'request_accepted');
 
     // 3. Immediate bidirectional wallpaper sends with ZERO second approval prompts!
-    const sharedPane = (
+    const sharedDela = (
       await active.server.app.inject({
         method: 'POST',
-        url: `/api/panes/with-friend/${bob.user.id}`,
+        url: `/api/delas/with-friend/${bob.user.id}`,
         headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       })
-    ).json() as { pane: PaneDetail };
+    ).json() as { dela: DelaDetail };
 
     const sendAtoB = (
       await active.server.app.inject({
         method: 'POST',
-        url: `/api/panes/${sharedPane.pane.id}/send`,
+        url: `/api/delas/${sharedDela.dela.id}/send`,
         headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
         payload: { recipientUserId: bob.user.id, idempotencyKey: 'idem-single-step-1' },
       })
-    ).json() as { result: SendPaneResult };
+    ).json() as { result: SendDelaResult };
     expect(sendAtoB.result.status).toBe('sent');
     expect(sendAtoB.result.requestedApprovalCount).toBe(0);
     expect(sendAtoB.result.deliveredLiveCount).toBe(1);
@@ -322,11 +322,11 @@ describe('Single-Step Mutual Friend Approval, Wallpaper Thumbnails, Pause/Revoke
     const sendBtoA = (
       await active.server.app.inject({
         method: 'POST',
-        url: `/api/panes/${sharedPane.pane.id}/send`,
+        url: `/api/delas/${sharedDela.dela.id}/send`,
         headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
         payload: { recipientUserId: alice.user.id },
       })
-    ).json() as { result: SendPaneResult };
+    ).json() as { result: SendDelaResult };
     expect(sendBtoA.result.status).toBe('sent');
     expect(sendBtoA.result.requestedApprovalCount).toBe(0);
     await wsAlice.waitFor((m) => m.type === 'device_surface_update' && m.deviceId === 'dev-alice-win');
@@ -357,11 +357,11 @@ describe('Single-Step Mutual Friend Approval, Wallpaper Thumbnails, Pause/Revoke
     const sendToBoth = (
       await active.server.app.inject({
         method: 'POST',
-        url: `/api/panes/${sharedPane.pane.id}/send`,
+        url: `/api/delas/${sharedDela.dela.id}/send`,
         headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
         payload: { recipientUserId: bob.user.id },
       })
-    ).json() as { result: SendPaneResult };
+    ).json() as { result: SendDelaResult };
     expect(sendToBoth.result.status).toBe('sent');
     expect(sendToBoth.result.deliveredLiveCount).toBe(2);
     expect(sendToBoth.result.requestedApprovalCount).toBe(0);
@@ -388,18 +388,18 @@ describe('Single-Step Mutual Friend Approval, Wallpaper Thumbnails, Pause/Revoke
     const sendAfterRestart = (
       await active.server.app.inject({
         method: 'POST',
-        url: `/api/panes/${sharedPane.pane.id}/send`,
+        url: `/api/delas/${sharedDela.dela.id}/send`,
         headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
         payload: { recipientUserId: bob.user.id },
       })
-    ).json() as { result: SendPaneResult };
+    ).json() as { result: SendDelaResult };
     expect(sendAfterRestart.result.status).toBe('sent');
     expect(sendAfterRestart.result.deliveredLiveCount).toBe(1);
     expect(sendAfterRestart.result.requestedApprovalCount).toBe(0);
   });
 
   it('serves optimized sharp WebP wallpaper thumbnails strictly to accepted friends, refreshes live on wallpaper changes, and rejects strangers/pending/removed/blocked with 403', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-ux-thumbs-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-ux-thumbs-'));
     const { server, port } = await startServer(tmpDir);
     cleanups.push(async () => {
       await server.close();
@@ -585,7 +585,7 @@ describe('Single-Step Mutual Friend Approval, Wallpaper Thumbnails, Pause/Revoke
   });
 
   it('clearly distinguishes Pause Sharing, Revoke Sharing, and Remove Friend, purges queued offline updates on pause/revoke, and guarantees idempotent offline reconnect delivery', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-ux-perm-queue-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-ux-perm-queue-'));
     let active = await startServer(tmpDir);
     cleanups.push(async () => {
       await active.server.close();
@@ -626,23 +626,23 @@ describe('Single-Step Mutual Friend Approval, Wallpaper Thumbnails, Pause/Revoke
       },
     });
 
-    const sharedPane = (
+    const sharedDela = (
       await active.server.app.inject({
         method: 'POST',
-        url: `/api/panes/with-friend/${bob.user.id}`,
+        url: `/api/delas/with-friend/${bob.user.id}`,
         headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       })
-    ).json() as { pane: PaneDetail };
+    ).json() as { dela: DelaDetail };
 
     // 1. Alice sends while Bob is OFFLINE -> queued_offline
     const q1 = (
       await active.server.app.inject({
         method: 'POST',
-        url: `/api/panes/${sharedPane.pane.id}/send`,
+        url: `/api/delas/${sharedDela.dela.id}/send`,
         headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
         payload: { recipientUserId: bob.user.id, idempotencyKey: 'idem-offline-1' },
       })
-    ).json() as { result: SendPaneResult };
+    ).json() as { result: SendDelaResult };
     expect(q1.result.status).toBe('queued_offline');
     expect(q1.result.queuedOfflineCount).toBe(1);
 
@@ -692,11 +692,11 @@ describe('Single-Step Mutual Friend Approval, Wallpaper Thumbnails, Pause/Revoke
     const sendWhilePaused = (
       await active.server.app.inject({
         method: 'POST',
-        url: `/api/panes/${sharedPane.pane.id}/send`,
+        url: `/api/delas/${sharedDela.dela.id}/send`,
         headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
         payload: { recipientUserId: bob.user.id },
       })
-    ).json() as { result: SendPaneResult };
+    ).json() as { result: SendDelaResult };
     expect(sendWhilePaused.result.status).toBe('paused');
 
     // 3. Bob RESUMES sharing -> stale paused update does NOT replay; fresh offline send queues cleanly
@@ -719,11 +719,11 @@ describe('Single-Step Mutual Friend Approval, Wallpaper Thumbnails, Pause/Revoke
     const q2 = (
       await active.server.app.inject({
         method: 'POST',
-        url: `/api/panes/${sharedPane.pane.id}/send`,
+        url: `/api/delas/${sharedDela.dela.id}/send`,
         headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
         payload: { recipientUserId: bob.user.id, idempotencyKey: 'idem-reconnect-key-77' },
       })
-    ).json() as { result: SendPaneResult };
+    ).json() as { result: SendDelaResult };
     expect(q2.result.status).toBe('queued_offline');
     const tempId = q2.result.devices[0]!.tempWallpaperId!;
     expect(tempId).toBeTruthy();
@@ -762,7 +762,7 @@ describe('Single-Step Mutual Friend Approval, Wallpaper Thumbnails, Pause/Revoke
       method: 'POST',
       url: '/api/devices/dev-pq-bob-and/sync-ack',
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
-      payload: { paneId: sharedPane.pane.id, appliedSeq: 0, status: 'synced' },
+      payload: { delaId: sharedDela.dela.id, appliedSeq: 0, status: 'synced' },
     });
 
     // Idempotent duplicate send with SAME idempotencyKey MUST NOT re-apply or push a duplicate wakeup!
@@ -770,11 +770,11 @@ describe('Single-Step Mutual Friend Approval, Wallpaper Thumbnails, Pause/Revoke
     const dupSend = (
       await active.server.app.inject({
         method: 'POST',
-        url: `/api/panes/${sharedPane.pane.id}/send`,
+        url: `/api/delas/${sharedDela.dela.id}/send`,
         headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
         payload: { recipientUserId: bob.user.id, idempotencyKey: 'idem-reconnect-key-77' },
       })
-    ).json() as { result: SendPaneResult };
+    ).json() as { result: SendDelaResult };
     expect(dupSend.result.devices[0]?.tempWallpaperId).toBe(tempId);
     await new Promise((r) => setTimeout(r, 80));
     expect(wsBobReconnect.inbox.filter((m) => m.type === 'device_surface_update')).toHaveLength(0);
@@ -805,11 +805,11 @@ describe('Single-Step Mutual Friend Approval, Wallpaper Thumbnails, Pause/Revoke
     const sendAfterRevoke = (
       await active.server.app.inject({
         method: 'POST',
-        url: `/api/panes/${sharedPane.pane.id}/send`,
+        url: `/api/delas/${sharedDela.dela.id}/send`,
         headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
         payload: { recipientUserId: bob.user.id },
       })
-    ).json() as { result: SendPaneResult };
+    ).json() as { result: SendDelaResult };
     expect(sendAfterRevoke.result.status).toBe('revoked');
     expect(sendAfterRevoke.result.deliveredLiveCount).toBe(0);
     expect(sendAfterRevoke.result.queuedOfflineCount).toBe(0);
@@ -833,7 +833,7 @@ describe('Single-Step Mutual Friend Approval, Wallpaper Thumbnails, Pause/Revoke
     });
     const sendAfterRemove = await active.server.app.inject({
       method: 'POST',
-      url: `/api/panes/${sharedPane.pane.id}/send`,
+      url: `/api/delas/${sharedDela.dela.id}/send`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: { recipientUserId: bob.user.id },
     });

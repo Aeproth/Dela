@@ -140,7 +140,7 @@ function compileProxyEntry(entry: string): CompiledProxyRule {
 }
 
 /**
- * Parses `PANE_TRUST_PROXY` / `ServerConfig.trustProxy` into an explicit, validated list of
+ * Parses `DELA_TRUST_PROXY` / `ServerConfig.trustProxy` into an explicit, validated list of
  * trusted proxy IPs/CIDRs.
  *
  * - `false` / `'false'` / `'0'` / `''` -> `[]` (no proxy headers trusted)

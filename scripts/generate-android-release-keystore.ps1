@@ -4,18 +4,18 @@
 .DESCRIPTION
   - Refuses to overwrite an existing keystore (prevents accidental key loss).
   - Prompts interactively using Read-Host -AsSecureString (never prints passwords to console or logs).
-  - Restricts NTFS ACLs on C:\Users\levi\.pane-keys to the current Windows user only.
+  - Restricts NTFS ACLs on C:\Users\levi\.dela-keys to the current Windows user only.
   - Prints ONLY the public SHA-256 certificate fingerprint at completion.
 #>
 param(
-  [string]$KeyDir = 'C:\Users\levi\.pane-keys',
-  [string]$KeyAlias = 'pane-upload',
-  [string]$DistinguishedName = 'CN=Pane App, OU=Mobile, O=Pane, C=SE'
+  [string]$KeyDir = 'C:\Users\levi\.dela-keys',
+  [string]$KeyAlias = 'dela-upload',
+  [string]$DistinguishedName = 'CN=Dela App, OU=Mobile, O=Dela, C=SE'
 )
 
 $ErrorActionPreference = 'Stop'
 
-$keystorePath = Join-Path $KeyDir 'pane-upload-key.jks'
+$keystorePath = Join-Path $KeyDir 'dela-upload-key.jks'
 $propsPath = Join-Path $KeyDir 'keystore.properties'
 
 if (Test-Path -LiteralPath $keystorePath) {
@@ -59,7 +59,7 @@ try {
   & icacls $KeyDir /inheritance:r /grant:r "${currentUser}:(OI)(CI)F" 'SYSTEM:(OI)(CI)F' | Out-Null
 
   # Pass password via process environment variable (avoids exposing secret in command-line history)
-  $env:PANE_KEYTOOL_PASS = $plain1
+  $env:DELA_KEYTOOL_PASS = $plain1
   try {
     & $keytool -genkeypair -v `
       -storetype PKCS12 `
@@ -69,8 +69,8 @@ try {
       -keysize 4096 `
       -validity 10000 `
       -dname $DistinguishedName `
-      -storepass:env PANE_KEYTOOL_PASS `
-      -keypass:env PANE_KEYTOOL_PASS | Out-Null
+      -storepass:env DELA_KEYTOOL_PASS `
+      -keypass:env DELA_KEYTOOL_PASS | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "keytool failed with exit code $LASTEXITCODE" }
 
     $escapedPath = $keystorePath.Replace('\', '\\')
@@ -88,10 +88,10 @@ try {
     Write-Output "Gradle signing config saved at: $propsPath"
     Write-Output ''
     Write-Output 'Public certificate fingerprints (safe to add to Firebase Console & Google Play):'
-    & $keytool -list -v -keystore $keystorePath -alias $KeyAlias -storepass:env PANE_KEYTOOL_PASS |
+    & $keytool -list -v -keystore $keystorePath -alias $KeyAlias -storepass:env DELA_KEYTOOL_PASS |
       Select-String -Pattern 'SHA1:|SHA256:|Valid from:'
   } finally {
-    Remove-Item Env:PANE_KEYTOOL_PASS -ErrorAction SilentlyContinue
+    Remove-Item Env:DELA_KEYTOOL_PASS -ErrorAction SilentlyContinue
   }
 } finally {
   [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr1)

@@ -1,16 +1,16 @@
 import { readStorage, writeStorage } from './storage.js';
 
-export type PaneTheme = 'aurora' | 'dark' | 'light' | 'neon-pink' | 'sunset';
+export type DelaTheme = 'aurora' | 'dark' | 'light' | 'neon-pink' | 'sunset';
 
-export interface PaneThemeOption {
-  id: PaneTheme;
+export interface DelaThemeOption {
+  id: DelaTheme;
   label: string;
   subtitle: string;
   isLight: boolean;
   bgHex: string;
 }
 
-export const PANE_THEMES: readonly PaneThemeOption[] = [
+export const DELA_THEMES: readonly DelaThemeOption[] = [
   {
     id: 'aurora',
     label: 'Aurora',
@@ -48,50 +48,50 @@ export const PANE_THEMES: readonly PaneThemeOption[] = [
   },
 ] as const;
 
-const VALID_THEME_IDS = new Set<string>(PANE_THEMES.map((t) => t.id));
+const VALID_THEME_IDS = new Set<string>(DELA_THEMES.map((t) => t.id));
 
-export const THEME_STORAGE_KEY = 'pane.theme';
-export const THEME_EXPLICIT_STORAGE_KEY = 'pane.theme.explicit.v1';
-export const DEFAULT_PANE_THEME: PaneTheme = 'aurora';
+export const THEME_STORAGE_KEY = 'dela.theme';
+export const THEME_EXPLICIT_STORAGE_KEY = 'dela.theme.explicit.v1';
+export const DEFAULT_DELA_THEME: DelaTheme = 'aurora';
 
-export function normalizeTheme(value: string | null | undefined): PaneTheme {
+export function normalizeTheme(value: string | null | undefined): DelaTheme {
   if (value && VALID_THEME_IDS.has(value)) {
-    return value as PaneTheme;
+    return value as DelaTheme;
   }
-  return DEFAULT_PANE_THEME;
+  return DEFAULT_DELA_THEME;
 }
 
-export function getThemeOption(theme: PaneTheme): PaneThemeOption {
-  return PANE_THEMES.find((t) => t.id === theme) ?? PANE_THEMES[0]!;
+export function getThemeOption(theme: DelaTheme): DelaThemeOption {
+  return DELA_THEMES.find((t) => t.id === theme) ?? DELA_THEMES[0]!;
 }
 
-export function getNextTheme(current: PaneTheme): PaneTheme {
-  const idx = PANE_THEMES.findIndex((t) => t.id === current);
-  if (idx < 0) return DEFAULT_PANE_THEME;
-  return PANE_THEMES[(idx + 1) % PANE_THEMES.length]!.id;
+export function getNextTheme(current: DelaTheme): DelaTheme {
+  const idx = DELA_THEMES.findIndex((t) => t.id === current);
+  if (idx < 0) return DEFAULT_DELA_THEME;
+  return DELA_THEMES[(idx + 1) % DELA_THEMES.length]!.id;
 }
 
 /**
  * Loads the user's active theme:
  * - Fresh installs default to Aurora.
  * - Existing installs that never explicitly picked a theme (where an earlier build auto-wrote
- *   `'dark'` without `pane.theme.explicit.v1`) migrate cleanly to Aurora.
+ *   `'dark'` without `dela.theme.explicit.v1`) migrate cleanly to Aurora.
  * - Any active theme selection by the user (including Light, Neon Pink, Sunset, Aurora, or an
  *   explicitly chosen Dark) is preserved across restarts.
  */
-export function loadSavedTheme(): PaneTheme {
+export function loadSavedTheme(): DelaTheme {
   const stored = readStorage(THEME_STORAGE_KEY);
   if (!stored || !VALID_THEME_IDS.has(stored)) {
-    return DEFAULT_PANE_THEME;
+    return DEFAULT_DELA_THEME;
   }
   const explicit = readStorage(THEME_EXPLICIT_STORAGE_KEY) === '1';
   if (!explicit && stored === 'dark') {
-    return DEFAULT_PANE_THEME;
+    return DEFAULT_DELA_THEME;
   }
-  return stored as PaneTheme;
+  return stored as DelaTheme;
 }
 
-export function applyThemeToDocument(theme: PaneTheme): void {
+export function applyThemeToDocument(theme: DelaTheme): void {
   const normalized = normalizeTheme(theme);
   if (typeof document !== 'undefined') {
     document.documentElement.setAttribute('data-theme', normalized);
@@ -102,7 +102,7 @@ export function applyThemeToDocument(theme: PaneTheme): void {
   }
 }
 
-export function saveAndApplyTheme(theme: PaneTheme): PaneTheme {
+export function saveAndApplyTheme(theme: DelaTheme): DelaTheme {
   const normalized = normalizeTheme(theme);
   applyThemeToDocument(normalized);
   writeStorage(THEME_STORAGE_KEY, normalized);

@@ -397,7 +397,7 @@ export const EMOJI_CATALOG: readonly EmojiEntry[] = [
     ['🥗', 'Green Salad', 'healthy sallad'],
     ['🍝', 'Spaghetti', 'pasta'],
     ['🍜', 'Steaming Bowl', 'ramen noodles nudlar'],
-    ['🍣', 'Sushi', 'japanese sushi'],
+    ['🍣', 'Sushi', 'jadelase sushi'],
     ['🥟', 'Dumpling', 'dumpling'],
     ['🍦', 'Soft Ice Cream', 'dessert glass'],
     ['🍨', 'Ice Cream', 'dessert glass'],
@@ -632,8 +632,8 @@ export const EMOJI_CATALOG: readonly EmojiEntry[] = [
   ]),
 ];
 
-const RECENT_STORAGE_KEY = 'pane.recentEmojis.v1';
-const SKIN_TONE_STORAGE_KEY = 'pane.emojiSkinTone.v1';
+const RECENT_STORAGE_KEY = 'dela.recentEmojis.v1';
+const SKIN_TONE_STORAGE_KEY = 'dela.emojiSkinTone.v1';
 const MAX_RECENT_EMOJIS = 24;
 
 /**

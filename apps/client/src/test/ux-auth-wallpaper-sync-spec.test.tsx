@@ -4,13 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   DeviceTrustGrantRecord,
   FriendsOverview,
-  PaneDetail,
+  DelaDetail,
   PlatformCapabilities,
   PublicUserProfile,
   SharedWallpaperRecord,
   UserProfile,
-} from '@pane/shared';
-import { PaneStudioView } from '../components/studio/PaneStudioView.js';
+} from '@dela/shared';
+import { DelaStudioView } from '../components/studio/DelaStudioView.js';
 import { FriendsView } from '../components/views/FriendsView.js';
 import { MinimalHomeView } from '../components/views/MinimalHomeView.js';
 import { MySharedWallpaperCard } from '../components/views/MySharedWallpaperCard.js';
@@ -28,7 +28,7 @@ import { clearAuthenticatedImageCache } from '../lib/use-auth-image.js';
 const ME: UserProfile = {
   id: 'u-me',
   username: 'erik',
-  email: 'erik@pane.test',
+  email: 'erik@dela.test',
   displayName: 'Erik',
   bio: '',
   statusText: '',
@@ -109,7 +109,7 @@ const ACTIVE_GRANT: DeviceTrustGrantRecord = {
   allowWallpaper: true,
   wallpaperTarget: 'both',
   allowHomeStickies: true,
-  linkedPaneId: 'pane-shared-1',
+  linkedDelaId: 'dela-shared-1',
   grantedAt: '2026-12-07T00:00:00Z',
   revokedAt: null,
   createdAt: '2026-12-07T00:00:00Z',
@@ -140,10 +140,10 @@ const ACTIVE_GRANT: DeviceTrustGrantRecord = {
   syncState: null,
 };
 
-const PANE_DETAIL: PaneDetail = {
-  id: 'pane-shared-1',
+const DELA_DETAIL: DelaDetail = {
+  id: 'dela-shared-1',
   ownerId: ME.id,
-  title: 'My Pane',
+  title: 'My Dela',
   kind: 'wallpaper',
   aspectRatio: '9:16',
   wallpaperTarget: 'both',
@@ -171,8 +171,8 @@ describe('UX, Authentication, Wallpaper & Live Text Specification Regression Sui
     URL.revokeObjectURL = vi.fn();
 
     vi.spyOn(realtimeClient, 'onMessage').mockReturnValue(() => {});
-    vi.spyOn(realtimeClient, 'joinPane').mockReturnValue(false);
-    vi.spyOn(realtimeClient, 'leavePane').mockReturnValue(false);
+    vi.spyOn(realtimeClient, 'joinDela').mockReturnValue(false);
+    vi.spyOn(realtimeClient, 'leaveDela').mockReturnValue(false);
     vi.spyOn(realtimeClient, 'sendCursor').mockReturnValue(false);
     vi.spyOn(realtimeClient, 'sendLiveStroke').mockReturnValue(false);
     vi.spyOn(realtimeClient, 'submitOps').mockReturnValue(false);
@@ -183,13 +183,13 @@ describe('UX, Authentication, Wallpaper & Live Text Specification Regression Sui
     URL.revokeObjectURL = origRevokeObjectUrl;
   });
 
-  it('Single-step friend approval, friend wallpaper thumbnail avatars, request badge, and ZERO Pane/Connecting status clutter', async () => {
+  it('Single-step friend approval, friend wallpaper thumbnail avatars, request badge, and ZERO Dela/Connecting status clutter', async () => {
     vi.spyOn(api, 'getFriendsOverview').mockResolvedValue(FRIENDS_OVERVIEW);
     vi.spyOn(api, 'listTrustGrants').mockResolvedValue({
       incomingForMyDevices: [ACTIVE_GRANT],
       outgoingToFriends: [],
     });
-    vi.spyOn(api, 'openPersonalPane').mockResolvedValue(PANE_DETAIL);
+    vi.spyOn(api, 'openPersonalDela').mockResolvedValue(DELA_DETAIL);
     vi.spyOn(api, 'listStickyNotes').mockResolvedValue({ inbox: [], sent: [] });
     vi.spyOn(api, 'listActiveTemporaryWallpapers').mockResolvedValue([]);
     const fetchSpy = vi
@@ -207,9 +207,9 @@ describe('UX, Authentication, Wallpaper & Live Text Specification Regression Sui
       />,
     );
 
-    // No "Pane", "Connecting", "Connected", "Offline", or "Online" status text
+    // No "Dela", "Connecting", "Connected", "Offline", or "Online" status text
     expect(await screen.findByText('Anna')).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: /^Pane$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /^Dela$/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/Connecting/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/^Offline$/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/^Online$/i)).not.toBeInTheDocument();
@@ -257,22 +257,22 @@ describe('UX, Authentication, Wallpaper & Live Text Specification Regression Sui
   });
 
   it('Section 4: Instagram-style Studio text editing keeps photo visible, previews live on canvas, switches all 4 styles immediately, and supports drag positioning', async () => {
-    vi.spyOn(api, 'getPane').mockResolvedValue(PANE_DETAIL);
+    vi.spyOn(api, 'getDela').mockResolvedValue(DELA_DETAIL);
     const appendSpy = vi.spyOn(api, 'appendOps').mockResolvedValue({
       currentSeq: 2,
       ops: [],
     });
 
     const { container } = render(
-      <PaneStudioView
-        paneId={PANE_DETAIL.id}
+      <DelaStudioView
+        delaId={DELA_DETAIL.id}
         userId={ME.id}
-        isPersonalPane={true}
+        isPersonalDela={true}
         onBack={() => {}}
       />,
     );
 
-    const canvas = await screen.findByLabelText('Interactive Pane drawing canvas');
+    const canvas = await screen.findByLabelText('Interactive Dela drawing canvas');
     canvas.getBoundingClientRect = () =>
       ({
         left: 0,
@@ -286,8 +286,8 @@ describe('UX, Authentication, Wallpaper & Live Text Specification Regression Sui
         toJSON: () => {},
       }) as DOMRect;
 
-    // Section 2: Personal canvas MUST NOT render "My Pane" editor input
-    expect(screen.queryByDisplayValue('My Pane')).not.toBeInTheDocument();
+    // Section 2: Personal canvas MUST NOT render "My Dela" editor input
+    expect(screen.queryByDisplayValue('My Dela')).not.toBeInTheDocument();
 
     // Open Text tool -> Add Text -> compact bottom dock opens with NO backdrop modal covering photo!
     fireEvent.click(screen.getByRole('button', { name: 'Text tool' }));
@@ -385,7 +385,7 @@ describe('UX, Authentication, Wallpaper & Live Text Specification Regression Sui
       .spyOn(platform, 'restoreOriginalWallpaper')
       .mockResolvedValue({
         applied: true,
-        path: 'C:\\Users\\levi\\AppData\\Local\\PaneTest\\originals\\orig.png',
+        path: 'C:\\Users\\levi\\AppData\\Local\\DelaTest\\originals\\orig.png',
         monitorId: null,
         fit: 'fill',
         method: 'Win32 IDesktopWallpaper',
@@ -419,18 +419,18 @@ describe('UX, Authentication, Wallpaper & Live Text Specification Regression Sui
       incomingForMyDevices: [],
       outgoingToFriends: [],
     });
-    vi.spyOn(api, 'openPersonalPane').mockResolvedValue(PANE_DETAIL);
+    vi.spyOn(api, 'openPersonalDela').mockResolvedValue(DELA_DETAIL);
     vi.spyOn(api, 'listStickyNotes').mockResolvedValue({ inbox: [], sent: [] });
     vi.spyOn(api, 'listActiveTemporaryWallpapers').mockResolvedValue([]);
     vi.spyOn(api, 'getMe').mockResolvedValue(ME);
     vi.spyOn(api, 'listSessions').mockResolvedValue([]);
-    vi.spyOn(api, 'listPanes').mockResolvedValue([]);
+    vi.spyOn(api, 'listDelas').mockResolvedValue([]);
     vi.spyOn(api, 'getMySharedWallpaper').mockResolvedValue(null);
     vi.spyOn(api, 'listMyDevices').mockResolvedValue([]);
 
     // Pre-seed sessionStorage as if user is inside Settings and WebView resumed from Android photo picker
     window.sessionStorage.setItem(
-      `pane.nav.secondaryStack.v1.${ME.id}`,
+      `dela.nav.secondaryStack.v1.${ME.id}`,
       JSON.stringify(['settings']),
     );
 

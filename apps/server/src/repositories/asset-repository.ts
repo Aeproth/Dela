@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
-import type { AssetKind } from '@pane/shared';
-import type { PaneDatabase } from '../db/database.js';
+import type { AssetKind } from '@dela/shared';
+import type { DelaDatabase } from '../db/database.js';
 import type { MediaStorage } from '../storage/media-storage.js';
 
 function extractAssetIdsFromOpPayload(payloadJson: string): string[] {
@@ -44,7 +44,7 @@ export interface AssetRow {
 }
 
 export class AssetRepository {
-  constructor(private readonly db: PaneDatabase) {}
+  constructor(private readonly db: DelaDatabase) {}
 
   public create(input: {
     ownerId: string;
@@ -95,20 +95,20 @@ export class AssetRepository {
     return Number(row?.total_bytes ?? 0);
   }
 
-  public linkAssetToPane(paneId: string, assetId: string, addedBy: string): void {
+  public linkAssetToDela(delaId: string, assetId: string, addedBy: string): void {
     const now = new Date().toISOString();
     this.db.sqlite
       .prepare(
-        `INSERT OR IGNORE INTO pane_assets (pane_id, asset_id, added_by, created_at)
+        `INSERT OR IGNORE INTO dela_assets (dela_id, asset_id, added_by, created_at)
          VALUES (?, ?, ?, ?)`,
       )
-      .run(paneId, assetId, addedBy, now);
+      .run(delaId, assetId, addedBy, now);
   }
 
-  public isAssetLinkedToPane(paneId: string, assetId: string): boolean {
+  public isAssetLinkedToDela(delaId: string, assetId: string): boolean {
     const row = this.db.sqlite
-      .prepare('SELECT 1 FROM pane_assets WHERE pane_id = ? AND asset_id = ? LIMIT 1')
-      .get(paneId, assetId);
+      .prepare('SELECT 1 FROM dela_assets WHERE dela_id = ? AND asset_id = ? LIMIT 1')
+      .get(delaId, assetId);
     return Boolean(row);
   }
 
@@ -181,8 +181,8 @@ export class AssetRepository {
 
       const member = this.db.sqlite
         .prepare(
-          `SELECT 1 FROM panes p
-           JOIN pane_members pm ON pm.pane_id = p.id
+          `SELECT 1 FROM delas p
+           JOIN dela_members pm ON pm.dela_id = p.id
            WHERE p.background_asset_id = ? AND pm.user_id = ?
            LIMIT 1`,
         )
@@ -191,8 +191,8 @@ export class AssetRepository {
 
       const canvasMember = this.db.sqlite
         .prepare(
-          `SELECT 1 FROM pane_assets pa
-           JOIN pane_members pm ON pm.pane_id = pa.pane_id
+          `SELECT 1 FROM dela_assets pa
+           JOIN dela_members pm ON pm.dela_id = pa.dela_id
            WHERE pa.asset_id = ? AND pm.user_id = ?
            LIMIT 1`,
         )
@@ -215,8 +215,8 @@ export class AssetRepository {
 
       const canvasMember = this.db.sqlite
         .prepare(
-          `SELECT 1 FROM pane_assets pa
-           JOIN pane_members pm ON pm.pane_id = pa.pane_id
+          `SELECT 1 FROM dela_assets pa
+           JOIN dela_members pm ON pm.dela_id = pa.dela_id
            WHERE pa.asset_id = ? AND pm.user_id = ?
            LIMIT 1`,
         )
@@ -239,9 +239,9 @@ export class AssetRepository {
       .prepare(
         `SELECT 1 FROM users WHERE avatar_asset_id = ?
          UNION ALL
-         SELECT 1 FROM panes WHERE background_asset_id = ?
+         SELECT 1 FROM delas WHERE background_asset_id = ?
          UNION ALL
-         SELECT 1 FROM pane_assets WHERE asset_id = ?
+         SELECT 1 FROM dela_assets WHERE asset_id = ?
          UNION ALL
          SELECT 1 FROM sticky_notes WHERE preview_asset_id = ?
          UNION ALL
@@ -270,25 +270,25 @@ export class AssetRepository {
     return false;
   }
 
-  public collectPaneReferencedAssetIds(paneId: string): string[] {
+  public collectDelaReferencedAssetIds(delaId: string): string[] {
     const ids = new Set<string>();
-    const pane = this.db.sqlite
-      .prepare('SELECT background_asset_id FROM panes WHERE id = ?')
-      .get(paneId) as { background_asset_id: string | null } | undefined;
-    if (pane?.background_asset_id) {
-      ids.add(pane.background_asset_id);
+    const dela = this.db.sqlite
+      .prepare('SELECT background_asset_id FROM delas WHERE id = ?')
+      .get(delaId) as { background_asset_id: string | null } | undefined;
+    if (dela?.background_asset_id) {
+      ids.add(dela.background_asset_id);
     }
 
     const linked = this.db.sqlite
-      .prepare('SELECT asset_id FROM pane_assets WHERE pane_id = ?')
-      .all(paneId) as unknown as Array<{ asset_id: string }>;
+      .prepare('SELECT asset_id FROM dela_assets WHERE dela_id = ?')
+      .all(delaId) as unknown as Array<{ asset_id: string }>;
     for (const row of linked) {
       ids.add(row.asset_id);
     }
 
     const ops = this.db.sqlite
-      .prepare('SELECT payload_json FROM canvas_ops WHERE pane_id = ?')
-      .all(paneId) as unknown as Array<{ payload_json: string }>;
+      .prepare('SELECT payload_json FROM canvas_ops WHERE dela_id = ?')
+      .all(delaId) as unknown as Array<{ payload_json: string }>;
     for (const row of ops) {
       for (const id of extractAssetIdsFromOpPayload(row.payload_json)) {
         ids.add(id);
@@ -300,7 +300,7 @@ export class AssetRepository {
 
   /**
    * Atomically deletes any candidate assets that have ZERO remaining references across
-   * users, panes, pane_assets, sticky_notes, or canvas_ops, and records their storage keys
+   * users, delas, dela_assets, sticky_notes, or canvas_ops, and records their storage keys
    * in `pending_file_deletions` inside the same transaction for crash-safe disk cleanup.
    */
   public purgeUnreferencedAssets(candidateAssetIds: string[]): string[] {

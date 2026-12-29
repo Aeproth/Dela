@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AuthResponse } from '@pane/shared';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import type { AuthResponse } from '@dela/shared';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 import type { AuthSecurityEvent } from '../src/routes/auth.js';
 import { hashRefreshToken, signAccessTokenWithJti } from '../src/security/jwt.js';
 
@@ -17,15 +17,15 @@ describe('Phase C — Server Auth Hardening (Problems 1, 3, and 4)', () => {
   });
 
   async function setupServer() {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-phase-c-auth-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-phase-c-auth-'));
     let nowMs = Date.now();
     const securityEvents: AuthSecurityEvent[] = [];
-    const server: BuiltPaneServer = await buildApp(
+    const server: BuiltDelaServer = await buildApp(
       {
         host: '127.0.0.1',
         port: 0,
         dataDir: tmpDir,
-        dbPath: path.join(tmpDir, 'pane.db'),
+        dbPath: path.join(tmpDir, 'dela.db'),
         uploadsDir: path.join(tmpDir, 'uploads'),
         authRateLimitMax: 500,
       },
@@ -48,7 +48,7 @@ describe('Phase C — Server Auth Hardening (Problems 1, 3, and 4)', () => {
         url: '/api/auth/register',
         payload: {
           username,
-          email: `${username}@pane.test`,
+          email: `${username}@dela.test`,
           password: 'strongpassword123',
           displayName: username,
           deviceName: 'OnePlus 9',

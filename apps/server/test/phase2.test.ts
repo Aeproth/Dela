@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { getVisibleCanvasObjects, reduceCanvasOps } from '@pane/shared';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import { getVisibleCanvasObjects, reduceCanvasOps } from '@dela/shared';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 
 const VALID_1X1_PNG = Buffer.from(
   '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
@@ -15,7 +15,7 @@ function buildMultipart(
   contentType: string,
   content: Buffer,
 ): { payload: Buffer; boundary: string } {
-  const boundary = '----PanePhase2Boundary998877';
+  const boundary = '----DelaPhase2Boundary998877';
   const header = Buffer.from(
     `--${boundary}\r\n` +
       `Content-Disposition: form-data; name="file"; filename="${filename}"\r\n` +
@@ -27,7 +27,7 @@ function buildMultipart(
 }
 
 async function registerUser(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   username: string,
   email: string,
 ) {
@@ -48,15 +48,15 @@ async function registerUser(
   };
 }
 
-describe('Pane Server — Phase 2 Creative Tools', () => {
+describe('Dela Server — Phase 2 Creative Tools', () => {
   let tempDir: string;
-  let server: BuiltPaneServer;
+  let server: BuiltDelaServer;
 
   beforeEach(async () => {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-phase2-'));
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-phase2-'));
     server = await buildApp({
       dataDir: tempDir,
-      dbPath: path.join(tempDir, 'pane.db'),
+      dbPath: path.join(tempDir, 'dela.db'),
       uploadsDir: path.join(tempDir, 'uploads'),
       authRateLimitMax: 100,
     });
@@ -68,8 +68,8 @@ describe('Pane Server — Phase 2 Creative Tools', () => {
   });
 
   it('uploads private wallpaper photo, blocks disguised SVG, and prevents cross-user IDOR & access', async () => {
-    const alice = await registerUser(server, 'alice', 'alice@pane.test');
-    const bob = await registerUser(server, 'bob', 'bob@pane.test');
+    const alice = await registerUser(server, 'alice', 'alice@dela.test');
+    const bob = await registerUser(server, 'bob', 'bob@dela.test');
 
     // Disguised HTML/SVG rejected
     const badFile = buildMultipart(
@@ -119,10 +119,10 @@ describe('Pane Server — Phase 2 Creative Tools', () => {
     });
     expect(bobFetch.statusCode).toBe(403);
 
-    // Bob CANNOT attach Alice's asset ID to Bob's own pane (IDOR blocked)
+    // Bob CANNOT attach Alice's asset ID to Bob's own dela (IDOR blocked)
     const bobHijack = await server.app.inject({
       method: 'POST',
-      url: '/api/panes',
+      url: '/api/delas',
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
       payload: {
         title: 'Stolen Wall',
@@ -132,10 +132,10 @@ describe('Pane Server — Phase 2 Creative Tools', () => {
     });
     expect(bobHijack.statusCode).toBe(403);
 
-    // Alice creates a photo pane successfully
-    const createPane = await server.app.inject({
+    // Alice creates a photo dela successfully
+    const createDela = await server.app.inject({
       method: 'POST',
-      url: '/api/panes',
+      url: '/api/delas',
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: {
         title: 'Morning Lock Screen',
@@ -145,33 +145,33 @@ describe('Pane Server — Phase 2 Creative Tools', () => {
         backgroundAssetId: asset.id,
       },
     });
-    expect(createPane.statusCode).toBe(201);
-    const pane = createPane.json().pane as {
+    expect(createDela.statusCode).toBe(201);
+    const dela = createDela.json().dela as {
       id: string;
       backgroundUrl: string;
       wallpaperTarget: string;
     };
-    expect(pane.backgroundUrl).toBe(asset.url);
-    expect(pane.wallpaperTarget).toBe('lock');
+    expect(dela.backgroundUrl).toBe(asset.url);
+    expect(dela.wallpaperTarget).toBe('lock');
 
-    // Bob CANNOT view, edit, or delete Alice's private pane
+    // Bob CANNOT view, edit, or delete Alice's private dela
     const bobRead = await server.app.inject({
       method: 'GET',
-      url: `/api/panes/${pane.id}`,
+      url: `/api/delas/${dela.id}`,
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
     });
     expect(bobRead.statusCode).toBe(404);
 
     const bobDelete = await server.app.inject({
       method: 'DELETE',
-      url: `/api/panes/${pane.id}`,
+      url: `/api/delas/${dela.id}`,
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
     });
     expect(bobDelete.statusCode).toBe(404);
   });
 
   it('persists strokes, shapes, arrows, text, emojis, stickers, transforms, crops, undo/redo, and idempotent replay across server restart', async () => {
-    const alice = await registerUser(server, 'creator', 'creator@pane.test');
+    const alice = await registerUser(server, 'creator', 'creator@dela.test');
     const authHeaders = { authorization: `Bearer ${alice.tokens.accessToken}` };
 
     // Upload a background photo
@@ -187,10 +187,10 @@ describe('Pane Server — Phase 2 Creative Tools', () => {
     });
     const bgAssetId = up.json().asset.id as string;
 
-    // Create blank pane first
+    // Create blank dela first
     const create = await server.app.inject({
       method: 'POST',
-      url: '/api/panes',
+      url: '/api/delas',
       headers: authHeaders,
       payload: {
         title: 'Creative Studio Test',
@@ -199,7 +199,7 @@ describe('Pane Server — Phase 2 Creative Tools', () => {
       },
     });
     expect(create.statusCode).toBe(201);
-    const paneId = create.json().pane.id as string;
+    const delaId = create.json().dela.id as string;
 
     // Append batch with stroke (testing authorId spoofing defense!), arrow shape, text, emoji, sticker, transform, delete + restore, and crop
     const opsPayload = {
@@ -325,7 +325,7 @@ describe('Pane Server — Phase 2 Creative Tools', () => {
 
     const appendRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/ops`,
+      url: `/api/delas/${delaId}/ops`,
       headers: authHeaders,
       payload: opsPayload,
     });
@@ -338,7 +338,7 @@ describe('Pane Server — Phase 2 Creative Tools', () => {
     // Replaying exact same clientOpId batch MUST be idempotent (no duplicate seqs)
     const replayRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/ops`,
+      url: `/api/delas/${delaId}/ops`,
       headers: authHeaders,
       payload: opsPayload,
     });
@@ -349,48 +349,48 @@ describe('Pane Server — Phase 2 Creative Tools', () => {
     await server.close();
     server = await buildApp({
       dataDir: tempDir,
-      dbPath: path.join(tempDir, 'pane.db'),
+      dbPath: path.join(tempDir, 'dela.db'),
       uploadsDir: path.join(tempDir, 'uploads'),
     });
 
     const getAfterRestart = await server.app.inject({
       method: 'GET',
-      url: `/api/panes/${paneId}`,
+      url: `/api/delas/${delaId}`,
       headers: authHeaders,
     });
     expect(getAfterRestart.statusCode).toBe(200);
-    const restoredPane = getAfterRestart.json().pane;
-    expect(restoredPane.kind).toBe('wallpaper');
-    expect(restoredPane.backgroundAssetId).toBe(bgAssetId);
-    expect(restoredPane.backgroundCrop).toEqual({
+    const restoredDela = getAfterRestart.json().dela;
+    expect(restoredDela.kind).toBe('wallpaper');
+    expect(restoredDela.backgroundAssetId).toBe(bgAssetId);
+    expect(restoredDela.backgroundCrop).toEqual({
       x: 0.1,
       y: 0.1,
       width: 0.8,
       height: 0.8,
       rotation: 90,
     });
-    expect(restoredPane.ops).toHaveLength(7);
+    expect(restoredDela.ops).toHaveLength(7);
 
-    const reduced = reduceCanvasOps(paneId, restoredPane.ops);
+    const reduced = reduceCanvasOps(delaId, restoredDela.ops);
     const visible = getVisibleCanvasObjects(reduced);
     // arrow-1 was deleted via undo; stroke-1, text-1, emoji-1 remain visible
     expect(visible.map((o) => o.id)).toEqual(['stroke-1', 'text-1', 'emoji-1']);
     expect((reduced.objects['text-1'] as { x: number; scale: number }).x).toBe(0.55);
     expect((reduced.objects['text-1'] as { x: number; scale: number }).scale).toBe(1.25);
 
-    // Delete pane cleans up cleanly
+    // Delete dela cleans up cleanly
     const delRes = await server.app.inject({
       method: 'DELETE',
-      url: `/api/panes/${paneId}`,
+      url: `/api/delas/${delaId}`,
       headers: authHeaders,
     });
     expect(delRes.statusCode).toBe(200);
 
     const listAfterDel = await server.app.inject({
       method: 'GET',
-      url: '/api/panes',
+      url: '/api/delas',
       headers: authHeaders,
     });
-    expect(listAfterDel.json().panes).toHaveLength(0);
+    expect(listAfterDel.json().delas).toHaveLength(0);
   });
 });

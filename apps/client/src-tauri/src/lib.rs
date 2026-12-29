@@ -54,9 +54,9 @@ pub struct AndroidBridge(pub tauri::plugin::PluginHandle<tauri::Wry>);
 
 #[cfg(target_os = "android")]
 fn init_android_bridge() -> tauri::plugin::TauriPlugin<tauri::Wry> {
-    tauri::plugin::Builder::<tauri::Wry>::new("pane-android")
+    tauri::plugin::Builder::<tauri::Wry>::new("dela-android")
         .setup(|app, api| {
-            let handle = api.register_android_plugin("com.pane.app", "PaneAndroidPlugin")?;
+            let handle = api.register_android_plugin("com.dela.app", "DelaAndroidPlugin")?;
             app.manage(AndroidBridge(handle));
             Ok(())
         })
@@ -112,7 +112,7 @@ fn sanitize_id(raw: &str) -> String {
         .collect()
 }
 
-fn prune_old_wallpapers(pane_prefix: &str, keep_path: &PathBuf) {
+fn prune_old_wallpapers(dela_prefix: &str, keep_path: &PathBuf) {
     let dir = wallpapers_dir();
     if let Ok(entries) = fs::read_dir(&dir) {
         let mut matches: Vec<PathBuf> = entries
@@ -122,7 +122,7 @@ fn prune_old_wallpapers(pane_prefix: &str, keep_path: &PathBuf) {
                 p != keep_path
                     && p.file_name()
                         .and_then(|n| n.to_str())
-                        .map(|n| n.starts_with(pane_prefix) && n.ends_with(".png"))
+                        .map(|n| n.starts_with(dela_prefix) && n.ends_with(".png"))
                         .unwrap_or(false)
             })
             .collect();
@@ -196,7 +196,7 @@ fn inject_dynamic_csp_for_response(
     response: &mut tauri::http::Response<Cow<'static, [u8]>>,
 ) {
     // Tauri selects `security.csp` whenever `custom-protocol` is enabled (including debug test
-    // builds such as Android `Pane Test` and isolated Windows test EXE), not only in release.
+    // builds such as Android `Dela Test` and isolated Windows test EXE), not only in release.
     // Release builds strictly keep `allow_http_cleartext = false` (HTTPS/WSS only); debug builds
     // allow the single explicitly configured LAN/local HTTP+WS server origin in `connect-src`.
     let allow_http_cleartext = cfg!(debug_assertions);
@@ -225,7 +225,7 @@ fn ensure_sticky_overlay_window(
         "sticky-overlay",
         WebviewUrl::App("index.html?window=sticky-overlay".into()),
     )
-    .title("Pane Sticky Note")
+    .title("Dela Sticky Note")
     .inner_size(336.0, 390.0)
     .min_inner_size(280.0, 260.0)
     .decorations(false)
@@ -263,7 +263,7 @@ fn ensure_sticky_overlay_window(
 }
 
 /// Pins Windows native auth refresh & logout requests to the stored session server origin
-/// (matching Android `PanePolicy.resolvePinnedSessionServerUrl`) so a compromised WebView
+/// (matching Android `DelaPolicy.resolvePinnedSessionServerUrl`) so a compromised WebView
 /// can NEVER redirect DPAPI-protected refresh/access tokens to an arbitrary HTTPS host.
 #[cfg(target_os = "windows")]
 fn resolve_pinned_windows_session_server_url(
@@ -298,7 +298,7 @@ fn resolve_pinned_windows_session_server_url(
 
     match candidate_trimmed {
         Some(cand) => crate::csp::normalize_configured_server_origin(cand, allow_http),
-        None => Err("No Pane server URL is configured".into()),
+        None => Err("No Dela server URL is configured".into()),
     }
 }
 
@@ -564,7 +564,7 @@ pub(crate) fn validate_server_switch(
         );
     }
     if has_active_tokens {
-        return Err("Sign out before changing the Pane server URL.".into());
+        return Err("Sign out before changing the Dela server URL.".into());
     }
     match next_url_raw.map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => Ok(Some(crate::csp::normalize_configured_server_origin(
@@ -604,7 +604,7 @@ fn get_configured_server_url(state: State<'_, NativeAppState>) -> Option<String>
     crate::csp::resolve_effective_server_origin(stored.as_deref(), fallback, allow_http)
 }
 
-/// One-time migration helper for upgrading existing installations that stored `pane.server.url.v1`
+/// One-time migration helper for upgrading existing installations that stored `dela.server.url.v1`
 /// only in WebView `localStorage`. Refuses to overwrite an already-configured native `server_url`.
 #[tauri::command]
 async fn bootstrap_initial_server_url(
@@ -1096,7 +1096,7 @@ async fn apply_desktop_wallpaper(
     #[allow(unused_variables)] app: AppHandle,
     state: State<'_, NativeAppState>,
     png_base64: String,
-    pane_id: String,
+    dela_id: String,
     seq: u64,
     #[allow(unused_variables)] monitor_id: Option<String>,
     fit: Option<WallpaperFit>,
@@ -1112,12 +1112,12 @@ async fn apply_desktop_wallpaper(
         return Err("Refused non-PNG wallpaper payload".into());
     }
 
-    let safe_pane = sanitize_id(&pane_id);
+    let safe_dela = sanitize_id(&dela_id);
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let prefix = format!("pane-{safe_pane}-");
+    let prefix = format!("dela-{safe_dela}-");
     let target_file = wallpapers_dir().join(format!("{prefix}{seq}-{ts}.png"));
     fs::write(&target_file, &bytes)
         .map_err(|e| format!("Failed writing wallpaper PNG to disk: {e}"))?;
@@ -1136,7 +1136,7 @@ async fn apply_desktop_wallpaper(
                 "applyWallpaperBitmap",
                 serde_json::json!({
                     "imagePath": target_file.to_string_lossy().to_string(),
-                    "paneId": pane_id,
+                    "delaId": dela_id,
                     "seq": seq,
                     "target": wall_target,
                 }),
@@ -1219,12 +1219,12 @@ async fn apply_desktop_wallpaper(
                 OriginalBackupPlan::CaptureFreshSystemOriginal => {
                     let current = get_current_wallpaper().ok().flatten();
                     let wall_dir_str = wallpapers_dir().to_string_lossy().to_lowercase();
-                    let is_pane_temp_file = current
+                    let is_dela_temp_file = current
                         .as_deref()
                         .map(|p| p.to_lowercase().starts_with(&wall_dir_str))
                         .unwrap_or(false);
 
-                    let fresh_backup: Result<String, String> = if !is_pane_temp_file {
+                    let fresh_backup: Result<String, String> = if !is_dela_temp_file {
                         #[cfg(target_os = "windows")]
                         {
                             crate::platform::windows::backup_original_wallpaper_verified(
@@ -1241,7 +1241,7 @@ async fn apply_desktop_wallpaper(
                                 .unwrap_or_else(|| Err("Unable to read current desktop wallpaper".into()))
                         }
                     } else if existing_valid {
-                        // User's active wallpaper is a permanent Pane wallpaper they set themselves
+                        // User's active wallpaper is a permanent Dela wallpaper they set themselves
                         Ok(existing_orig.clone().unwrap_or_default())
                     } else {
                         Err("Unable to verify original desktop wallpaper backup before applying temporary wallpaper.".into())
@@ -1262,7 +1262,7 @@ async fn apply_desktop_wallpaper(
                 }
             }
         } else {
-            // Self-Audit H6 FIX: Incoming permanent friend Pane MUST NEVER overwrite the user's
+            // Self-Audit H6 FIX: Incoming permanent friend Dela MUST NEVER overwrite the user's
             // saved original desktop wallpaper backup (`apply_desktop_original_wallpaper` is the
             // dedicated path for setting the user's own permanent original!). Capture the real OS
             // wallpaper ONCE if no valid original backup exists yet.
@@ -1391,7 +1391,7 @@ fn restore_original_wallpaper(
                     },
                 );
                 let _ = app.emit(
-                    "pane:temp-wallpaper-reverted",
+                    "dela:temp-wallpaper-reverted",
                     serde_json::json!({
                         "tempWallpaperId": tid,
                         "reverted": true,
@@ -1434,7 +1434,7 @@ fn restore_original_wallpaper(
             },
         );
         let _ = app.emit(
-            "pane:temp-wallpaper-reverted",
+            "dela:temp-wallpaper-reverted",
             serde_json::json!({
                 "tempWallpaperId": tid,
                 "reverted": true,
@@ -1582,16 +1582,16 @@ fn save_image_to_pictures(
         .ok_or_else(|| "Unsupported or invalid image payload".to_string())?;
 
     let target_dir = dirs::picture_dir()
-        .map(|p| p.join("Pane"))
+        .map(|p| p.join("Dela"))
         .unwrap_or_else(|| app_data_dir().join("saved_wallpapers"));
     fs::create_dir_all(&target_dir)
-        .map_err(|e| format!("Failed creating Pictures/Pane folder: {e}"))?;
+        .map_err(|e| format!("Failed creating Pictures/Dela folder: {e}"))?;
 
     let safe_prefix = file_name
         .as_deref()
         .map(sanitize_id)
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "pane-wallpaper".to_string());
+        .unwrap_or_else(|| "dela-wallpaper".to_string());
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -1606,7 +1606,7 @@ fn save_image_to_pictures(
         "saved": true,
         "path": out_path.to_string_lossy().to_string(),
         "fileName": final_name,
-        "method": "Windows Pictures\\Pane",
+        "method": "Windows Pictures\\Dela",
     }))
 }
 
@@ -1866,7 +1866,7 @@ fn update_tray_status(
 ) {
     #[cfg(desktop)]
     {
-        if let Some(tray) = app.tray_by_id("pane-tray") {
+        if let Some(tray) = app.tray_by_id("dela-tray") {
             let _ = tray.set_tooltip(Some(tooltip));
         }
         if let Some(item) = state.status_menu_item.lock().expect("status lock").as_ref() {
@@ -1895,7 +1895,7 @@ fn show_sticky_overlay(
     }
 
     if let Some(json) = note_json {
-        let _ = app.emit("pane:sticky-overlay-note", json);
+        let _ = app.emit("dela:sticky-overlay-note", json);
     }
 
     Ok(())
@@ -1921,15 +1921,15 @@ fn hide_sticky_overlay(#[allow(unused_variables)] app: AppHandle) -> Result<(), 
 }
 
 #[tauri::command]
-fn open_main_to_pane(app: AppHandle, pane_id: Option<String>) -> Result<(), String> {
+fn open_main_to_dela(app: AppHandle, dela_id: Option<String>) -> Result<(), String> {
     #[cfg(desktop)]
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.show();
         let _ = main_win.unminimize();
         let _ = main_win.set_focus();
     }
-    if let Some(pid) = pane_id {
-        let _ = app.emit("pane:open-pane", pid);
+    if let Some(pid) = dela_id {
+        let _ = app.emit("dela:open-dela", pid);
     }
     Ok(())
 }
@@ -2014,7 +2014,7 @@ async fn sync_android_trust_grants(
 #[tauri::command]
 async fn apply_android_wallpaper_surface(
     #[allow(unused_variables)] app: AppHandle,
-    #[allow(unused_variables)] pane_id: String,
+    #[allow(unused_variables)] dela_id: String,
     #[allow(unused_variables)] target: String,
     #[allow(unused_variables)] surface_json: String,
     #[allow(unused_variables)] is_permanent_original: Option<bool>,
@@ -2029,7 +2029,7 @@ async fn apply_android_wallpaper_surface(
             .run_mobile_plugin_async::<serde_json::Value>(
                 "applyWallpaperSurface",
                 serde_json::json!({
-                    "paneId": pane_id,
+                    "delaId": dela_id,
                     "target": target,
                     "surfaceJson": surface_json,
                     "isPermanentOriginal": is_permanent_original.unwrap_or(false),
@@ -2047,7 +2047,7 @@ async fn apply_android_wallpaper_surface(
 #[tauri::command]
 async fn refresh_android_sticky_widget(
     #[allow(unused_variables)] app: AppHandle,
-    #[allow(unused_variables)] pane_id: String,
+    #[allow(unused_variables)] dela_id: String,
     #[allow(unused_variables)] surface_json: String,
 ) -> Result<serde_json::Value, String> {
     #[cfg(target_os = "android")]
@@ -2060,7 +2060,7 @@ async fn refresh_android_sticky_widget(
             .run_mobile_plugin_async::<serde_json::Value>(
                 "refreshStickyWidget",
                 serde_json::json!({
-                    "paneId": pane_id,
+                    "delaId": dela_id,
                     "surfaceJson": surface_json,
                 }),
             )
@@ -2101,7 +2101,7 @@ async fn set_android_lan_service(
 #[tauri::command]
 async fn trigger_android_sync_now(
     #[allow(unused_variables)] app: AppHandle,
-    #[allow(unused_variables)] pane_id: Option<String>,
+    #[allow(unused_variables)] dela_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
     #[cfg(target_os = "android")]
     {
@@ -2112,7 +2112,7 @@ async fn trigger_android_sync_now(
             .0
             .run_mobile_plugin_async::<serde_json::Value>(
                 "triggerSyncNow",
-                serde_json::json!({ "paneId": pane_id }),
+                serde_json::json!({ "delaId": dela_id }),
             )
             .await
             .map_err(|e| format!("triggerSyncNow failed: {e}"));
@@ -2563,12 +2563,12 @@ pub fn run() {
                 let status_item = MenuItem::with_id(
                     &handle,
                     "status",
-                    "Pane · Starting…",
+                    "Dela · Starting…",
                     false,
                     None::<&str>,
                 )?;
                 let open_item =
-                    MenuItem::with_id(&handle, "open", "Open Pane", true, None::<&str>)?;
+                    MenuItem::with_id(&handle, "open", "Open Dela", true, None::<&str>)?;
                 let sticky_item = MenuItem::with_id(
                     &handle,
                     "sticky",
@@ -2586,7 +2586,7 @@ pub fn run() {
                     None::<&str>,
                 )?;
                 let quit_item =
-                    MenuItem::with_id(&handle, "quit", "Quit Pane", true, None::<&str>)?;
+                    MenuItem::with_id(&handle, "quit", "Quit Dela", true, None::<&str>)?;
 
                 let tray_menu = Menu::with_items(
                     &handle,
@@ -2605,8 +2605,8 @@ pub fn run() {
                     *state.status_menu_item.lock().expect("status lock") = Some(status_item);
                 }
 
-                let mut tray_builder = TrayIconBuilder::with_id("pane-tray")
-                    .tooltip("Pane — Shared Interactive Screen")
+                let mut tray_builder = TrayIconBuilder::with_id("dela-tray")
+                    .tooltip("Dela — Shared Interactive Screen")
                     .menu(&tray_menu);
                 if let Some(icon) = app.default_window_icon().cloned() {
                     tray_builder = tray_builder.icon(icon);
@@ -2667,7 +2667,7 @@ pub fn run() {
                                 });
                             }
                             #[cfg(not(target_os = "windows"))]
-                            let _ = app.emit("pane:tray-sync-now", ());
+                            let _ = app.emit("dela:tray-sync-now", ());
                         }
                         "restore_wall" => {
                             // W-04: Reload disk config under mutex so Tray Restore sees wallpapers applied by `--sync-agent`
@@ -2720,7 +2720,7 @@ pub fn run() {
                                             },
                                         );
                                         let _ = app.emit(
-                                            "pane:temp-wallpaper-reverted",
+                                            "dela:temp-wallpaper-reverted",
                                             serde_json::json!({
                                                 "tempWallpaperId": tid,
                                                 "reverted": true,
@@ -2885,7 +2885,7 @@ pub fn run() {
                                     },
                                 );
                                 let _ = watchdog_handle.emit(
-                                    "pane:temp-wallpaper-reverted",
+                                    "dela:temp-wallpaper-reverted",
                                     serde_json::json!({
                                         "tempWallpaperId": active.id,
                                         "reverted": true,
@@ -2939,7 +2939,7 @@ pub fn run() {
                                     let body = if reverted {
                                         format!(
                                             "Your original desktop wallpaper was automatically restored after 24 hours ({}).",
-                                            active.pane_title
+                                            active.dela_title
                                         )
                                     } else {
                                         err_msg.clone().unwrap_or_else(|| {
@@ -2968,7 +2968,7 @@ pub fn run() {
                             );
 
                             let _ = watchdog_handle.emit(
-                                "pane:temp-wallpaper-reverted",
+                                "dela:temp-wallpaper-reverted",
                                 serde_json::json!({
                                     "tempWallpaperId": active.id,
                                     "reverted": reverted,
@@ -3022,7 +3022,7 @@ pub fn run() {
             get_latest_overlay_note,
             clear_latest_overlay_note,
             hide_sticky_overlay,
-            open_main_to_pane,
+            open_main_to_dela,
             configure_android_sync,
             get_android_synced_tokens,
             get_android_fcm_status,
@@ -3046,7 +3046,7 @@ pub fn run() {
             set_android_system_bar_theme,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Pane native shell");
+        .expect("error while running Dela native shell");
 }
 
 #[cfg(test)]
@@ -3080,7 +3080,7 @@ mod tests {
     fn enforces_logged_out_server_switch_and_vault_availability_policy() {
         // Active tokens -> MUST reject switching servers (blocks XSS session pivoting)
         let active_err = validate_server_switch(
-            Some("https://new.pane.example.com"),
+            Some("https://new.dela.example.com"),
             false,
             true,
             false,
@@ -3089,7 +3089,7 @@ mod tests {
 
         // Temporarily unavailable vault -> MUST reject (cannot verify logged-out state or wipe unreadable vault)
         let unavail_err = validate_server_switch(
-            Some("https://new.pane.example.com"),
+            Some("https://new.dela.example.com"),
             false,
             false,
             true,
@@ -3109,13 +3109,13 @@ mod tests {
         );
         assert_eq!(
             validate_server_switch(
-                Some("https://pane.custom.se:8443/api"),
+                Some("https://dela.custom.se:8443/api"),
                 false,
                 false,
                 false
             )
             .unwrap(),
-            Some("https://pane.custom.se:8443".to_string())
+            Some("https://dela.custom.se:8443".to_string())
         );
         assert!(validate_server_switch(
             Some("http://192.168.3.2:4000"),
@@ -3136,7 +3136,7 @@ mod tests {
     fn rewrites_response_csp_for_debug_lan_test_and_enforces_https_in_release() {
         let base_csp = "default-src 'self'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; object-src 'none'";
 
-        // Debug custom-protocol build (e.g. Android Pane Test APK against http://192.168.3.2:4100)
+        // Debug custom-protocol build (e.g. Android Dela Test APK against http://192.168.3.2:4100)
         let mut debug_resp = tauri::http::Response::builder()
             .header("Content-Security-Policy", base_csp)
             .body(Cow::Borrowed(&b"<html></html>"[..]))
@@ -3222,21 +3222,21 @@ mod tests {
         // Matching origin -> accepted
         assert_eq!(
             resolve_pinned_windows_session_server_url(
-                Some("https://pane.example.com"),
-                Some("https://pane.example.com/extra"),
+                Some("https://dela.example.com"),
+                Some("https://dela.example.com/extra"),
             )
             .unwrap(),
-            "https://pane.example.com"
+            "https://dela.example.com"
         );
         // Omitted candidate -> uses pinned stored origin
         assert_eq!(
-            resolve_pinned_windows_session_server_url(Some("https://pane.example.com"), None)
+            resolve_pinned_windows_session_server_url(Some("https://dela.example.com"), None)
                 .unwrap(),
-            "https://pane.example.com"
+            "https://dela.example.com"
         );
         // Foreign attacker HTTPS origin -> MUST be rejected so DPAPI tokens cannot be exfiltrated!
         assert!(resolve_pinned_windows_session_server_url(
-            Some("https://pane.example.com"),
+            Some("https://dela.example.com"),
             Some("https://attacker.evil.example"),
         )
         .is_err());

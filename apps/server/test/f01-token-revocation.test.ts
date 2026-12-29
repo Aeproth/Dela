@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import type { WsServerMessage } from '@pane/shared';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import type { WsServerMessage } from '@dela/shared';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 import { SessionRepository } from '../src/repositories/session-repository.js';
 
 interface AuthResult {
@@ -180,7 +180,7 @@ function signLegacyPre005Jwt(
 
 describe('F-01 — Immediate Access-Token & WebSocket Revocation', () => {
   let tempDir: string;
-  let server: BuiltPaneServer;
+  let server: BuiltDelaServer;
   let wsBaseUrl: string;
   const openClients: WsClient[] = [];
 
@@ -251,10 +251,10 @@ describe('F-01 — Immediate Access-Token & WebSocket Revocation', () => {
   }
 
   beforeEach(async () => {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-f01-'));
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-f01-'));
     server = await buildApp({
       dataDir: tempDir,
-      dbPath: path.join(tempDir, 'pane.db'),
+      dbPath: path.join(tempDir, 'dela.db'),
       uploadsDir: path.join(tempDir, 'uploads'),
       authRateLimitMax: 100,
     });
@@ -272,7 +272,7 @@ describe('F-01 — Immediate Access-Token & WebSocket Revocation', () => {
   });
 
   it('single-device logout immediately revokes only current access token and WebSocket while other devices continue working', async () => {
-    const devA = await registerUser('alice', 'alice@pane.test', 'Phone A');
+    const devA = await registerUser('alice', 'alice@dela.test', 'Phone A');
     const devB = await loginUser('alice', 'Desktop B');
 
     const wsA = await trackWs(devA.tokens.accessToken);
@@ -302,12 +302,12 @@ describe('F-01 — Immediate Access-Token & WebSocket Revocation', () => {
     });
     expect(meA.statusCode).toBe(401);
 
-    const panesA = await server.app.inject({
+    const delasA = await server.app.inject({
       method: 'GET',
-      url: '/api/panes',
+      url: '/api/delas',
       headers: { authorization: `Bearer ${devA.tokens.accessToken}` },
     });
-    expect(panesA.statusCode).toBe(401);
+    expect(delasA.statusCode).toBe(401);
 
     const wsUpgradeStatusA = await expectWsRejected(
       wsBaseUrl,
@@ -344,7 +344,7 @@ describe('F-01 — Immediate Access-Token & WebSocket Revocation', () => {
   });
 
   it('logout(allDevices: true) immediately revokes all access tokens, closes all WebSockets, and permits immediate re-login', async () => {
-    const devA = await registerUser('bob', 'bob@pane.test', 'Phone A');
+    const devA = await registerUser('bob', 'bob@dela.test', 'Phone A');
     const devB = await loginUser('bob', 'Desktop B');
 
     const wsA = await trackWs(devA.tokens.accessToken);
@@ -399,7 +399,7 @@ describe('F-01 — Immediate Access-Token & WebSocket Revocation', () => {
   });
 
   it('refresh-token reuse detection immediately revokes all access tokens, refresh tokens, and closes all WebSockets', async () => {
-    const devA1 = await registerUser('carol', 'carol@pane.test', 'Phone A');
+    const devA1 = await registerUser('carol', 'carol@dela.test', 'Phone A');
     const devB = await loginUser('carol', 'Desktop B');
 
     // Legitimate rotation on Device A: refreshA1 -> refreshA2
@@ -472,10 +472,10 @@ describe('F-01 — Immediate Access-Token & WebSocket Revocation', () => {
   });
 
   it('preserves normal refresh-token rotation, parallel in-flight requests, and Android background pending-sync', async () => {
-    const android1 = await registerUser('dave', 'dave@pane.test', 'Android Phone');
+    const android1 = await registerUser('dave', 'dave@dela.test', 'Android Phone');
     const desktop = await loginUser('dave', 'Windows Desktop');
 
-    // Register Android device (as PaneSyncWorker uses)
+    // Register Android device (as DelaSyncWorker uses)
     const deviceId = crypto.randomUUID();
     const regDev = await server.app.inject({
       method: 'POST',
@@ -536,7 +536,7 @@ describe('F-01 — Immediate Access-Token & WebSocket Revocation', () => {
   });
 
   it('supports pre-005 legacy JWTs without ver claim and revokes them cleanly on logout and pruning', async () => {
-    const dev = await registerUser('erin', 'erin@pane.test', 'Legacy Device');
+    const dev = await registerUser('erin', 'erin@dela.test', 'Legacy Device');
     const legacyToken = signLegacyPre005Jwt(dev.user, server.config.jwtSecret);
 
     // Legacy token (without `ver`) works when user token_version === 1
@@ -591,27 +591,27 @@ describe('F-01 — Immediate Access-Token & WebSocket Revocation', () => {
     expect(sessions.isAccessTokenRevoked('active-jti-test')).toBe(true);
   });
 
-  it('single-device logout without refreshToken body still revokes access token and removes socket from active pane room', async () => {
-    const alice = await registerUser('frank', 'frank@pane.test', 'Browser A');
+  it('single-device logout without refreshToken body still revokes access token and removes socket from active dela room', async () => {
+    const alice = await registerUser('frank', 'frank@dela.test', 'Browser A');
     const aliceB = await loginUser('frank', 'Browser B');
 
-    const paneRes = await server.app.inject({
+    const delaRes = await server.app.inject({
       method: 'POST',
-      url: '/api/panes',
+      url: '/api/delas',
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: { title: 'Test Board', kind: 'blank' },
     });
-    expect(paneRes.statusCode).toBe(201);
-    const paneId = paneRes.json().pane.id as string;
+    expect(delaRes.statusCode).toBe(201);
+    const delaId = delaRes.json().dela.id as string;
 
     const wsA = await trackWs(alice.tokens.accessToken);
     const wsB = await trackWs(aliceB.tokens.accessToken);
 
-    wsA.send({ type: 'join_pane', paneId });
-    await wsA.waitFor((m) => m.type === 'pane_joined');
+    wsA.send({ type: 'join_dela', delaId });
+    await wsA.waitFor((m) => m.type === 'dela_joined');
 
-    wsB.send({ type: 'join_pane', paneId });
-    await wsB.waitFor((m) => m.type === 'pane_joined');
+    wsB.send({ type: 'join_dela', delaId });
+    await wsB.waitFor((m) => m.type === 'dela_joined');
 
     // Logout Device A with empty payload (no refreshToken provided)
     const logoutRes = await server.app.inject({
@@ -638,7 +638,7 @@ describe('F-01 — Immediate Access-Token & WebSocket Revocation', () => {
   });
 
   it('single-device logout closes older WebSocket opened with jti_1 after token rotation to jti_2 (with deviceId) without affecting other devices', async () => {
-    const devA1 = await registerUser('grace', 'grace@pane.test', 'Android Phone');
+    const devA1 = await registerUser('grace', 'grace@dela.test', 'Android Phone');
     const devB = await loginUser('grace', 'Windows Desktop');
 
     const deviceIdA = `dev-${crypto.randomUUID()}`;
@@ -725,7 +725,7 @@ describe('F-01 — Immediate Access-Token & WebSocket Revocation', () => {
   });
 
   it('single-device logout closes older jti_1 WebSocket after multiple rotations even when deviceId and refreshToken are omitted', async () => {
-    const devA1 = await registerUser('heidi', 'heidi@pane.test', 'Web Tab A');
+    const devA1 = await registerUser('heidi', 'heidi@dela.test', 'Web Tab A');
     const devB = await loginUser('heidi', 'Phone B');
 
     // Open WS WITHOUT deviceId using jti_1
@@ -788,9 +788,9 @@ describe('F-01 — Immediate Access-Token & WebSocket Revocation', () => {
   });
 
   it('single-device logout closes legacy pre-005 WebSocket via verified deviceId and enforces strict cross-user deviceId isolation', async () => {
-    const aliceA = await registerUser('ivan', 'ivan@pane.test', 'Ivan Phone');
+    const aliceA = await registerUser('ivan', 'ivan@dela.test', 'Ivan Phone');
     const aliceB = await loginUser('ivan', 'Ivan PC');
-    const bob = await registerUser('judy', 'judy@pane.test', 'Judy Phone');
+    const bob = await registerUser('judy', 'judy@dela.test', 'Judy Phone');
 
     const ivanDeviceA = `dev-${crypto.randomUUID()}`;
     const ivanDeviceB = `dev-${crypto.randomUUID()}`;

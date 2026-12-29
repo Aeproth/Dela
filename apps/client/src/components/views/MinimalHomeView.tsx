@@ -20,13 +20,13 @@ import {
   type FriendRecord,
   type FriendSharedWallpaperResponse,
   type FriendsOverview,
-  type PaneDetail,
+  type DelaDetail,
   type PlatformCapabilities,
   type PublicUserProfile,
   type TemporaryWallpaperRecord,
   type UserProfile,
   type UserSearchResult,
-} from '@pane/shared';
+} from '@dela/shared';
 import { api } from '../../lib/api.js';
 import { renderCanvasToContext } from '../../lib/canvas-renderer.js';
 import {
@@ -51,13 +51,13 @@ import {
   getNextTheme,
   getThemeOption,
   normalizeTheme,
-  type PaneTheme,
+  type DelaTheme,
 } from '../../lib/theme.js';
 import { useAuthenticatedImage } from '../../lib/use-auth-image.js';
 import { UserAvatar } from '../common/UserAvatar.js';
-import { PaneStudioView } from '../studio/PaneStudioView.js';
+import { DelaStudioView } from '../studio/DelaStudioView.js';
 import { FriendsView } from './FriendsView.js';
-import { PanesHomeView } from './PanesHomeView.js';
+import { DelasHomeView } from './DelasHomeView.js';
 import { ProfileView } from './ProfileView.js';
 import { StickyNotesView } from './StickyNotesView.js';
 import { TemporaryWallpaperBanner } from './TemporaryWallpaperBanner.js';
@@ -66,22 +66,22 @@ interface MinimalHomeViewProps {
   user: UserProfile;
   capabilities: PlatformCapabilities | null;
   realtimeStatus: RealtimeStatus;
-  theme: PaneTheme | 'light';
-  onSelectTheme?: (theme: PaneTheme) => void;
+  theme: DelaTheme | 'light';
+  onSelectTheme?: (theme: DelaTheme) => void;
   onToggleTheme: () => void;
-  initialPaneId?: string | null;
-  onConsumeInitialPane?: () => void;
+  initialDelaId?: string | null;
+  onConsumeInitialDela?: () => void;
 }
 
 interface ActiveStudioSession {
-  paneId: string;
+  delaId: string;
   recipientFriend: PublicUserProfile | null;
-  isPersonalPane: boolean;
+  isPersonalDela: boolean;
   initialFriendWallpaper?: FriendSharedWallpaperResponse | null;
 }
 
-const SECONDARY_STACK_STORAGE_PREFIX = 'pane.nav.secondaryStack.v1.';
-type SecondaryViewName = 'settings' | 'notes' | 'friends' | 'panes';
+const SECONDARY_STACK_STORAGE_PREFIX = 'dela.nav.secondaryStack.v1.';
+type SecondaryViewName = 'settings' | 'notes' | 'friends' | 'delas';
 
 function readPersistedSecondaryStack(userId: string): SecondaryViewName[] {
   if (typeof window === 'undefined') return [];
@@ -92,7 +92,7 @@ function readPersistedSecondaryStack(userId: string): SecondaryViewName[] {
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(
       (item): item is SecondaryViewName =>
-        item === 'settings' || item === 'notes' || item === 'friends' || item === 'panes',
+        item === 'settings' || item === 'notes' || item === 'friends' || item === 'delas',
     );
   } catch {
     return [];
@@ -119,25 +119,25 @@ function writePersistedSecondaryStack(userId: string, stack: SecondaryViewName[]
  */
 function PersonalCanvasAvatarButton({
   user,
-  personalPane,
+  personalDela,
   onClick,
 }: {
   user: UserProfile;
-  personalPane: PaneDetail | null;
+  personalDela: DelaDetail | null;
   onClick: () => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const userAvatarSrc = useAuthenticatedImage(user.avatarUrl);
 
   const canvasState: CanvasState | null = useMemo(() => {
-    if (!personalPane) return null;
-    const reduced = reduceCanvasOps(personalPane.id, personalPane.ops);
+    if (!personalDela) return null;
+    const reduced = reduceCanvasOps(personalDela.id, personalDela.ops);
     return {
       ...reduced,
-      backgroundAssetId: reduced.backgroundAssetId ?? personalPane.backgroundAssetId,
-      backgroundCrop: reduced.backgroundCrop ?? personalPane.backgroundCrop,
+      backgroundAssetId: reduced.backgroundAssetId ?? personalDela.backgroundAssetId,
+      backgroundCrop: reduced.backgroundCrop ?? personalDela.backgroundCrop,
     };
-  }, [personalPane]);
+  }, [personalDela]);
 
   const bgUrl = canvasState?.backgroundAssetId
     ? `/api/assets/${canvasState.backgroundAssetId}`
@@ -251,8 +251,8 @@ export function MinimalHomeView({
   theme,
   onSelectTheme,
   onToggleTheme,
-  initialPaneId,
-  onConsumeInitialPane,
+  initialDelaId,
+  onConsumeInitialDela,
 }: MinimalHomeViewProps) {
   // Internal realtimeStatus is kept on props for callers, while decorative status
   // text is intentionally omitted from the home UI.
@@ -281,7 +281,7 @@ export function MinimalHomeView({
 
   const [unreadNotesCount, setUnreadNotesCount] = useState(0);
 
-  const [personalPane, setPersonalPane] = useState<PaneDetail | null>(null);
+  const [personalDela, setPersonalDela] = useState<DelaDetail | null>(null);
   const [friendsOverview, setFriendsOverview] = useState<FriendsOverview | null>(null);
   const [incomingGrants, setIncomingGrants] = useState<DeviceTrustGrantRecord[]>([]);
   const [outgoingGrants, setOutgoingGrants] = useState<DeviceTrustGrantRecord[]>([]);
@@ -318,7 +318,7 @@ export function MinimalHomeView({
             incomingForMyDevices: [] as DeviceTrustGrantRecord[],
             outgoingToFriends: [] as DeviceTrustGrantRecord[],
           })),
-          api.openPersonalPane().catch(() => null),
+          api.openPersonalDela().catch(() => null),
           typeof api.listStickyNotes === 'function'
             ? api.listStickyNotes().catch(() => null)
             : Promise.resolve(null),
@@ -330,7 +330,7 @@ export function MinimalHomeView({
       setIncomingGrants(grantsData.incomingForMyDevices);
       setOutgoingGrants(grantsData.outgoingToFriends);
       setActiveTempWallpapers(tempData);
-      if (personalData) setPersonalPane(personalData);
+      if (personalData) setPersonalDela(personalData);
       if (notesData) {
         const nowMs = Date.now();
         setUnreadNotesCount(
@@ -351,7 +351,7 @@ export function MinimalHomeView({
         }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load Pane home');
+      setError(err instanceof Error ? err.message : 'Could not load Dela home');
     } finally {
       setLoading(false);
     }
@@ -361,17 +361,17 @@ export function MinimalHomeView({
     void refreshHomeData();
   }, [refreshHomeData]);
 
-  // Open a specific pane if requested via desktop floating sticky note overlay
+  // Open a specific dela if requested via desktop floating sticky note overlay
   useEffect(() => {
-    if (!initialPaneId) return;
+    if (!initialDelaId) return;
     setSecondaryViewStack([]);
     setActiveStudio({
-      paneId: initialPaneId,
+      delaId: initialDelaId,
       recipientFriend: null,
-      isPersonalPane: false,
+      isPersonalDela: false,
     });
-    onConsumeInitialPane?.();
-  }, [initialPaneId, onConsumeInitialPane]);
+    onConsumeInitialDela?.();
+  }, [initialDelaId, onConsumeInitialDela]);
 
   // Android system/gesture back steps back cleanly through the secondary view stack
   useBackHandler(
@@ -405,7 +405,7 @@ export function MinimalHomeView({
       void import('@tauri-apps/api/event')
         .then(async ({ listen }) => {
           if (cancelled) return;
-          const fn = await listen('pane:sticky-notes-changed', () => {
+          const fn = await listen('dela:sticky-notes-changed', () => {
             void refreshHomeData();
           });
           if (cancelled) {
@@ -501,12 +501,12 @@ export function MinimalHomeView({
     setError(null);
     setOpeningId('personal');
     try {
-      const detail = personalPane ?? (await api.openPersonalPane());
-      setPersonalPane(detail);
+      const detail = personalDela ?? (await api.openPersonalDela());
+      setPersonalDela(detail);
       setActiveStudio({
-        paneId: detail.id,
+        delaId: detail.id,
         recipientFriend: null,
-        isPersonalPane: true,
+        isPersonalDela: true,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to open your canvas');
@@ -519,25 +519,25 @@ export function MinimalHomeView({
     setError(null);
     setOpeningId(friend.id);
     try {
-      if (typeof api.openFriendPaneWithWallpaper === 'function') {
-        const res = await api.openFriendPaneWithWallpaper(friend.id);
+      if (typeof api.openFriendDelaWithWallpaper === 'function') {
+        const res = await api.openFriendDelaWithWallpaper(friend.id);
         setActiveStudio({
-          paneId: res.pane.id,
+          delaId: res.dela.id,
           recipientFriend: friend,
-          isPersonalPane: false,
+          isPersonalDela: false,
           initialFriendWallpaper: res.friendSharedWallpaper,
         });
       } else {
-        const detail = await api.openFriendPane(friend.id);
+        const detail = await api.openFriendDela(friend.id);
         setActiveStudio({
-          paneId: detail.id,
+          delaId: detail.id,
           recipientFriend: friend,
-          isPersonalPane: false,
+          isPersonalDela: false,
           initialFriendWallpaper: null,
         });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to open shared Pane');
+      setError(err instanceof Error ? err.message : 'Failed to open shared Dela');
     } finally {
       setOpeningId(null);
     }
@@ -617,15 +617,15 @@ export function MinimalHomeView({
     }
   }
 
-  // Active Drawing Studio view (reuses existing full-featured PaneStudioView)
+  // Active Drawing Studio view (reuses existing full-featured DelaStudioView)
   if (activeStudio) {
     return (
       <div className="minimal-studio-shell">
-        <PaneStudioView
-          paneId={activeStudio.paneId}
+        <DelaStudioView
+          delaId={activeStudio.delaId}
           userId={user.id}
           recipientFriend={activeStudio.recipientFriend}
-          isPersonalPane={activeStudio.isPersonalPane}
+          isPersonalDela={activeStudio.isPersonalDela}
           capabilities={capabilities}
           initialFriendWallpaper={activeStudio.initialFriendWallpaper ?? null}
           onBack={() => {
@@ -637,15 +637,15 @@ export function MinimalHomeView({
     );
   }
 
-  // Secondary full-featured views (Sticky Notes, Friends & Safety, Group Panes, Settings)
+  // Secondary full-featured views (Sticky Notes, Friends & Safety, Group Delas, Settings)
   if (secondaryView) {
     const viewTitle =
       secondaryView === 'notes'
         ? 'Sticky Notes'
         : secondaryView === 'friends'
           ? 'Friends'
-          : secondaryView === 'panes'
-            ? 'All Panes'
+          : secondaryView === 'delas'
+            ? 'All Delas'
             : 'Settings';
 
     return (
@@ -666,10 +666,10 @@ export function MinimalHomeView({
             <button
               type="button"
               className="studio-icon-btn"
-              onClick={() => openSecondaryView('panes')}
-              title="Manage all personal and group shared Panes"
+              onClick={() => openSecondaryView('delas')}
+              title="Manage all personal and group shared Delas"
             >
-              <Layers size={15} /> All Panes
+              <Layers size={15} /> All Delas
             </button>
           ) : (
             <div style={{ width: 64 }} />
@@ -691,15 +691,15 @@ export function MinimalHomeView({
               }}
             />
           )}
-          {secondaryView === 'panes' && (
-            <PanesHomeView
+          {secondaryView === 'delas' && (
+            <DelasHomeView
               user={user}
               capabilities={capabilities}
-              onOpenPane={(paneId) =>
+              onOpenDela={(delaId) =>
                 setActiveStudio({
-                  paneId,
+                  delaId,
                   recipientFriend: null,
-                  isPersonalPane: false,
+                  isPersonalDela: false,
                 })
               }
               onOpenProfile={() => openSecondaryView('settings')}
@@ -762,7 +762,7 @@ export function MinimalHomeView({
           <div className="minimal-home-header__left">
             <PersonalCanvasAvatarButton
               user={user}
-              personalPane={personalPane}
+              personalDela={personalDela}
               onClick={() => void handleOpenPersonalCanvas()}
             />
           </div>
@@ -862,12 +862,12 @@ export function MinimalHomeView({
         </header>
 
         {notice && (
-          <div className="pane-alert pane-alert--success" role="status">
+          <div className="dela-alert dela-alert--success" role="status">
             {notice}
           </div>
         )}
         {error && (
-          <div className="pane-alert pane-alert--error" role="alert">
+          <div className="dela-alert dela-alert--error" role="alert">
             {error}
           </div>
         )}
@@ -877,7 +877,7 @@ export function MinimalHomeView({
           localOrigStatus?.supported &&
           (!localOrigStatus.hasHomeOriginal || localOrigStatus.waitingForOriginal) && (
             <section
-              className="pane-card"
+              className="dela-card"
               aria-label="Original wallpaper setup"
               style={{ marginBottom: 12, padding: 14 }}
             >
@@ -901,13 +901,13 @@ export function MinimalHomeView({
                   lineHeight: 1.4,
                 }}
               >
-                Pick your current wallpaper so Pane can safely restore it after 24 hours.
+                Pick your current wallpaper so Dela can safely restore it after 24 hours.
                 Live wallpapers, launcher crop, and OEM effects may not restore identically.
               </p>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button
                   type="button"
-                  className="pane-button pane-button--primary minimal-sm-btn"
+                  className="dela-button dela-button--primary minimal-sm-btn"
                   disabled={savingOnboardingOrig}
                   onClick={() => onboardingOrigInputRef.current?.click()}
                 >
@@ -915,7 +915,7 @@ export function MinimalHomeView({
                 </button>
                 <button
                   type="button"
-                  className="pane-button pane-button--secondary minimal-sm-btn"
+                  className="dela-button dela-button--secondary minimal-sm-btn"
                   disabled={savingOnboardingOrig}
                   onClick={() => openSecondaryView('settings')}
                 >
@@ -955,7 +955,7 @@ export function MinimalHomeView({
                 <div className="minimal-approval-card__actions">
                   <button
                     type="button"
-                    className="pane-button pane-button--primary minimal-sm-btn"
+                    className="dela-button dela-button--primary minimal-sm-btn"
                     disabled={Boolean(busyRequestIds[req.id])}
                     onClick={() => void handleAcceptFriendRequest(req.id)}
                   >
@@ -1039,12 +1039,12 @@ export function MinimalHomeView({
                   <div className="minimal-friend-row__right">
                     {badge.tone && (
                       <span
-                        className={`pane-badge ${
+                        className={`dela-badge ${
                           badge.tone === 'ready'
-                            ? 'pane-badge--green'
+                            ? 'dela-badge--green'
                             : badge.tone === 'paused'
-                              ? 'pane-badge--amber'
-                              : 'pane-badge--neutral'
+                              ? 'dela-badge--amber'
+                              : 'dela-badge--neutral'
                         }`}
                       >
                         {badge.label}
@@ -1085,12 +1085,12 @@ export function MinimalHomeView({
                     </div>
                   </div>
                   {person.relationship === 'outgoing_request' ? (
-                    <span className="pane-badge pane-badge--amber">Requested</span>
+                    <span className="dela-badge dela-badge--amber">Requested</span>
                   ) : person.relationship === 'incoming_request' &&
                     person.friendshipId ? (
                     <button
                       type="button"
-                      className="pane-button pane-button--primary minimal-sm-btn"
+                      className="dela-button dela-button--primary minimal-sm-btn"
                       disabled={Boolean(busyRequestIds[person.friendshipId])}
                       onClick={() =>
                         void handleAcceptFriendRequest(person.friendshipId!)
@@ -1101,7 +1101,7 @@ export function MinimalHomeView({
                   ) : (
                     <button
                       type="button"
-                      className="pane-button pane-button--secondary minimal-sm-btn"
+                      className="dela-button dela-button--secondary minimal-sm-btn"
                       disabled={Boolean(busyRequestIds[person.id])}
                       onClick={() => void handleAddFriend(person.id)}
                     >

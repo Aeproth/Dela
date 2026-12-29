@@ -29,7 +29,7 @@ textarea {
 }
 
 /* Reusable minimalist primitives */
-.pane-card {
+.dela-card {
   background: var(--bg-surface);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
@@ -38,7 +38,7 @@ textarea {
   box-shadow: var(--shadow-subtle);
 }
 
-.pane-button {
+.dela-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -55,69 +55,69 @@ textarea {
     border-color 180ms var(--ease-spring), opacity 160ms ease;
 }
 
-.pane-button:active:not(:disabled) {
+.dela-button:active:not(:disabled) {
   transform: scale(0.985);
 }
 
-.pane-button:disabled {
+.dela-button:disabled {
   opacity: 0.55;
   cursor: not-allowed;
 }
 
-.pane-button--primary {
+.dela-button--primary {
   background: var(--accent);
   color: var(--accent-foreground);
   box-shadow: var(--accent-glow, none);
 }
 
-.pane-button--primary:hover:not(:disabled) {
+.dela-button--primary:hover:not(:disabled) {
   background: var(--accent-hover);
 }
 
-.pane-button--secondary {
+.dela-button--secondary {
   background: var(--bg-subtle);
   color: var(--text-primary);
   border-color: var(--border-hairline);
 }
 
-.pane-button--secondary:hover:not(:disabled) {
+.dela-button--secondary:hover:not(:disabled) {
   background: var(--bg-hover);
   border-color: var(--border-strong);
 }
 
-.pane-button--ghost {
+.dela-button--ghost {
   background: transparent;
   color: var(--text-secondary);
 }
 
-.pane-button--ghost:hover:not(:disabled) {
+.dela-button--ghost:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
 
-.pane-button--danger {
+.dela-button--danger {
   background: var(--tint-red-soft);
   color: var(--tint-red);
 }
 
-.pane-button--danger:hover:not(:disabled) {
+.dela-button--danger:hover:not(:disabled) {
   background: rgba(215, 0, 21, 0.16);
 }
 
-.pane-field {
+.dela-field {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.pane-field label {
+.dela-field label {
   font-size: 13px;
   font-weight: 500;
   color: var(--text-secondary);
 }
 
-.pane-input,
-.pane-textarea {
+.dela-input,
+.dela-textarea {
   width: 100%;
   background: var(--bg-surface-solid);
   border: 1px solid var(--border-hairline);
@@ -129,18 +129,18 @@ textarea {
   transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 
-.pane-input:focus,
-.pane-textarea:focus {
+.dela-input:focus,
+.dela-textarea:focus {
   border-color: var(--tint-blue);
   box-shadow: 0 0 0 3px var(--tint-blue-soft);
 }
 
-.pane-textarea {
+.dela-textarea {
   resize: vertical;
   min-height: 84px;
 }
 
-.pane-badge {
+.dela-badge {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -151,49 +151,49 @@ textarea {
   letter-spacing: -0.005em;
 }
 
-.pane-badge--neutral {
+.dela-badge--neutral {
   background: var(--bg-subtle);
   color: var(--text-secondary);
 }
 
-.pane-badge--blue {
+.dela-badge--blue {
   background: var(--tint-blue-soft);
   color: var(--tint-blue);
 }
 
-.pane-badge--green {
+.dela-badge--green {
   background: var(--tint-green-soft);
   color: var(--tint-green);
 }
 
-.pane-badge--amber {
+.dela-badge--amber {
   background: var(--tint-amber-soft);
   color: var(--tint-amber);
 }
 
-.pane-badge--red {
+.dela-badge--red {
   background: var(--tint-red-soft);
   color: var(--tint-red);
 }
 
-.pane-alert {
+.dela-alert {
   padding: 12px 14px;
   border-radius: var(--radius-sm);
   font-size: 13px;
   line-height: 1.45;
 }
 
-.pane-alert--error {
+.dela-alert--error {
   background: var(--tint-red-soft);
   color: var(--tint-red);
 }
 
-.pane-alert--success {
+.dela-alert--success {
   background: var(--tint-green-soft);
   color: var(--tint-green);
 }
 
-.pane-alert--info {
+.dela-alert--info {
   background: var(--tint-blue-soft);
   color: var(--tint-blue);
 }
@@ -587,7 +587,7 @@ textarea {
 
 /* --- Minimalist Home Menu & Settings Shell --- */
 
-.pane-alert--info {
+.dela-alert--info {
   background: rgba(0, 113, 227, 0.08);
   border: 1px solid rgba(0, 113, 227, 0.22);
   color: var(--text-primary);
@@ -967,14 +967,14 @@ textarea {
   padding: 8px 20px 40px;
 }
 
-/* Your Pane — Minimalist 24h Temporary Wallpaper Card */
-.your-pane-stack {
+/* Your Dela — Minimalist 24h Temporary Wallpaper Card */
+.your-dela-stack {
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
 
-.your-pane-card {
+.your-dela-card {
   padding: 16px 18px;
   border-radius: var(--radius-lg);
   display: flex;
@@ -983,20 +983,20 @@ textarea {
   border-color: var(--border-strong);
 }
 
-.your-pane-card__head {
+.your-dela-card__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
 
-.your-pane-card__meta {
+.your-dela-card__meta {
   display: flex;
   align-items: center;
   gap: 12px;
 }
 
-.your-pane-card__title {
+.your-dela-card__title {
   display: block;
   font-family: var(--font-display);
   font-size: 15px;
@@ -1005,7 +1005,7 @@ textarea {
   line-height: 1.2;
 }
 
-.your-pane-card__time {
+.your-dela-card__time {
   display: block;
   font-size: 12px;
   font-weight: 500;
@@ -1013,32 +1013,32 @@ textarea {
   margin-top: 2px;
 }
 
-.your-pane-ring {
+.your-dela-ring {
   flex-shrink: 0;
 }
 
-.your-pane-ring__track {
+.your-dela-ring__track {
   stroke: var(--bg-subtle);
 }
 
-.your-pane-ring__fill {
+.your-dela-ring__fill {
   stroke: var(--accent);
   transition: stroke-dashoffset 280ms ease;
 }
 
-[data-theme='neon-pink'] .your-pane-ring__fill {
+[data-theme='neon-pink'] .your-dela-ring__fill {
   filter: drop-shadow(0 0 6px rgba(255, 46, 147, 0.6));
 }
 
-[data-theme='aurora'] .your-pane-ring__fill {
+[data-theme='aurora'] .your-dela-ring__fill {
   filter: drop-shadow(0 0 6px rgba(45, 212, 191, 0.55));
 }
 
-[data-theme='sunset'] .your-pane-ring__fill {
+[data-theme='sunset'] .your-dela-ring__fill {
   filter: drop-shadow(0 0 6px rgba(255, 107, 74, 0.55));
 }
 
-.your-pane-card__error-icon {
+.your-dela-card__error-icon {
   width: 34px;
   height: 34px;
   border-radius: 50%;
@@ -1050,23 +1050,23 @@ textarea {
   flex-shrink: 0;
 }
 
-.your-pane-card__actions {
+.your-dela-card__actions {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
-.your-pane-card__actions--two {
+.your-dela-card__actions--two {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.your-pane-btn {
+.your-dela-btn {
   height: 38px !important;
   padding: 0 12px !important;
   font-size: 13px !important;
 }
 
-.your-pane-card__confirm {
+.your-dela-card__confirm {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1155,7 +1155,7 @@ textarea {
   width: 100%;
 }
 
-.featured-wallpaper-card__primary-actions .pane-button {
+.featured-wallpaper-card__primary-actions .dela-button {
   width: 100%;
   justify-content: center;
 }

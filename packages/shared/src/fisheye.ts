@@ -1,7 +1,7 @@
 /**
  * Deterministic, cross-platform optical Fisheye distortion engine.
  *
- * Mirrors `PaneCanvasRenderer.applyFisheyeBitmap` in Android Kotlin 1:1:
+ * Mirrors `DelaCanvasRenderer.applyFisheyeBitmap` in Android Kotlin 1:1:
  * - Radially isotropic convex lens warp (`r_src = r^(1 + 2.4 * strength)`) so circles stay
  *   circular on 9:16 portrait selfies, 1:1 frames, and 16:9 landscapes with zero black corner gaps.
  * - Precomputed 1024-entry radial LUT for fast real-time preview and low memory overhead.

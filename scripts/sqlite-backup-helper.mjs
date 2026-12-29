@@ -41,7 +41,7 @@ if (command === 'backup') {
       process.exit(1);
     }
     const users = checkDb.prepare('SELECT COUNT(*) AS c FROM users').get();
-    const panes = checkDb.prepare('SELECT COUNT(*) AS c FROM panes').get();
+    const delas = checkDb.prepare('SELECT COUNT(*) AS c FROM delas').get();
     const assets = checkDb.prepare('SELECT COUNT(*) AS c FROM assets').get();
     console.log(
       JSON.stringify({
@@ -49,7 +49,7 @@ if (command === 'backup') {
         integrity: res.integrity_check,
         counts: {
           users: Number(users?.c ?? 0),
-          panes: Number(panes?.c ?? 0),
+          delas: Number(delas?.c ?? 0),
           assets: Number(assets?.c ?? 0),
         },
       }),
@@ -75,7 +75,7 @@ if (command === 'backup') {
       process.exit(1);
     }
     const users = db.prepare('SELECT COUNT(*) AS c FROM users').get();
-    const panes = db.prepare('SELECT COUNT(*) AS c FROM panes').get();
+    const delas = db.prepare('SELECT COUNT(*) AS c FROM delas').get();
     const assets = db.prepare('SELECT COUNT(*) AS c FROM assets').get();
     console.log(
       JSON.stringify({
@@ -83,7 +83,7 @@ if (command === 'backup') {
         integrity: res.integrity_check,
         counts: {
           users: Number(users?.c ?? 0),
-          panes: Number(panes?.c ?? 0),
+          delas: Number(delas?.c ?? 0),
           assets: Number(assets?.c ?? 0),
         },
       }),

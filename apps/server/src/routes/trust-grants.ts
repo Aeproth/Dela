@@ -2,12 +2,12 @@ import type { FastifyInstance } from 'fastify';
 import {
   createDirectTrustGrantSchema,
   updateTrustGrantSchema,
-} from '@pane/shared';
+} from '@dela/shared';
 import type { SurfacePushDispatcher } from '../push/push-transport.js';
 import type { RealtimeWsHub } from '../realtime/ws-hub.js';
 import type { DeviceRepository } from '../repositories/device-repository.js';
 import type { FriendRepository } from '../repositories/friend-repository.js';
-import type { PaneRepository } from '../repositories/pane-repository.js';
+import type { DelaRepository } from '../repositories/dela-repository.js';
 import type { TrustGrantRepository } from '../repositories/trust-grant-repository.js';
 import type { WallpaperLifecycleRepository } from '../repositories/wallpaper-lifecycle-repository.js';
 import { SlidingWindowRateLimiter } from '../security/rate-limit.js';
@@ -16,7 +16,7 @@ interface TrustGrantRouteDeps {
   devices: DeviceRepository;
   trustGrants: TrustGrantRepository;
   friends: FriendRepository;
-  panes: PaneRepository;
+  delas: DelaRepository;
   wallpapers?: WallpaperLifecycleRepository;
   wsHub: RealtimeWsHub;
   surfaceDispatcher?: SurfacePushDispatcher;
@@ -29,16 +29,16 @@ export function registerTrustGrantRoutes(
 ): void {
   const grantLimiter = new SlidingWindowRateLimiter(40, 60_000);
 
-  function verifyLinkedPane(
-    paneId: string | null | undefined,
+  function verifyLinkedDela(
+    delaId: string | null | undefined,
     ownerUserId: string,
     granteeUserId: string,
   ): string | null {
-    if (!paneId) return null;
-    const ownerMember = deps.panes.findByIdForUser(paneId, ownerUserId);
-    const granteeMember = deps.panes.findByIdForUser(paneId, granteeUserId);
+    if (!delaId) return null;
+    const ownerMember = deps.delas.findByIdForUser(delaId, ownerUserId);
+    const granteeMember = deps.delas.findByIdForUser(delaId, granteeUserId);
     if (!ownerMember || !granteeMember) {
-      return 'Both users must be members of the linked Pane';
+      return 'Both users must be members of the linked Dela';
     }
     return null;
   }
@@ -113,18 +113,18 @@ export function registerTrustGrantRoutes(
         });
       }
 
-      const paneErr = verifyLinkedPane(
-        parsed.data.linkedPaneId,
+      const delaErr = verifyLinkedDela(
+        parsed.data.linkedDelaId,
         ownerUserId,
         parsed.data.granteeUserId,
       );
-      if (paneErr) {
-        return reply.code(403).send({ error: paneErr });
+      if (delaErr) {
+        return reply.code(403).send({ error: delaErr });
       }
 
       const grant = deps.trustGrants.createDirectGrant(ownerUserId, parsed.data);
       // M-04: Never call markPendingSync on trust-grant creation — remote OS wallpaper updates
-      // must only be triggered by an explicit manual Send Pane (POST /api/panes/:id/send).
+      // must only be triggered by an explicit manual Send Dela (POST /api/delas/:id/send).
       deps.wsHub.notifyTrustGrantUpdated(grant);
       deps.wsHub.notifyFriendEvent(ownerUserId, 'permission_updated', grant.granteeUserId);
       deps.wsHub.notifyFriendEvent(grant.granteeUserId, 'permission_updated', ownerUserId);
@@ -132,7 +132,7 @@ export function registerTrustGrantRoutes(
     },
   );
 
-  // User B updates scopes, linked Pane, or pauses/resumes an authorization
+  // User B updates scopes, linked Dela, or pauses/resumes an authorization
   app.patch(
     '/api/trust-grants/:id',
     { preHandler: deps.requireAuth },
@@ -161,17 +161,17 @@ export function registerTrustGrantRoutes(
         });
       }
 
-      const targetPaneId =
-        parsed.data.linkedPaneId === undefined
-          ? existing.linkedPaneId
-          : parsed.data.linkedPaneId;
-      const paneErr = verifyLinkedPane(
-        targetPaneId,
+      const targetDelaId =
+        parsed.data.linkedDelaId === undefined
+          ? existing.linkedDelaId
+          : parsed.data.linkedDelaId;
+      const delaErr = verifyLinkedDela(
+        targetDelaId,
         ownerUserId,
         existing.granteeUserId,
       );
-      if (paneErr) {
-        return reply.code(403).send({ error: paneErr });
+      if (delaErr) {
+        return reply.code(403).send({ error: delaErr });
       }
 
       const res = deps.trustGrants.updateGrant(id, ownerUserId, parsed.data);
@@ -191,7 +191,7 @@ export function registerTrustGrantRoutes(
             res.grant.deviceId,
             res.grant.ownerUserId,
             res.grant.granteeUserId,
-            res.grant.linkedPaneId,
+            res.grant.linkedDelaId,
           );
         }
       }
@@ -241,7 +241,7 @@ export function registerTrustGrantRoutes(
         res.grant.deviceId,
         res.grant.ownerUserId,
         res.grant.granteeUserId,
-        res.grant.linkedPaneId,
+        res.grant.linkedDelaId,
       );
       deps.wsHub.notifyTrustGrantRevoked({
         grantId: res.grant.id,

@@ -3,11 +3,11 @@ import type {
   PlatformCapabilities,
   PushProvider,
   RegisterDeviceInput,
-} from '@pane/shared';
+} from '@dela/shared';
 import { getDefaultDeviceName, getOrCreateNativeDeviceId } from './platform.js';
 import { readStorage, writeStorage } from './storage.js';
 
-const STORAGE_KEY_DEVICE_ID = 'pane.device.id.v1';
+const STORAGE_KEY_DEVICE_ID = 'dela.device.id.v1';
 let deviceIdMutationGeneration = 0;
 
 type DeviceIdListener = (deviceId: string | null) => void;

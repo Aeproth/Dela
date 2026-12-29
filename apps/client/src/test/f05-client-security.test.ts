@@ -21,8 +21,8 @@ import {
   syncConfiguredServerUrlWithNative,
 } from '../lib/api.js';
 
-const STORAGE_KEY_TOKENS = 'pane.auth.tokens.v1';
-const STORAGE_KEY_SERVER_URL = 'pane.server.url.v1';
+const STORAGE_KEY_TOKENS = 'dela.auth.tokens.v1';
+const STORAGE_KEY_SERVER_URL = 'dela.server.url.v1';
 
 function setTauriMode(enabled: boolean): void {
   const win = window as unknown as Record<string, unknown>;
@@ -391,7 +391,7 @@ describe('F-05 — Client, Windows DPAPI, Android Hardening & Strict Dynamic CSP
       }
       if (cmd === 'set_configured_server_url') {
         if (vaulted !== null) {
-          throw new Error('Sign out before changing the Pane server URL.');
+          throw new Error('Sign out before changing the Dela server URL.');
         }
         nativeServerUrl = (args?.url as string | null) ?? null;
         return nativeServerUrl;
@@ -412,25 +412,25 @@ describe('F-05 — Client, Windows DPAPI, Android Hardening & Strict Dynamic CSP
     // 2. While logged in -> switching server MUST be rejected
     await initializeAuthTokenStore({ retryDelayMs: 0 });
     await expect(
-      switchConfiguredServerUrl('https://pane.custom.se:8443'),
+      switchConfiguredServerUrl('https://dela.custom.se:8443'),
     ).rejects.toThrow(/Sign out/i);
     expect(nativeServerUrl).toBe('https://advice-filters.trycloudflare.com');
 
     // 3. After logout -> switching server succeeds, clears residual state, and signals reload for new CSP
     await persistAuthTokens(null, { retryDelayMs: 0 });
-    const switched = await switchConfiguredServerUrl('https://pane.custom.se:8443/extra');
+    const switched = await switchConfiguredServerUrl('https://dela.custom.se:8443/extra');
     expect(switched).toEqual({
-      serverUrl: 'https://pane.custom.se:8443',
+      serverUrl: 'https://dela.custom.se:8443',
       needsReload: true,
     });
-    expect(nativeServerUrl).toBe('https://pane.custom.se:8443');
-    expect(getConfiguredServerUrl()).toBe('https://pane.custom.se:8443');
+    expect(nativeServerUrl).toBe('https://dela.custom.se:8443');
+    expect(getConfiguredServerUrl()).toBe('https://dela.custom.se:8443');
     expect(localStorage.getItem(STORAGE_KEY_TOKENS)).toBeNull();
   });
 
   it('revokes session on F-01 logout (single-device and allDevices) and clears OS secure storage', async () => {
     setTauriMode(true);
-    localStorage.setItem('pane.device.id.v1', 'dev-win-test-1234');
+    localStorage.setItem('dela.device.id.v1', 'dev-win-test-1234');
     let vaulted: Record<string, unknown> | null = {
       accessToken: 'jwt.live.access',
       refreshToken: 'rt_live_refresh_token_12345',
@@ -595,7 +595,7 @@ describe('F-05 — Client, Windows DPAPI, Android Hardening & Strict Dynamic CSP
       'utf8',
     );
     const trustStore = fs.readFileSync(
-      path.join(androidAppDir, 'src/main/java/com/pane/app/PaneTrustStore.kt'),
+      path.join(androidAppDir, 'src/main/java/com/dela/app/DelaTrustStore.kt'),
       'utf8',
     );
 
@@ -622,7 +622,7 @@ describe('F-05 — Client, Windows DPAPI, Android Hardening & Strict Dynamic CSP
     expect(gradle).toContain('isJniDebuggable = false');
     expect(gradle).toContain('manifestPlaceholders["usesCleartextTraffic"] = "false"');
 
-    // Unused legacy plaintext constants removed from PaneTrustStore.kt
+    // Unused legacy plaintext constants removed from DelaTrustStore.kt
     expect(trustStore).not.toContain('KEY_ACCESS_TOKEN');
     expect(trustStore).not.toContain('KEY_REFRESH_TOKEN');
   });

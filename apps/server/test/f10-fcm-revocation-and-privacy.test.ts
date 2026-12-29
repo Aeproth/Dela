@@ -3,9 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 
-const servers: BuiltPaneServer[] = [];
+const servers: BuiltDelaServer[] = [];
 const tempDirs: string[] = [];
 
 afterEach(async () => {
@@ -30,7 +30,7 @@ interface RecordedFcm {
 async function createServerWithMockFcm() {
   const fcmCalls: RecordedFcm[] = [];
   let forceFcmStatus: number | null = null;
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-f10-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-f10-'));
   tempDirs.push(dir);
 
   const mockFetch: typeof fetch = async (_input, init) => {
@@ -46,7 +46,7 @@ async function createServerWithMockFcm() {
     if (forceFcmStatus !== null) {
       return new Response('Forced FCM error', { status: forceFcmStatus });
     }
-    return new Response(JSON.stringify({ name: 'projects/pane-test/messages/m1' }), {
+    return new Response(JSON.stringify({ name: 'projects/dela-test/messages/m1' }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
     });
@@ -56,11 +56,11 @@ async function createServerWithMockFcm() {
     host: '127.0.0.1',
     port: 0,
     dataDir: dir,
-    dbPath: path.join(dir, 'pane.db'),
+    dbPath: path.join(dir, 'dela.db'),
     uploadsDir: path.join(dir, 'uploads'),
     authRateLimitMax: 200,
     fcmAuth: {
-      projectId: 'pane-test-proj',
+      projectId: 'dela-test-proj',
       staticAccessToken: 'test-fcm-bearer',
       fetchImpl: mockFetch,
     },
@@ -81,7 +81,7 @@ async function createServerWithMockFcm() {
 }
 
 async function registerUser(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   username: string,
   displayName: string,
 ) {
@@ -90,7 +90,7 @@ async function registerUser(
     url: '/api/auth/register',
     payload: {
       username,
-      email: `${username}@pane.test`,
+      email: `${username}@dela.test`,
       password: 'strongpassword123',
       displayName,
     },
@@ -103,7 +103,7 @@ async function registerUser(
 }
 
 async function loginUser(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   identifier: string,
   deviceName: string,
 ) {
@@ -120,7 +120,7 @@ async function loginUser(
 }
 
 async function makeFriends(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   tokenA: string,
   userIdB: string,
   tokenB: string,
@@ -142,7 +142,7 @@ async function makeFriends(
 }
 
 async function registerAndroidDevice(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   token: string,
   id: string,
   pushToken: string,

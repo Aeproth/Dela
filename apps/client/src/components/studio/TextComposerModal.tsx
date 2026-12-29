@@ -1,6 +1,6 @@
 import React from 'react';
 import { AlignCenter, AlignLeft, AlignRight, Check, X } from 'lucide-react';
-import type { TextObject } from '@pane/shared';
+import type { TextObject } from '@dela/shared';
 import { COLOR_PALETTE } from '../../lib/canvas-renderer.js';
 
 export interface TextDraft {
@@ -157,7 +157,7 @@ export function TextComposerModal({
 
         <button
           type="submit"
-          className="pane-button pane-button--primary studio-text-dock__done-btn"
+          className="dela-button dela-button--primary studio-text-dock__done-btn"
           disabled={draft.content.trim().length === 0}
           aria-label={isEditingExisting ? 'Update Text' : 'Place on Canvas'}
         >

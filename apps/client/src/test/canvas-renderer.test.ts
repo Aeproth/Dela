@@ -6,7 +6,7 @@ import {
   type ShapeObject,
   type StrokeObject,
   type TextObject,
-} from '@pane/shared';
+} from '@dela/shared';
 import {
   ASPECT_SPECS,
   getObjectBounds,
@@ -15,7 +15,7 @@ import {
 
 describe('canvas-renderer geometry & hit-testing', () => {
   it('detects topmost object under pointer and ignores deleted objects', () => {
-    let state = createEmptyCanvasState('pane-hit');
+    let state = createEmptyCanvasState('dela-hit');
     const stroke: StrokeObject = {
       id: 's1',
       type: 'stroke',
@@ -53,7 +53,7 @@ describe('canvas-renderer geometry & hit-testing', () => {
       id: 't1',
       type: 'text',
       authorId: 'u1',
-      content: 'Hi Pane',
+      content: 'Hi Dela',
       color: '#ffffff',
       backgroundColor: '#141517',
       fontFamily: 'sans',
@@ -81,7 +81,7 @@ describe('canvas-renderer geometry & hit-testing', () => {
       state = applyCanvasOp(state, {
         seq,
         opId: `op-${seq}`,
-        paneId: 'pane-hit',
+        delaId: 'dela-hit',
         actorId: 'u1',
         clientOpId: `c-${seq}`,
         opType: 'add_object',
@@ -111,7 +111,7 @@ describe('canvas-renderer geometry & hit-testing', () => {
     state = applyCanvasOp(state, {
       seq: 5,
       opId: 'op-5',
-      paneId: 'pane-hit',
+      delaId: 'dela-hit',
       actorId: 'u1',
       clientOpId: 'c-5',
       opType: 'delete_object',

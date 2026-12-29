@@ -22,7 +22,7 @@ function pngChunk(type, data) {
   return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
 }
 
-function createPaneIconPng(size) {
+function createDelaIconPng(size) {
   const raw = Buffer.alloc(size * (1 + size * 4));
   const radius = size * 0.24;
 
@@ -54,17 +54,17 @@ function createPaneIconPng(size) {
       let g = Math.round(25 + t * 30);
       let b = Math.round(30 + t * 36);
 
-      // Minimalist overlapping white glass pane frames
+      // Minimalist overlapping white glass dela frames
       const nx = x / size;
       const ny = y / size;
-      const inBackPane = nx >= 0.24 && nx <= 0.64 && ny >= 0.24 && ny <= 0.64;
-      const inFrontPane = nx >= 0.36 && nx <= 0.76 && ny >= 0.36 && ny <= 0.76;
+      const inBackDela = nx >= 0.24 && nx <= 0.64 && ny >= 0.24 && ny <= 0.64;
+      const inFrontDela = nx >= 0.36 && nx <= 0.76 && ny >= 0.36 && ny <= 0.76;
 
-      if (inBackPane && !inFrontPane) {
+      if (inBackDela && !inFrontDela) {
         r = Math.round(r * 0.55 + 255 * 0.45);
         g = Math.round(g * 0.55 + 255 * 0.45);
         b = Math.round(b * 0.55 + 255 * 0.45);
-      } else if (inFrontPane) {
+      } else if (inFrontDela) {
         r = 248;
         g = 248;
         b = 250;
@@ -117,11 +117,11 @@ function createIcoFromPng(pngBuf, size) {
 const outDir = path.resolve(import.meta.dirname, '../apps/client/src-tauri/icons');
 fs.mkdirSync(outDir, { recursive: true });
 
-const png32 = createPaneIconPng(32);
-const png128 = createPaneIconPng(128);
+const png32 = createDelaIconPng(32);
+const png128 = createDelaIconPng(128);
 const ico = createIcoFromPng(png128, 128);
 
 fs.writeFileSync(path.join(outDir, '32x32.png'), png32);
 fs.writeFileSync(path.join(outDir, '128x128.png'), png128);
 fs.writeFileSync(path.join(outDir, 'icon.ico'), ico);
-console.log('Generated Pane icons in', outDir);
+console.log('Generated Dela icons in', outDir);

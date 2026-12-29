@@ -2,24 +2,24 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
   'base64',
 );
 
-const servers: BuiltPaneServer[] = [];
+const servers: BuiltDelaServer[] = [];
 const cleanupDirs: string[] = [];
 
 function createTmpDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-stage3-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-stage3-'));
   cleanupDirs.push(dir);
   return dir;
 }
 
 function buildMultipartPng(filename: string, pngBytes: Buffer) {
-  const boundary = '----PaneStage3Boundary7766';
+  const boundary = '----DelaStage3Boundary7766';
   const head = Buffer.from(
     `--${boundary}\r\n` +
       `Content-Disposition: form-data; name="file"; filename="${filename}"\r\n` +
@@ -51,7 +51,7 @@ describe('Phase B Stage 3: Missing-original hold/recovery & skew-clamped offline
     const dataDir = createTmpDir();
     const server = await buildApp({
       dataDir,
-      dbPath: path.join(dataDir, 'pane.db'),
+      dbPath: path.join(dataDir, 'dela.db'),
       uploadsDir: path.join(dataDir, 'uploads'),
       jwtSecret: 'stage3-missing-orig-secret-32-chars!!',
       port: 4195,
@@ -65,7 +65,7 @@ describe('Phase B Stage 3: Missing-original hold/recovery & skew-clamped offline
       url: '/api/auth/register',
       payload: {
         username: 's3_alice',
-        email: 's3_alice@pane.test',
+        email: 's3_alice@dela.test',
         displayName: 'Alice',
         password: 'StrongPassword123!',
         acceptTerms: true,
@@ -76,7 +76,7 @@ describe('Phase B Stage 3: Missing-original hold/recovery & skew-clamped offline
       url: '/api/auth/register',
       payload: {
         username: 's3_bob',
-        email: 's3_bob@pane.test',
+        email: 's3_bob@dela.test',
         displayName: 'Bob',
         password: 'StrongPassword123!',
         acceptTerms: true,
@@ -119,18 +119,18 @@ describe('Phase B Stage 3: Missing-original hold/recovery & skew-clamped offline
     });
     expect(acc.statusCode).toBe(200);
 
-    // Open 1:1 friend pane and send to B BEFORE B has configured an original wallpaper
-    const paneRes = await app.inject({
+    // Open 1:1 friend dela and send to B BEFORE B has configured an original wallpaper
+    const delaRes = await app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${userBId}`,
+      url: `/api/delas/with-friend/${userBId}`,
       headers: { authorization: `Bearer ${tokenA}` },
     });
-    expect(paneRes.statusCode).toBe(200);
-    const paneId = paneRes.json().pane.id as string;
+    expect(delaRes.statusCode).toBe(200);
+    const delaId = delaRes.json().dela.id as string;
 
     const sendRes = await app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { authorization: `Bearer ${tokenA}` },
       payload: { recipientUserId: userBId, durationMs: 120_000 },
     });
@@ -144,7 +144,7 @@ describe('Phase B Stage 3: Missing-original hold/recovery & skew-clamped offline
     expect(pendBefore.statusCode).toBe(200);
     expect(pendBefore.json().pending).toHaveLength(1);
     const pendingItem = pendBefore.json().pending[0] as {
-      paneId: string;
+      delaId: string;
       currentSeq: number;
       tempWallpaperId: string;
       originalAssetId: string | null;
@@ -157,7 +157,7 @@ describe('Phase B Stage 3: Missing-original hold/recovery & skew-clamped offline
       url: '/api/devices/dev-and-s3-missing01/sync-ack',
       headers: { authorization: `Bearer ${tokenB}` },
       payload: {
-        paneId: pendingItem.paneId,
+        delaId: pendingItem.delaId,
         appliedSeq: 0,
         status: 'missing_original',
         tempWallpaperId: pendingItem.tempWallpaperId,
@@ -222,7 +222,7 @@ describe('Phase B Stage 3: Missing-original hold/recovery & skew-clamped offline
     const server = await buildApp(
       {
         dataDir,
-        dbPath: path.join(dataDir, 'pane.db'),
+        dbPath: path.join(dataDir, 'dela.db'),
         uploadsDir: path.join(dataDir, 'uploads'),
         jwtSecret: 'stage3-appliedat-skew-secret-32-chars!!',
         port: 4196,
@@ -238,7 +238,7 @@ describe('Phase B Stage 3: Missing-original hold/recovery & skew-clamped offline
       url: '/api/auth/register',
       payload: {
         username: 's3_clock_a',
-        email: 's3_clock_a@pane.test',
+        email: 's3_clock_a@dela.test',
         displayName: 'Clock A',
         password: 'StrongPassword123!',
         acceptTerms: true,
@@ -249,7 +249,7 @@ describe('Phase B Stage 3: Missing-original hold/recovery & skew-clamped offline
       url: '/api/auth/register',
       payload: {
         username: 's3_clock_b',
-        email: 's3_clock_b@pane.test',
+        email: 's3_clock_b@dela.test',
         displayName: 'Clock B',
         password: 'StrongPassword123!',
         acceptTerms: true,
@@ -285,17 +285,17 @@ describe('Phase B Stage 3: Missing-original hold/recovery & skew-clamped offline
       headers: { authorization: `Bearer ${tokenB}` },
     });
 
-    const paneRes = await app.inject({
+    const delaRes = await app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${userBId}`,
+      url: `/api/delas/with-friend/${userBId}`,
       headers: { authorization: `Bearer ${tokenA}` },
     });
-    const paneId = paneRes.json().pane.id as string;
+    const delaId = delaRes.json().dela.id as string;
 
     // 1. Send with 2-minute (120_000 ms) test TTL at T = 12:00:00Z
     const send1 = await app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { authorization: `Bearer ${tokenA}` },
       payload: { recipientUserId: userBId, durationMs: 120_000 },
     });
@@ -314,7 +314,7 @@ describe('Phase B Stage 3: Missing-original hold/recovery & skew-clamped offline
       url: '/api/devices/dev-and-s3-clock01/sync-ack',
       headers: { authorization: `Bearer ${tokenB}` },
       payload: {
-        paneId,
+        delaId,
         appliedSeq: 0,
         status: 'synced',
         tempWallpaperId: tempId1,
@@ -332,7 +332,7 @@ describe('Phase B Stage 3: Missing-original hold/recovery & skew-clamped offline
     fakeNow = Date.parse('2026-12-23T12:05:00.000Z');
     const send2 = await app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { authorization: `Bearer ${tokenA}` },
       payload: { recipientUserId: userBId, durationMs: 120_000 },
     });
@@ -350,7 +350,7 @@ describe('Phase B Stage 3: Missing-original hold/recovery & skew-clamped offline
       url: '/api/devices/dev-and-s3-clock01/sync-ack',
       headers: { authorization: `Bearer ${tokenB}` },
       payload: {
-        paneId,
+        delaId,
         appliedSeq: 0,
         status: 'synced',
         tempWallpaperId: tempId2,
@@ -367,7 +367,7 @@ describe('Phase B Stage 3: Missing-original hold/recovery & skew-clamped offline
     fakeNow = Date.parse('2026-12-23T12:10:00.000Z');
     const send3 = await app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { authorization: `Bearer ${tokenA}` },
       payload: { recipientUserId: userBId, durationMs: 120_000 },
     });
@@ -386,7 +386,7 @@ describe('Phase B Stage 3: Missing-original hold/recovery & skew-clamped offline
       url: '/api/devices/dev-and-s3-clock01/sync-ack',
       headers: { authorization: `Bearer ${tokenB}` },
       payload: {
-        paneId,
+        delaId,
         appliedSeq: 0,
         status: 'synced',
         tempWallpaperId: tempId3,

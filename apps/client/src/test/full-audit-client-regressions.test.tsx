@@ -4,30 +4,30 @@ import {
   applyCanvasOp,
   createEmptyCanvasState,
   type CanvasOpInput,
-  type PaneDetail,
+  type DelaDetail,
   type TextObject,
-} from '@pane/shared';
+} from '@dela/shared';
 import {
   displayBoxToSourceCrop,
   sourceCropToDisplayBox,
 } from '../components/studio/CropOverlay.js';
-import { PaneStudioView } from '../components/studio/PaneStudioView.js';
+import { DelaStudioView } from '../components/studio/DelaStudioView.js';
 import { api } from '../lib/api.js';
 import { renderCanvasToContext } from '../lib/canvas-renderer.js';
 import * as platform from '../lib/platform.js';
 
 vi.mock('../lib/api.js', () => ({
   api: {
-    getPane: vi.fn(),
+    getDela: vi.fn(),
     appendOps: vi.fn(),
-    updatePane: vi.fn(),
+    updateDela: vi.fn(),
     uploadAsset: vi.fn(),
     fetchAssetBlob: vi.fn(),
   },
 }));
 
-const MOCK_PANE: PaneDetail = {
-  id: 'pane-audit-1',
+const MOCK_DELA: DelaDetail = {
+  id: 'dela-audit-1',
   ownerId: 'user-1',
   title: 'Audit Canvas',
   kind: 'blank',
@@ -93,13 +93,13 @@ function stubCanvas2D() {
 describe('Full Audit Client Regressions (FE-01, FE-03, FE-06)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(api.getPane).mockResolvedValue(MOCK_PANE);
-    vi.mocked(api.appendOps).mockImplementation(async (_paneId, ops: CanvasOpInput[]) => ({
+    vi.mocked(api.getDela).mockResolvedValue(MOCK_DELA);
+    vi.mocked(api.appendOps).mockImplementation(async (_delaId, ops: CanvasOpInput[]) => ({
       currentSeq: ops.length,
       ops: ops.map((op, idx) => ({
         ...op,
         seq: idx + 1,
-        paneId: MOCK_PANE.id,
+        delaId: MOCK_DELA.id,
         actorId: 'user-1',
         createdAt: '2026-12-22T00:00:01Z',
       })),
@@ -159,7 +159,7 @@ describe('Full Audit Client Regressions (FE-01, FE-03, FE-06)', () => {
 
     function renderWithAlign(align: 'left' | 'center' | 'right') {
       fillTextCalls.length = 0;
-      let state = createEmptyCanvasState('pane-text');
+      let state = createEmptyCanvasState('dela-text');
       const textObj: TextObject = {
         id: 'txt-wrap',
         type: 'text',
@@ -179,7 +179,7 @@ describe('Full Audit Client Regressions (FE-01, FE-03, FE-06)', () => {
       state = applyCanvasOp(state, {
         seq: 1,
         opId: 'op-t1',
-        paneId: 'pane-text',
+        delaId: 'dela-text',
         actorId: 'u1',
         clientOpId: 'c-t1',
         opType: 'add_object',
@@ -223,8 +223,8 @@ describe('Full Audit Client Regressions (FE-01, FE-03, FE-06)', () => {
       });
 
     render(
-      <PaneStudioView
-        paneId={MOCK_PANE.id}
+      <DelaStudioView
+        delaId={MOCK_DELA.id}
         userId="user-1"
         capabilities={{
           runtime: 'tauri-native',

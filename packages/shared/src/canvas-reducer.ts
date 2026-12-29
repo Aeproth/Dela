@@ -6,9 +6,9 @@ import type {
   ImageFilterSettings,
 } from './types.js';
 
-export function createEmptyCanvasState(paneId: string): CanvasState {
+export function createEmptyCanvasState(delaId: string): CanvasState {
   return {
-    paneId,
+    delaId,
     lastSeq: 0,
     backgroundAssetId: null,
     backgroundCrop: null,
@@ -149,8 +149,8 @@ export function applyCanvasOp(state: CanvasState, op: CanvasOp): CanvasState {
   }
 }
 
-export function reduceCanvasOps(paneId: string, ops: CanvasOp[]): CanvasState {
-  return ops.reduce(applyCanvasOp, createEmptyCanvasState(paneId));
+export function reduceCanvasOps(delaId: string, ops: CanvasOp[]): CanvasState {
+  return ops.reduce(applyCanvasOp, createEmptyCanvasState(delaId));
 }
 
 export function getVisibleCanvasObjects(state: CanvasState): CanvasObject[] {

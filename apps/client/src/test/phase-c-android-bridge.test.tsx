@@ -1,16 +1,16 @@
 import React from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
-import type { PlatformCapabilities } from '@pane/shared';
+import type { PlatformCapabilities } from '@dela/shared';
 
 vi.mock('../lib/api.js', () => ({
   ApiError: class ApiError extends Error {},
-  getApiBaseUrl: () => 'https://pane.example.com',
+  getApiBaseUrl: () => 'https://dela.example.com',
   api: {
     listSessions: vi.fn().mockResolvedValue([]),
-    listPanes: vi.fn().mockResolvedValue([
+    listDelas: vi.fn().mockResolvedValue([
       {
-        id: 'pane-shared-phone',
+        id: 'dela-shared-phone',
         ownerId: 'user-1',
         title: 'Living Wallpaper',
         kind: 'wallpaper',
@@ -67,7 +67,7 @@ vi.mock('../lib/use-auth-image.js', () => ({
 
 vi.mock('../lib/platform.js', () => ({
   DEFAULT_NATIVE_CONFIG: {
-    autoApplyPaneId: null,
+    autoApplyDelaId: null,
     autoApplyEnabled: false,
     wallpaperFit: 'fill',
     monitorId: null,
@@ -83,7 +83,7 @@ vi.mock('../lib/platform.js', () => ({
     stickyOverlayCorner: 'bottom-right',
   },
   isTauriRuntime: () => true,
-  getDefaultDeviceName: () => 'Pane Mobile (Android)',
+  getDefaultDeviceName: () => 'Dela Mobile (Android)',
   getNativeConfig: vi.fn().mockResolvedValue({}),
   updateNativeConfig: vi.fn(),
   getMonitors: vi.fn().mockResolvedValue([]),

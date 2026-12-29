@@ -3,7 +3,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { runMigrations } from './migrations.js';
 
-export class PaneDatabase {
+export class DelaDatabase {
   public readonly sqlite: DatabaseSync;
 
   constructor(dbPath: string) {

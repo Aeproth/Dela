@@ -16,7 +16,7 @@ import type {
   StickyColorTheme,
   StickyNoteRecord,
   StrokeObject,
-} from '@pane/shared';
+} from '@dela/shared';
 import { api } from '../../lib/api.js';
 import { clearLatestOverlayNote, isTauriRuntime } from '../../lib/platform.js';
 import { realtimeClient } from '../../lib/realtime.js';
@@ -203,7 +203,7 @@ export function StickyNotesView({
       void import('@tauri-apps/api/event')
         .then(async ({ listen }) => {
           if (cancelled) return;
-          const fn = await listen('pane:sticky-notes-changed', () => {
+          const fn = await listen('dela:sticky-notes-changed', () => {
             void loadAll();
           });
           if (cancelled) {
@@ -397,7 +397,7 @@ export function StickyNotesView({
       if (isTauriRuntime()) {
         void clearLatestOverlayNote();
         void import('@tauri-apps/api/event')
-          .then(({ emit }) => emit('pane:sticky-notes-changed', { noteId }))
+          .then(({ emit }) => emit('dela:sticky-notes-changed', { noteId }))
           .catch(() => {});
       }
     } catch (err) {
@@ -416,7 +416,7 @@ export function StickyNotesView({
       if (isTauriRuntime()) {
         void clearLatestOverlayNote();
         void import('@tauri-apps/api/event')
-          .then(({ emit }) => emit('pane:sticky-notes-changed', { noteId }))
+          .then(({ emit }) => emit('dela:sticky-notes-changed', { noteId }))
           .catch(() => {});
       }
     } catch (err) {
@@ -455,8 +455,8 @@ export function StickyNotesView({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       {feedback && (
         <div
-          className={`pane-alert ${
-            feedback.kind === 'success' ? 'pane-alert--success' : 'pane-alert--error'
+          className={`dela-alert ${
+            feedback.kind === 'success' ? 'dela-alert--success' : 'dela-alert--error'
           }`}
           role="status"
         >
@@ -466,13 +466,13 @@ export function StickyNotesView({
 
       <div className="sticky-layout">
         {/* Left: Sticky Note Composer */}
-        <form className="pane-card social-card" onSubmit={handleSendNote}>
+        <form className="dela-card social-card" onSubmit={handleSendNote}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <h3>{editingNoteId ? 'Edit Sticky Note' : 'Send a Sticky Note'}</h3>
             {editingNoteId && (
               <button
                 type="button"
-                className="pane-button pane-button--ghost"
+                className="dela-button dela-button--ghost"
                 style={{ height: 28, padding: '0 10px', fontSize: 12 }}
                 onClick={cancelEditingNote}
               >
@@ -484,11 +484,11 @@ export function StickyNotesView({
             Leave a note or quick doodle on a friend’s screen without changing their wallpaper.
           </p>
 
-          <div className="pane-field">
+          <div className="dela-field">
             <label htmlFor="sticky-recipient">To Friend</label>
             <select
               id="sticky-recipient"
-              className="pane-input"
+              className="dela-input"
               value={recipientId}
               disabled={Boolean(editingNoteId)}
               onChange={(e) => setRecipientId(e.target.value)}
@@ -503,11 +503,11 @@ export function StickyNotesView({
             </select>
           </div>
 
-          <div className="pane-field">
+          <div className="dela-field">
             <label htmlFor="sticky-text">Message</label>
             <textarea
               id="sticky-text"
-              className="pane-textarea"
+              className="dela-textarea"
               placeholder="Thinking of you! Grab coffee later?"
               value={textContent}
               onChange={(e) => setTextContent(e.target.value)}
@@ -602,11 +602,11 @@ export function StickyNotesView({
             </div>
           </div>
 
-          <div className="pane-field">
+          <div className="dela-field">
             <label htmlFor="sticky-delivery">Presentation Mode</label>
             <select
               id="sticky-delivery"
-              className="pane-input"
+              className="dela-input"
               value={deliveryMode}
               onChange={(e) => setDeliveryMode(e.target.value as DeliveryMode)}
             >
@@ -619,11 +619,11 @@ export function StickyNotesView({
           </div>
 
           {!editingNoteId && (
-            <div className="pane-field">
+            <div className="dela-field">
               <label htmlFor="sticky-expiry">Auto-Expire</label>
               <select
                 id="sticky-expiry"
-                className="pane-input"
+                className="dela-input"
                 value={expiresInHours}
                 onChange={(e) => setExpiresInHours(e.target.value)}
               >
@@ -636,7 +636,7 @@ export function StickyNotesView({
 
           <button
             type="submit"
-            className="pane-button pane-button--primary"
+            className="dela-button dela-button--primary"
             disabled={sending || (!editingNoteId && friends.length === 0)}
           >
             <Send size={15} />{' '}
@@ -670,7 +670,7 @@ export function StickyNotesView({
           </div>
 
           {activeNotes.length === 0 ? (
-            <section className="pane-card canvas-stage-placeholder" style={{ minHeight: 280 }}>
+            <section className="dela-card canvas-stage-placeholder" style={{ minHeight: 280 }}>
               <h3 style={{ fontSize: 18 }}>
                 {tab === 'inbox' ? 'Your Sticky Board is Clear' : 'No Sent Notes Yet'}
               </h3>
@@ -763,7 +763,7 @@ export function StickyNotesView({
                       {tab === 'inbox' && !note.isRead && (
                         <button
                           type="button"
-                          className="pane-button pane-button--secondary"
+                          className="dela-button dela-button--secondary"
                           style={{ height: 26, padding: '0 10px', fontSize: 11 }}
                           onClick={() => void handleMarkRead(note.id)}
                         >

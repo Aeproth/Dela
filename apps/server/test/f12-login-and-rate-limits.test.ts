@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 import {
   CURRENT_SCRYPT_N,
   needsPasswordRehash,
@@ -11,7 +11,7 @@ import {
   verifyPassword,
 } from '../src/security/password.js';
 
-const servers: BuiltPaneServer[] = [];
+const servers: BuiltDelaServer[] = [];
 const tempDirs: string[] = [];
 
 afterEach(async () => {
@@ -30,13 +30,13 @@ afterEach(async () => {
 async function createIsolatedServer(
   overrides: Parameters<typeof buildApp>[0] = {},
 ) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-f12-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-f12-'));
   tempDirs.push(dir);
   const server = await buildApp({
     host: '127.0.0.1',
     port: 0,
     dataDir: dir,
-    dbPath: path.join(dir, 'pane.db'),
+    dbPath: path.join(dir, 'dela.db'),
     uploadsDir: path.join(dir, 'uploads'),
     ...overrides,
   });
@@ -70,7 +70,7 @@ describe('F-12 — Scrypt N=32768, Dummy-Hash Timing Protection, Anti-Lockout Ra
       url: '/api/auth/register',
       payload: {
         username: 'f12_scrypt_user',
-        email: 'f12_scrypt@pane.test',
+        email: 'f12_scrypt@dela.test',
         password: 'strongpassword123',
         displayName: 'Scrypt User',
       },
@@ -149,7 +149,7 @@ describe('F-12 — Scrypt N=32768, Dummy-Hash Timing Protection, Anti-Lockout Ra
       headers: { 'x-forwarded-for': '198.51.100.10' },
       payload: {
         username: 'f12_victim',
-        email: 'f12_victim@pane.test',
+        email: 'f12_victim@dela.test',
         password: 'correct-horse-battery',
         displayName: 'Legit Owner',
       },
@@ -242,7 +242,7 @@ describe('F-12 — Scrypt N=32768, Dummy-Hash Timing Protection, Anti-Lockout Ra
         url: '/api/auth/register',
         payload: {
           username: 'f12_search_alice',
-          email: 'f12_sa@pane.test',
+          email: 'f12_sa@dela.test',
           password: 'strongpassword123',
           displayName: 'Alice Searchable',
         },
@@ -255,7 +255,7 @@ describe('F-12 — Scrypt N=32768, Dummy-Hash Timing Protection, Anti-Lockout Ra
         url: '/api/auth/register',
         payload: {
           username: 'f12_search_bob',
-          email: 'f12_sb@pane.test',
+          email: 'f12_sb@dela.test',
           password: 'strongpassword123',
           displayName: 'Bob Searchable',
         },
@@ -319,7 +319,7 @@ describe('F-12 — Scrypt N=32768, Dummy-Hash Timing Protection, Anti-Lockout Ra
     });
     expect(inv1.statusCode).toBe(201);
     const code1 = (inv1.json() as { invite: { code: string } }).invite.code;
-    expect(code1).toMatch(/^PANE-[0-9A-F]{12}$/);
+    expect(code1).toMatch(/^DELA-[0-9A-F]{12}$/);
 
     const inv2 = await server.app.inject({
       method: 'POST',
@@ -344,7 +344,7 @@ describe('F-12 — Scrypt N=32768, Dummy-Hash Timing Protection, Anti-Lockout Ra
         method: 'POST',
         url: '/api/friends/invites/redeem',
         headers: bobAuth,
-        payload: { code: `PANE-00000000000${i}` },
+        payload: { code: `DELA-00000000000${i}` },
       });
       expect(badRedeem.statusCode).toBe(404);
     }

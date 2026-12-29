@@ -9,8 +9,8 @@ import {
   type SharedWallpaperSource,
   type TemporaryWallpaperRecord,
   type TemporaryWallpaperStatus,
-} from '@pane/shared';
-import type { PaneDatabase } from '../db/database.js';
+} from '@dela/shared';
+import type { DelaDatabase } from '../db/database.js';
 import { toPublicDeviceSummary, type DeviceRow } from './device-repository.js';
 import type { UserRow } from './user-repository.js';
 
@@ -38,8 +38,8 @@ interface SharedWallpaperRow {
 
 interface TempWallpaperRow {
   id: string;
-  pane_id: string | null;
-  pane_seq: number;
+  dela_id: string | null;
+  dela_seq: number;
   sender_user_id: string | null;
   recipient_user_id: string;
   device_id: string;
@@ -84,7 +84,7 @@ export class WallpaperLifecycleRepository {
   private readonly now: () => number;
 
   constructor(
-    private readonly db: PaneDatabase,
+    private readonly db: DelaDatabase,
     now: () => number = () => Date.now(),
   ) {
     this.now = now;
@@ -111,7 +111,7 @@ export class WallpaperLifecycleRepository {
    * Resolves a user's latest active wallpaper asset for accepted-friend circular avatars:
    * - Respects explicit sharing opt-out (`user_shared_wallpapers.sharing_enabled = 0` -> null).
    * - Otherwise picks the most recently updated among:
-   *   1) active applied temporary Pane wallpaper background
+   *   1) active applied temporary Dela wallpaper background
    *   2) user's shared original wallpaper (`user_shared_wallpapers`)
    *   3) user's personal solo canvas wallpaper (only if no explicit opt-out)
    */
@@ -163,7 +163,7 @@ export class WallpaperLifecycleRepository {
           .prepare(
             `SELECT p.background_asset_id AS asset_id, a.sha256, COALESCE(tw.applied_at, tw.updated_at) AS updated_at
              FROM temporary_wallpapers tw
-             JOIN panes p ON p.id = tw.pane_id
+             JOIN delas p ON p.id = tw.dela_id
              JOIN assets a ON a.id = p.background_asset_id
              WHERE tw.recipient_user_id = ?
                AND tw.status = 'applied'
@@ -172,8 +172,8 @@ export class WallpaperLifecycleRepository {
                AND (
                  a.owner_id = ?
                  OR EXISTS (
-                   SELECT 1 FROM pane_members pm
-                   WHERE pm.pane_id = tw.pane_id AND pm.user_id = ?
+                   SELECT 1 FROM dela_members pm
+                   WHERE pm.dela_id = tw.dela_id AND pm.user_id = ?
                  )
                )
                AND NOT EXISTS (
@@ -191,7 +191,7 @@ export class WallpaperLifecycleRepository {
           .prepare(
             `SELECT p.background_asset_id AS asset_id, a.sha256, COALESCE(tw.applied_at, tw.updated_at) AS updated_at
              FROM temporary_wallpapers tw
-             JOIN panes p ON p.id = tw.pane_id
+             JOIN delas p ON p.id = tw.dela_id
              JOIN assets a ON a.id = p.background_asset_id
              WHERE tw.recipient_user_id = ?
                AND tw.status = 'applied'
@@ -214,16 +214,16 @@ export class WallpaperLifecycleRepository {
     }
 
     if (!sharedRow && !isCrossUserRequest) {
-      const personalPane = this.db.sqlite
+      const personalDela = this.db.sqlite
         .prepare(
           `SELECT p.background_asset_id AS asset_id, a.sha256, p.updated_at
-           FROM panes p
+           FROM delas p
            JOIN assets a ON a.id = p.background_asset_id
            WHERE p.owner_id = ?
              AND p.background_asset_id IS NOT NULL
              AND NOT EXISTS (
-               SELECT 1 FROM pane_members pm
-               WHERE pm.pane_id = p.id AND pm.user_id != ?
+               SELECT 1 FROM dela_members pm
+               WHERE pm.dela_id = p.id AND pm.user_id != ?
              )
            ORDER BY p.updated_at DESC
            LIMIT 1`,
@@ -231,11 +231,11 @@ export class WallpaperLifecycleRepository {
         .get(userId, userId) as
         | { asset_id: string; sha256: string; updated_at: string }
         | undefined;
-      if (personalPane) {
+      if (personalDela) {
         candidates.push({
-          assetId: personalPane.asset_id,
-          sha256: personalPane.sha256,
-          updatedAt: personalPane.updated_at,
+          assetId: personalDela.asset_id,
+          sha256: personalDela.sha256,
+          updatedAt: personalDela.updated_at,
           priority: 1,
         });
       }
@@ -259,18 +259,18 @@ export class WallpaperLifecycleRepository {
     idempotencyKey: string,
     deviceId: string,
     senderUserId?: string,
-    paneId?: string,
+    delaId?: string,
   ): TemporaryWallpaperRecord | null {
     const scopedIdem =
-      senderUserId && paneId
-        ? `${senderUserId}:${paneId}:${idempotencyKey}:${deviceId}`
+      senderUserId && delaId
+        ? `${senderUserId}:${delaId}:${idempotencyKey}:${deviceId}`
         : `${idempotencyKey}:${deviceId}`;
     const row = this.db.sqlite
       .prepare('SELECT * FROM temporary_wallpapers WHERE idempotency_key = ?')
       .get(scopedIdem) as TempWallpaperRow | undefined;
     if (row) return this.hydrateRecord(row);
     // Fallback for legacy pre-audit unscoped keys
-    if (senderUserId && paneId) {
+    if (senderUserId && delaId) {
       const legacy = this.db.sqlite
         .prepare('SELECT * FROM temporary_wallpapers WHERE idempotency_key = ?')
         .get(`${idempotencyKey}:${deviceId}`) as TempWallpaperRow | undefined;
@@ -297,8 +297,8 @@ export class WallpaperLifecycleRepository {
       id: string;
       version: number;
       deviceId: string;
-      paneId: string;
-      paneSeq: number;
+      delaId: string;
+      delaSeq: number;
       grantId: string | null;
       senderUserId: string | null;
       originalAssetId: string;
@@ -394,8 +394,8 @@ export class WallpaperLifecycleRepository {
         id: string;
         version: number;
         deviceId: string;
-        paneId: string;
-        paneSeq: number;
+        delaId: string;
+        delaSeq: number;
         grantId: string | null;
         senderUserId: string | null;
         originalAssetId: string;
@@ -426,7 +426,7 @@ export class WallpaperLifecycleRepository {
                AND EXISTS (
                  SELECT 1 FROM temporary_wallpapers tw
                  WHERE tw.device_id = device_sync_state.device_id
-                   AND tw.pane_id = device_sync_state.pane_id
+                   AND tw.dela_id = device_sync_state.dela_id
                    AND tw.recipient_user_id = ?
                    AND tw.status = 'pending'
                )`,
@@ -439,13 +439,13 @@ export class WallpaperLifecycleRepository {
         ).toISOString();
         const pendingRows = this.db.sqlite
           .prepare(
-            `SELECT tw.id, tw.version, tw.device_id, tw.pane_id, tw.pane_seq, tw.grant_id,
+            `SELECT tw.id, tw.version, tw.device_id, tw.dela_id, tw.dela_seq, tw.grant_id,
                     tw.sender_user_id, tw.duration_ms, tw.created_at
              FROM temporary_wallpapers tw
              JOIN devices d ON d.id = tw.device_id
              WHERE tw.recipient_user_id = ?
                AND tw.status = 'pending'
-               AND tw.pane_id IS NOT NULL
+               AND tw.dela_id IS NOT NULL
                AND tw.created_at > ?
                AND d.user_id = tw.recipient_user_id
                AND d.revoked_at IS NULL
@@ -460,8 +460,8 @@ export class WallpaperLifecycleRepository {
                AND (
                  tw.sender_user_id IS NULL OR (
                    EXISTS (
-                     SELECT 1 FROM pane_members pm
-                     WHERE pm.pane_id = tw.pane_id
+                     SELECT 1 FROM dela_members pm
+                     WHERE pm.dela_id = tw.dela_id
                        AND pm.user_id = tw.sender_user_id
                        AND (pm.role = 'owner' OR pm.can_change_wallpaper = 1)
                    )
@@ -484,18 +484,18 @@ export class WallpaperLifecycleRepository {
             id: string;
             version: number;
             device_id: string;
-            pane_id: string;
-            pane_seq: number;
+            dela_id: string;
+            dela_seq: number;
             grant_id: string | null;
             sender_user_id: string | null;
             duration_ms: number;
             created_at: string;
           }>;
-        const seenDevicePane = new Set<string>();
+        const seenDeviceDela = new Set<string>();
         for (const r of pendingRows) {
-          const key = `${r.device_id}:${r.pane_id}`;
-          if (seenDevicePane.has(key)) continue;
-          seenDevicePane.add(key);
+          const key = `${r.device_id}:${r.dela_id}`;
+          if (seenDeviceDela.has(key)) continue;
+          seenDeviceDela.add(key);
           const createdMs = Date.parse(r.created_at);
           const expiresAt = Number.isFinite(createdMs)
             ? new Date(createdMs + PENDING_DELIVERY_MAX_AGE_MS).toISOString()
@@ -504,8 +504,8 @@ export class WallpaperLifecycleRepository {
             id: r.id,
             version: r.version,
             deviceId: r.device_id,
-            paneId: r.pane_id,
-            paneSeq: r.pane_seq,
+            delaId: r.dela_id,
+            delaSeq: r.dela_seq,
             grantId: r.grant_id,
             senderUserId: r.sender_user_id,
             originalAssetId: input.assetId,
@@ -630,10 +630,10 @@ export class WallpaperLifecycleRepository {
           .prepare('SELECT * FROM users WHERE id = ?')
           .get(row.sender_user_id) as UserRow | undefined)
       : undefined;
-    const paneRow = row.pane_id
+    const delaRow = row.dela_id
       ? (this.db.sqlite
-          .prepare('SELECT title FROM panes WHERE id = ?')
-          .get(row.pane_id) as { title: string } | undefined)
+          .prepare('SELECT title FROM delas WHERE id = ?')
+          .get(row.dela_id) as { title: string } | undefined)
       : undefined;
     const deviceRow = this.db.sqlite
       .prepare('SELECT * FROM devices WHERE id = ?')
@@ -655,7 +655,7 @@ export class WallpaperLifecycleRepository {
       : {
           id: row.sender_user_id ?? 'former_user',
           username: 'former_user',
-          displayName: 'Pane User',
+          displayName: 'Dela User',
           bio: '',
           statusText: '',
           avatarAssetId: null,
@@ -668,9 +668,9 @@ export class WallpaperLifecycleRepository {
 
     return {
       id: row.id,
-      paneId: row.pane_id ?? '',
-      paneTitle: paneRow?.title ?? 'Shared Pane',
-      paneSeq: row.pane_seq,
+      delaId: row.dela_id ?? '',
+      delaTitle: delaRow?.title ?? 'Shared Dela',
+      delaSeq: row.dela_seq,
       senderUserId: row.sender_user_id ?? '',
       recipientUserId: row.recipient_user_id,
       deviceId: row.device_id,
@@ -716,7 +716,7 @@ export class WallpaperLifecycleRepository {
     const expiredPendingRows = recipientUserId
       ? (this.db.sqlite
           .prepare(
-            `SELECT id, device_id, pane_id FROM temporary_wallpapers
+            `SELECT id, device_id, dela_id FROM temporary_wallpapers
              WHERE recipient_user_id = ?
                AND status = 'pending'
                AND created_at <= ?`,
@@ -724,18 +724,18 @@ export class WallpaperLifecycleRepository {
           .all(recipientUserId, pendingCutoffIso) as Array<{
           id: string;
           device_id: string;
-          pane_id: string;
+          dela_id: string;
         }>)
       : (this.db.sqlite
           .prepare(
-            `SELECT id, device_id, pane_id FROM temporary_wallpapers
+            `SELECT id, device_id, dela_id FROM temporary_wallpapers
              WHERE status = 'pending'
                AND created_at <= ?`,
           )
           .all(pendingCutoffIso) as Array<{
           id: string;
           device_id: string;
-          pane_id: string;
+          dela_id: string;
         }>);
 
     if (expiredPendingRows.length > 0) {
@@ -750,17 +750,17 @@ export class WallpaperLifecycleRepository {
       const clearSyncStmt = this.db.sqlite.prepare(
         `UPDATE device_sync_state
          SET status = 'synced', updated_at = ?
-         WHERE device_id = ? AND pane_id = ? AND status = 'pending'
+         WHERE device_id = ? AND dela_id = ? AND status = 'pending'
            AND NOT EXISTS (
              SELECT 1 FROM temporary_wallpapers tw2
              WHERE tw2.device_id = device_sync_state.device_id
-               AND tw2.pane_id = device_sync_state.pane_id
+               AND tw2.dela_id = device_sync_state.dela_id
                AND tw2.status = 'pending'
            )`,
       );
       for (const r of expiredPendingRows) {
         expireStmt.run(nowIso, nowIso, r.id);
-        clearSyncStmt.run(nowIso, r.device_id, r.pane_id);
+        clearSyncStmt.run(nowIso, r.device_id, r.dela_id);
       }
     }
 
@@ -788,8 +788,8 @@ export class WallpaperLifecycleRepository {
   }
 
   public createPendingForSend(input: {
-    paneId: string;
-    paneSeq: number;
+    delaId: string;
+    delaSeq: number;
     senderUserId: string;
     recipientUserId: string;
     deviceId: string;
@@ -798,9 +798,9 @@ export class WallpaperLifecycleRepository {
     durationMs?: number;
   }): TemporaryWallpaperRecord {
     const nowIso = this.nowIso();
-    // H-05: Scope idempotency key per (sender, pane, key, device) to prevent cross-sender UNIQUE 500s
+    // H-05: Scope idempotency key per (sender, dela, key, device) to prevent cross-sender UNIQUE 500s
     const scopedIdem = input.idempotencyKey
-      ? `${input.senderUserId}:${input.paneId}:${input.idempotencyKey}:${input.deviceId}`
+      ? `${input.senderUserId}:${input.delaId}:${input.idempotencyKey}:${input.deviceId}`
       : null;
 
     return this.db.transaction(() => {
@@ -854,31 +854,31 @@ export class WallpaperLifecycleRepository {
         }
       }
 
-      // Supersede any older still-pending unapplied temporary wallpapers for this exact device+pane
+      // Supersede any older still-pending unapplied temporary wallpapers for this exact device+dela
       this.db.sqlite
         .prepare(
           `UPDATE temporary_wallpapers
            SET status = 'superseded', resolved_at = ?, updated_at = ?
            WHERE device_id = ?
-             AND pane_id = ?
+             AND dela_id = ?
              AND status = 'pending'`,
         )
-        .run(nowIso, nowIso, input.deviceId, input.paneId);
+        .run(nowIso, nowIso, input.deviceId, input.delaId);
 
       const id = crypto.randomUUID();
       const durationMs = input.durationMs ?? TEMPORARY_WALLPAPER_DURATION_MS;
       this.db.sqlite
         .prepare(
           `INSERT INTO temporary_wallpapers (
-             id, pane_id, pane_seq, sender_user_id, recipient_user_id, device_id, grant_id,
+             id, dela_id, dela_seq, sender_user_id, recipient_user_id, device_id, grant_id,
              version, idempotency_key, status, original_asset_id, original_wallpaper_version,
              duration_ms, created_at, updated_at
            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
-          input.paneId,
-          input.paneSeq,
+          input.delaId,
+          input.delaSeq,
           input.senderUserId,
           input.recipientUserId,
           input.deviceId,
@@ -907,18 +907,18 @@ export class WallpaperLifecycleRepository {
     return row ? this.hydrateRecord(row) : null;
   }
 
-  public findLatestPendingForDevicePane(
+  public findLatestPendingForDeviceDela(
     deviceId: string,
-    paneId: string,
+    delaId: string,
   ): TemporaryWallpaperRecord | null {
     const row = this.db.sqlite
       .prepare(
         `SELECT * FROM temporary_wallpapers
-         WHERE device_id = ? AND pane_id = ? AND status = 'pending'
+         WHERE device_id = ? AND dela_id = ? AND status = 'pending'
          ORDER BY version DESC
          LIMIT 1`,
       )
-      .get(deviceId, paneId) as TempWallpaperRow | undefined;
+      .get(deviceId, delaId) as TempWallpaperRow | undefined;
     return row ? this.hydrateRecord(row) : null;
   }
 
@@ -931,7 +931,7 @@ export class WallpaperLifecycleRepository {
   public markPendingReceived(params: {
     deviceId: string;
     recipientUserId: string;
-    paneId?: string;
+    delaId?: string;
     tempWallpaperId?: string | null;
   }): TemporaryWallpaperRecord[] {
     const nowIso = this.nowIso();
@@ -952,20 +952,20 @@ export class WallpaperLifecycleRepository {
             params.deviceId,
             params.recipientUserId,
           ) as unknown as TempWallpaperRow[];
-      } else if (params.paneId) {
+      } else if (params.delaId) {
         rows = this.db.sqlite
           .prepare(
             `SELECT * FROM temporary_wallpapers
              WHERE device_id = ?
                AND recipient_user_id = ?
-               AND pane_id = ?
+               AND dela_id = ?
                AND status = 'pending'
                AND received_at IS NULL`,
           )
           .all(
             params.deviceId,
             params.recipientUserId,
-            params.paneId,
+            params.delaId,
           ) as unknown as TempWallpaperRow[];
       } else {
         rows = this.db.sqlite
@@ -1042,7 +1042,7 @@ export class WallpaperLifecycleRepository {
     id: string,
     actorUserId: string,
     input: ConfirmTempWallpaperApplyInput,
-    scope?: { expectedDeviceId?: string; expectedPaneId?: string },
+    scope?: { expectedDeviceId?: string; expectedDelaId?: string },
   ):
     | { ok: true; record: TemporaryWallpaperRecord; alreadyApplied: boolean }
     | { ok: false; code: number; error: string } {
@@ -1067,11 +1067,11 @@ export class WallpaperLifecycleRepository {
           error: 'Temporary wallpaper does not belong to this device',
         };
       }
-      if (scope?.expectedPaneId && row.pane_id !== scope.expectedPaneId) {
+      if (scope?.expectedDelaId && row.dela_id !== scope.expectedDelaId) {
         return {
           ok: false,
           code: 400,
-          error: 'Temporary wallpaper does not belong to this pane',
+          error: 'Temporary wallpaper does not belong to this dela',
         };
       }
 
@@ -1190,20 +1190,20 @@ export class WallpaperLifecycleRepository {
       }
 
       // Supersede older temporary wallpapers on the same device AND clear their pending device_sync_state
-      // so a later non-send edit on a superseded friend's pane can NEVER trigger a phantom permanent overwrite.
-      const supersededPendingPanes = this.db.sqlite
+      // so a later non-send edit on a superseded friend's dela can NEVER trigger a phantom permanent overwrite.
+      const supersededPendingDelas = this.db.sqlite
         .prepare(
-          `SELECT pane_id, MAX(pane_seq) AS max_seq
+          `SELECT dela_id, MAX(dela_seq) AS max_seq
            FROM temporary_wallpapers
            WHERE device_id = ?
              AND id != ?
              AND version < ?
-             AND pane_id IS NOT NULL
+             AND dela_id IS NOT NULL
              AND status = 'pending'
-           GROUP BY pane_id`,
+           GROUP BY dela_id`,
         )
         .all(row.device_id, id, row.version) as unknown as Array<{
-        pane_id: string;
+        dela_id: string;
         max_seq: number;
       }>;
 
@@ -1218,17 +1218,17 @@ export class WallpaperLifecycleRepository {
         )
         .run(nowIso, nowIso, row.device_id, id, row.version);
 
-      for (const sp of supersededPendingPanes) {
-        if (sp.pane_id === row.pane_id) continue;
+      for (const sp of supersededPendingDelas) {
+        if (sp.dela_id === row.dela_id) continue;
         this.db.sqlite
           .prepare(
             `UPDATE device_sync_state
              SET status = 'synced',
                  last_applied_seq = CASE WHEN last_applied_seq < ? THEN ? ELSE last_applied_seq END,
                  updated_at = ?
-             WHERE device_id = ? AND pane_id = ? AND status = 'pending'`,
+             WHERE device_id = ? AND dela_id = ? AND status = 'pending'`,
           )
-          .run(sp.max_seq, sp.max_seq, nowIso, row.device_id, sp.pane_id);
+          .run(sp.max_seq, sp.max_seq, nowIso, row.device_id, sp.dela_id);
       }
 
       // Stage 3: Skew-clamped appliedAt for late offline /sync-ack replays:
@@ -1317,21 +1317,21 @@ export class WallpaperLifecycleRepository {
         )
         .run(nowIso, nowIso, id);
 
-      // Clear pending device_sync_state only if no other pending delivery remains for this device+pane
-      if (row.pane_id) {
+      // Clear pending device_sync_state only if no other pending delivery remains for this device+dela
+      if (row.dela_id) {
         this.db.sqlite
           .prepare(
             `UPDATE device_sync_state
              SET status = 'synced', updated_at = ?
-             WHERE device_id = ? AND pane_id = ? AND status = 'pending'
+             WHERE device_id = ? AND dela_id = ? AND status = 'pending'
                AND NOT EXISTS (
                  SELECT 1 FROM temporary_wallpapers tw2
                  WHERE tw2.device_id = device_sync_state.device_id
-                   AND tw2.pane_id = device_sync_state.pane_id
+                   AND tw2.dela_id = device_sync_state.dela_id
                    AND tw2.status = 'pending'
                )`,
           )
-          .run(nowIso, row.device_id, row.pane_id);
+          .run(nowIso, row.device_id, row.dela_id);
       }
 
       const updated = this.db.sqlite
@@ -1391,20 +1391,20 @@ export class WallpaperLifecycleRepository {
         .run(nowIso, nowIso, id);
 
       // Supersede any older entries on this device AND clear their pending device_sync_state
-      // so no superseded friend pane can later cause a phantom permanent overwrite.
-      const supersededPendingPanes = this.db.sqlite
+      // so no superseded friend dela can later cause a phantom permanent overwrite.
+      const supersededPendingDelas = this.db.sqlite
         .prepare(
-          `SELECT pane_id, MAX(pane_seq) AS max_seq
+          `SELECT dela_id, MAX(dela_seq) AS max_seq
            FROM temporary_wallpapers
            WHERE device_id = ?
              AND id != ?
              AND version < ?
-             AND pane_id IS NOT NULL
+             AND dela_id IS NOT NULL
              AND status = 'pending'
-           GROUP BY pane_id`,
+           GROUP BY dela_id`,
         )
         .all(row.device_id, id, row.version) as unknown as Array<{
-        pane_id: string;
+        dela_id: string;
         max_seq: number;
       }>;
 
@@ -1419,17 +1419,17 @@ export class WallpaperLifecycleRepository {
         )
         .run(nowIso, nowIso, row.device_id, id, row.version);
 
-      for (const sp of supersededPendingPanes) {
-        if (sp.pane_id === row.pane_id) continue;
+      for (const sp of supersededPendingDelas) {
+        if (sp.dela_id === row.dela_id) continue;
         this.db.sqlite
           .prepare(
             `UPDATE device_sync_state
              SET status = 'synced',
                  last_applied_seq = CASE WHEN last_applied_seq < ? THEN ? ELSE last_applied_seq END,
                  updated_at = ?
-             WHERE device_id = ? AND pane_id = ? AND status = 'pending'`,
+             WHERE device_id = ? AND dela_id = ? AND status = 'pending'`,
           )
-          .run(sp.max_seq, sp.max_seq, nowIso, row.device_id, sp.pane_id);
+          .run(sp.max_seq, sp.max_seq, nowIso, row.device_id, sp.dela_id);
       }
 
       // Rule 6: Promote the kept image to become the recipient's NEW permanent original baseline
@@ -1449,7 +1449,7 @@ export class WallpaperLifecycleRepository {
             .prepare(
               `INSERT INTO user_shared_wallpapers (
                  user_id, asset_id, sharing_enabled, version, source_label, created_at, updated_at
-               ) VALUES (?, ?, 0, 1, 'permanent_pane', ?, ?)`,
+               ) VALUES (?, ?, 0, 1, 'permanent_dela', ?, ?)`,
             )
             .run(actorUserId, promotedAssetId, nowIso, nowIso);
         } else {
@@ -1460,7 +1460,7 @@ export class WallpaperLifecycleRepository {
               `UPDATE user_shared_wallpapers
                SET asset_id = ?,
                    version = ?,
-                   source_label = 'permanent_pane',
+                   source_label = 'permanent_dela',
                    updated_at = ?
                WHERE user_id = ?`,
             )
@@ -1522,16 +1522,16 @@ export class WallpaperLifecycleRepository {
              WHERE id = ?`,
           )
           .run(nowIso, nowIso, id);
-        if (row.pane_id) {
+        if (row.dela_id) {
           this.db.sqlite
             .prepare(
               `UPDATE device_sync_state
                SET status = 'synced',
                    last_applied_seq = CASE WHEN last_applied_seq < ? THEN ? ELSE last_applied_seq END,
                    updated_at = ?
-               WHERE device_id = ? AND pane_id = ? AND status = 'pending'`,
+               WHERE device_id = ? AND dela_id = ? AND status = 'pending'`,
             )
-            .run(row.pane_seq, row.pane_seq, nowIso, row.device_id, row.pane_id);
+            .run(row.dela_seq, row.dela_seq, nowIso, row.device_id, row.dela_id);
         }
       } else {
         this.db.sqlite
@@ -1742,7 +1742,7 @@ export class WallpaperLifecycleRepository {
     id: string,
     actorUserId: string,
     reason?: string | null,
-    scope?: { expectedDeviceId?: string; expectedPaneId?: string },
+    scope?: { expectedDeviceId?: string; expectedDelaId?: string },
   ):
     | { ok: true; record: TemporaryWallpaperRecord }
     | { ok: false; code: number; error: string } {
@@ -1765,11 +1765,11 @@ export class WallpaperLifecycleRepository {
           error: 'Temporary wallpaper does not belong to this device',
         };
       }
-      if (scope?.expectedPaneId && row.pane_id !== scope.expectedPaneId) {
+      if (scope?.expectedDelaId && row.dela_id !== scope.expectedDelaId) {
         return {
           ok: false,
           code: 400,
-          error: 'Temporary wallpaper does not belong to this pane',
+          error: 'Temporary wallpaper does not belong to this dela',
         };
       }
       if (row.status !== 'pending') {

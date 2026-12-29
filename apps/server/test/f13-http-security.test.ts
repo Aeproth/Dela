@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 import {
   isOriginAllowed,
   loadConfig,
@@ -10,7 +10,7 @@ import {
   parseExplicitCorsOrigins,
 } from '../src/config.js';
 
-const servers: BuiltPaneServer[] = [];
+const servers: BuiltDelaServer[] = [];
 const tempDirs: string[] = [];
 
 afterEach(async () => {
@@ -29,13 +29,13 @@ afterEach(async () => {
 async function createIsolatedServer(
   overrides: Parameters<typeof buildApp>[0] = {},
 ) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-f13-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-f13-'));
   tempDirs.push(dir);
   const server = await buildApp({
     host: '127.0.0.1',
     port: 0,
     dataDir: dir,
-    dbPath: path.join(dir, 'pane.db'),
+    dbPath: path.join(dir, 'dela.db'),
     uploadsDir: path.join(dir, 'uploads'),
     authRateLimitMax: 200,
     ...overrides,
@@ -44,7 +44,7 @@ async function createIsolatedServer(
   return server;
 }
 
-describe('F-13 — HTTP Security Headers (HSTS, API-CSP) & PANE_ALLOW_LAN_ORIGINS Hardening', () => {
+describe('F-13 — HTTP Security Headers (HSTS, API-CSP) & DELA_ALLOW_LAN_ORIGINS Hardening', () => {
   it('emits strict API-CSP on all responses and emits HSTS strictly on verified HTTPS requests (never spoofed HTTP)', async () => {
     const server = await createIsolatedServer({ trustProxy: 'loopback' });
 
@@ -99,7 +99,7 @@ describe('F-13 — HTTP Security Headers (HSTS, API-CSP) & PANE_ALLOW_LAN_ORIGIN
       headers: { 'x-forwarded-proto': 'https' },
       payload: {
         username: 'f13_header_user',
-        email: 'f13@pane.test',
+        email: 'f13@dela.test',
         password: 'strongpassword123',
         displayName: 'Header User',
       },
@@ -111,8 +111,8 @@ describe('F-13 — HTTP Security Headers (HSTS, API-CSP) & PANE_ALLOW_LAN_ORIGIN
     );
   });
 
-  it('defaults PANE_ALLOW_LAN_ORIGINS to false in production, locks LAN origins to allowed frontend ports, and rejects arbitrary/malformed origins', () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-f13-cfg-'));
+  it('defaults DELA_ALLOW_LAN_ORIGINS to false in production, locks LAN origins to allowed frontend ports, and rejects arbitrary/malformed origins', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-f13-cfg-'));
     tempDirs.push(tmpDir);
 
     // 1. Production config: allowPrivateLanOrigins defaults to false, dev localhost ports excluded, Tauri origins kept
@@ -157,10 +157,10 @@ describe('F-13 — HTTP Security Headers (HSTS, API-CSP) & PANE_ALLOW_LAN_ORIGIN
     // 3. Explicit CORS and LAN port parsers reject wildcards & invalid entries
     expect(() => parseExplicitCorsOrigins(['*'])).toThrow(/unsafe/i);
     expect(() => parseExplicitCorsOrigins(['null'])).toThrow(/unsafe/i);
-    expect(() => parseExplicitCorsOrigins(['https://pane.example.com/path'])).toThrow();
-    expect(() => parseExplicitCorsOrigins(['https://user:pw@pane.example.com'])).toThrow();
-    expect(parseExplicitCorsOrigins(['https://pane.example.com'])).toEqual([
-      'https://pane.example.com',
+    expect(() => parseExplicitCorsOrigins(['https://dela.example.com/path'])).toThrow();
+    expect(() => parseExplicitCorsOrigins(['https://user:pw@dela.example.com'])).toThrow();
+    expect(parseExplicitCorsOrigins(['https://dela.example.com'])).toEqual([
+      'https://dela.example.com',
     ]);
 
     expect(() => parseAllowedLanOriginPorts('abc')).toThrow();
@@ -171,7 +171,7 @@ describe('F-13 — HTTP Security Headers (HSTS, API-CSP) & PANE_ALLOW_LAN_ORIGIN
   it('enforces production CORS isolation over live HTTP (rejects LAN and localhost dev origins in production)', async () => {
     const server = await createIsolatedServer({
       isProduction: true,
-      corsOrigins: ['https://tauri.localhost', 'https://pane.example.com'],
+      corsOrigins: ['https://tauri.localhost', 'https://dela.example.com'],
     });
 
     const allowedTauri = await server.app.inject({
@@ -186,10 +186,10 @@ describe('F-13 — HTTP Security Headers (HSTS, API-CSP) & PANE_ALLOW_LAN_ORIGIN
     const allowedProdWeb = await server.app.inject({
       method: 'GET',
       url: '/api/health',
-      headers: { origin: 'https://pane.example.com' },
+      headers: { origin: 'https://dela.example.com' },
     });
     expect(allowedProdWeb.headers['access-control-allow-origin']).toBe(
-      'https://pane.example.com',
+      'https://dela.example.com',
     );
 
     const blockedLan = await server.app.inject({

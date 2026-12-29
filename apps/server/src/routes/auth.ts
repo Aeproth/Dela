@@ -9,9 +9,9 @@ import {
   wsTicketRequestSchema,
   type AuthResponse,
   type SessionInfo,
-} from '@pane/shared';
+} from '@dela/shared';
 import type { ServerConfig } from '../config.js';
-import type { PaneDatabase } from '../db/database.js';
+import type { DelaDatabase } from '../db/database.js';
 import type { SurfacePushDispatcher } from '../push/push-transport.js';
 import type { RealtimeWsHub } from '../realtime/ws-hub.js';
 import type { AssetRepository } from '../repositories/asset-repository.js';
@@ -68,7 +68,7 @@ const LOST_RESPONSE_RECOVERY_WINDOW_MS = 20_000;
 const MAX_LOST_RESPONSE_RECOVERY_ATTEMPTS = 2;
 
 interface AuthRouteDeps {
-  db: PaneDatabase;
+  db: DelaDatabase;
   config: ServerConfig;
   users: UserRepository;
   assets?: AssetRepository;
@@ -254,7 +254,7 @@ export function registerAuthRoutes(
         );
         return issueSession(
           user,
-          deviceName ?? 'Pane Device',
+          deviceName ?? 'Dela Device',
           undefined,
           effectiveDeviceId,
           deviceIdConflict,
@@ -367,7 +367,7 @@ export function registerAuthRoutes(
       );
       return issueSession(
         freshUser,
-        deviceName ?? 'Pane Device',
+        deviceName ?? 'Dela Device',
         undefined,
         effectiveDeviceId,
         deviceIdConflict,
@@ -1069,7 +1069,7 @@ export function registerAuthRoutes(
     async (request, reply) => {
       const rows = deps.sessions.listActiveByUser(request.authUser!.id);
       const currentSid = request.authUser!.sid ?? null;
-      const currentRefresh = request.headers['x-pane-refresh-token'];
+      const currentRefresh = request.headers['x-dela-refresh-token'];
       const currentHash =
         typeof currentRefresh === 'string' && currentRefresh.length >= 16
           ? hashRefreshToken(currentRefresh)

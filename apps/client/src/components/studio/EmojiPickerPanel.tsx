@@ -115,7 +115,7 @@ export function EmojiPickerPanel({ onSelect }: EmojiPickerPanelProps) {
         <Search size={13} className="emoji-search-icon" aria-hidden="true" />
         <input
           type="search"
-          className="pane-input emoji-search-input"
+          className="dela-input emoji-search-input"
           placeholder="Search emojis (e.g. heart, kaffe)…"
           aria-label="Search emojis"
           value={query}
@@ -188,7 +188,7 @@ export function EmojiPickerPanel({ onSelect }: EmojiPickerPanelProps) {
 
       <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
         <input
-          className="pane-input"
+          className="dela-input"
           style={{ padding: '7px 10px', fontSize: 13 }}
           placeholder="Any emoji or combo…"
           aria-label="Custom emoji"
@@ -205,7 +205,7 @@ export function EmojiPickerPanel({ onSelect }: EmojiPickerPanelProps) {
         />
         <button
           type="button"
-          className="pane-button pane-button--secondary"
+          className="dela-button dela-button--secondary"
           style={{ height: 34, padding: '0 12px', fontSize: 12 }}
           onClick={() => {
             if (customEmoji.trim()) {

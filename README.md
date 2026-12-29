@@ -1,12 +1,12 @@
-# Pane
+# Dela
 
-**Pane** is a cross-platform shared interactive screen experience that lets friends share wallpapers, draw and annotate together in real time, and leave sticky notes on each other's screens.
+**Dela** is a cross-platform shared interactive screen experience that lets friends share wallpapers, draw and annotate together in real time, and leave sticky notes on each other's screens.
 
 ## Architecture Overview
 
-- `packages/shared` (`@pane/shared`) — Shared TypeScript domain types, Zod validation schemas, permission matrix, and deterministic canvas operation reducer.
-- `apps/server` (`@pane/server`) — Fastify + TypeScript backend with built-in SQLite (`node:sqlite` WAL mode) persistence, `scrypt` authentication, HS256 JWTs with rotating refresh tokens + reuse detection, rate limiting, and magic-byte validated private media storage.
-- `apps/client` (`@pane/client`) — Apple-inspired minimalist React + TypeScript UI packaged with **Tauri v2 (Rust)** (`apps/client/src-tauri`) for native Windows, macOS, Linux, Android, and iOS integrations.
+- `packages/shared` (`@dela/shared`) — Shared TypeScript domain types, Zod validation schemas, permission matrix, and deterministic canvas operation reducer.
+- `apps/server` (`@dela/server`) — Fastify + TypeScript backend with built-in SQLite (`node:sqlite` WAL mode) persistence, `scrypt` authentication, HS256 JWTs with rotating refresh tokens + reuse detection, rate limiting, and magic-byte validated private media storage.
+- `apps/client` (`@dela/client`) — Apple-inspired minimalist React + TypeScript UI packaged with **Tauri v2 (Rust)** (`apps/client/src-tauri`) for native Windows, macOS, Linux, Android, and iOS integrations.
 
 ## Quick Start (Windows)
 

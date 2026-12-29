@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http2 from 'node:http2';
 import path from 'node:path';
-import type { PushProvider } from '@pane/shared';
+import type { PushProvider } from '@dela/shared';
 import type { DeviceRow } from '../repositories/device-repository.js';
 import type {
   PushDispatchResult,
@@ -77,7 +77,7 @@ export function loadApnsAuthConfigFromEnv(
   env: NodeJS.ProcessEnv = process.env,
   dataDir?: string,
 ): ApnsAuthConfig {
-  const disableFlag = env.PANE_DISABLE_APNS?.trim().toLowerCase();
+  const disableFlag = env.DELA_DISABLE_APNS?.trim().toLowerCase();
   if (disableFlag === 'true' || disableFlag === '1') {
     return {
       keyId: null,
@@ -88,16 +88,16 @@ export function loadApnsAuthConfigFromEnv(
     };
   }
 
-  const keyId = env.PANE_APNS_KEY_ID?.trim() || null;
-  const teamId = env.PANE_APNS_TEAM_ID?.trim() || null;
-  const bundleId = env.PANE_APNS_BUNDLE_ID?.trim() || null;
-  const sandboxRaw = env.PANE_APNS_USE_SANDBOX?.trim().toLowerCase();
+  const keyId = env.DELA_APNS_KEY_ID?.trim() || null;
+  const teamId = env.DELA_APNS_TEAM_ID?.trim() || null;
+  const bundleId = env.DELA_APNS_BUNDLE_ID?.trim() || null;
+  const sandboxRaw = env.DELA_APNS_USE_SANDBOX?.trim().toLowerCase();
   const useSandbox = sandboxRaw === 'true' || sandboxRaw === '1';
 
-  let privateKey = normalizeApnsPrivateKey(env.PANE_APNS_PRIVATE_KEY);
+  let privateKey = normalizeApnsPrivateKey(env.DELA_APNS_PRIVATE_KEY);
   if (!privateKey) {
     const candidatePaths: string[] = [];
-    const envPath = env.PANE_APNS_PRIVATE_KEY_PATH?.trim();
+    const envPath = env.DELA_APNS_PRIVATE_KEY_PATH?.trim();
     if (envPath) candidatePaths.push(envPath);
     if (dataDir) candidatePaths.push(path.join(dataDir, 'apns-auth-key.p8'));
 
@@ -306,7 +306,7 @@ export interface ApnsTransportOptions {
  * Apple Push Notification service (APNs) HTTP/2 transport for iOS clients.
  *
  * - Sends user-visible alert pushes with `mutable-content: 1` (`apns-push-type: alert`) so
- *   `PaneNotificationServiceExtension` wakes even when the iOS app was swiped away, downloads
+ *   `DelaNotificationServiceExtension` wakes even when the iOS app was swiped away, downloads
  *   the image into the shared App Group container using authenticated HTTPS (never embedding
  *   signed URLs or session tokens inside APNs payloads), and requests a WidgetKit timeline reload.
  * - Optionally also dispatches a WidgetKit Push Notification (`apns-push-type: widgets`, topic
@@ -346,7 +346,7 @@ export class ApnsPushTransport implements PushTransport {
     return {
       aps: {
         alert: {
-          title: 'Pane',
+          title: 'Dela',
           body: `${senderLabel} updated your wallpaper`,
         },
         'mutable-content': 1,
@@ -354,11 +354,11 @@ export class ApnsPushTransport implements PushTransport {
       },
       // No signed URLs or auth tokens in APNs payload: the iOS Notification Service Extension
       // fetches the image over authenticated HTTPS using its own shared Keychain credentials.
-      pane: {
+      dela: {
         action: 'UPDATE_WALLPAPER',
-        deliveryId: payload.deliveryId ?? payload.tempWallpaperId ?? `${payload.paneId}:${payload.seq}`,
+        deliveryId: payload.deliveryId ?? payload.tempWallpaperId ?? `${payload.delaId}:${payload.seq}`,
         sessionId: payload.tempWallpaperId ?? null,
-        paneId: payload.paneId,
+        delaId: payload.delaId,
         seq: payload.seq,
         ...(payload.durationMs !== undefined ? { durationMs: payload.durationMs } : {}),
         ...(payload.expiresAt ? { expiresAt: payload.expiresAt } : {}),
@@ -496,7 +496,7 @@ export class ApnsPushTransport implements PushTransport {
         delivered: false,
         queuedForReconnect: true,
         reason:
-          'APNs transport not configured on server (set PANE_APNS_KEY_ID, PANE_APNS_TEAM_ID, PANE_APNS_BUNDLE_ID, and PANE_APNS_PRIVATE_KEY_PATH)',
+          'APNs transport not configured on server (set DELA_APNS_KEY_ID, DELA_APNS_TEAM_ID, DELA_APNS_BUNDLE_ID, and DELA_APNS_PRIVATE_KEY_PATH)',
       };
     }
 
@@ -524,7 +524,7 @@ export class ApnsPushTransport implements PushTransport {
         topic: bundleId,
         pushType: 'alert',
         priority: '10',
-        collapseId: `pane_${payload.paneId}`,
+        collapseId: `dela_${payload.delaId}`,
         expirationUnixSec: Number.isFinite(expiresUnixSec) ? expiresUnixSec : undefined,
         body: this.buildAlertPayload(payload),
         isWidgetToken: false,

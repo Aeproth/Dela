@@ -1,14 +1,14 @@
 <#
 .SYNOPSIS
-  Installs the debug-signed Pane Test APK (`com.pane.app.test`, "Pane Test") onto a connected Android phone via ADB.
+  Installs the debug-signed Dela Test APK (`com.dela.app.test`, "Dela Test") onto a connected Android phone via ADB.
 .DESCRIPTION
-  - Uses separate package ID `com.pane.app.test`, so it will NOT conflict with or overwrite production `com.pane.app`.
+  - Uses separate package ID `com.dela.app.test`, so it will NOT conflict with or overwrite production `com.dela.app`.
   - Verifies ADB connection and APK signature before installing.
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\install-android-test.ps1
 #>
 param(
-  [string]$RepoRoot = 'C:\Users\levi\Desktop\Pane',
+  [string]$RepoRoot = 'C:\Users\levi\Desktop\Dela',
   [string]$AndroidSdk = 'C:\Users\levi\AppData\Local\Android\Sdk',
   [string]$ApkPath = ''
 )
@@ -43,11 +43,11 @@ if (Test-Path -LiteralPath $apksigner) {
   if ($LASTEXITCODE -ne 0) { throw "APK signature verification failed for $ApkPath" }
 }
 
-Write-Output "Installing Pane Test (com.pane.app.test) from $ApkPath ..."
+Write-Output "Installing Dela Test (com.dela.app.test) from $ApkPath ..."
 & $adb install -r $ApkPath
 if ($LASTEXITCODE -ne 0) {
-  throw "adb install failed (exit $LASTEXITCODE). If an older test signature exists, uninstall com.pane.app.test first with: `"$adb`" uninstall com.pane.app.test"
+  throw "adb install failed (exit $LASTEXITCODE). If an older test signature exists, uninstall com.dela.app.test first with: `"$adb`" uninstall com.dela.app.test"
 }
 
-Write-Output 'INSTALL_OK: "Pane Test" (com.pane.app.test) installed cleanly alongside production Pane.'
-Write-Output 'Next step: Open "Pane Test", enter http://<YOUR-PC-LAN-IP>:4100 as Server URL, tap Save Server, and sign in with test_android.'
+Write-Output 'INSTALL_OK: "Dela Test" (com.dela.app.test) installed cleanly alongside production Dela.'
+Write-Output 'Next step: Open "Dela Test", enter http://<YOUR-PC-LAN-IP>:4100 as Server URL, tap Save Server, and sign in with test_android.'

@@ -3,9 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   canvasOpInputSchema,
   type CanvasOpInput,
-  type PaneDetail,
-} from '@pane/shared';
-import { PaneStudioView } from '../components/studio/PaneStudioView.js';
+  type DelaDetail,
+} from '@dela/shared';
+import { DelaStudioView } from '../components/studio/DelaStudioView.js';
 import { api } from '../lib/api.js';
 import {
   computeContainedRect,
@@ -28,17 +28,17 @@ vi.mock('../lib/api.js', () => ({
     }
   },
   api: {
-    getPane: vi.fn(),
-    listPaneMembers: vi.fn().mockResolvedValue([]),
+    getDela: vi.fn(),
+    listDelaMembers: vi.fn().mockResolvedValue([]),
     appendOps: vi.fn(),
-    updatePane: vi.fn(),
+    updateDela: vi.fn(),
     uploadAsset: vi.fn(),
     fetchAssetBlob: vi.fn(),
-    sendPane: vi.fn(),
+    sendDela: vi.fn(),
   },
 }));
 
-const MOCK_PANE: PaneDetail = {
+const MOCK_DELA: DelaDetail = {
   id: '11111111-1111-4111-8111-111111111111',
   ownerId: 'user-1',
   title: 'Maya',
@@ -95,7 +95,7 @@ describe('Canvas Bug Fixes, Simplified Menu, Blank Black/White Canvas & Auto Pho
     vi.clearAllMocks();
     window.localStorage.clear();
     stubCanvas2D();
-    vi.mocked(api.getPane).mockResolvedValue(MOCK_PANE);
+    vi.mocked(api.getDela).mockResolvedValue(MOCK_DELA);
     vi.mocked(api.uploadAsset).mockResolvedValue({
       id: '22222222-2222-4222-8222-222222222222',
       ownerId: 'user-1',
@@ -112,7 +112,7 @@ describe('Canvas Bug Fixes, Simplified Menu, Blank Black/White Canvas & Auto Pho
       new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }),
     );
     let seq = 0;
-    vi.mocked(api.appendOps).mockImplementation(async (_paneId, ops: CanvasOpInput[]) => {
+    vi.mocked(api.appendOps).mockImplementation(async (_delaId, ops: CanvasOpInput[]) => {
       for (const op of ops) {
         const parsed = canvasOpInputSchema.safeParse(op);
         if (!parsed.success) {
@@ -125,7 +125,7 @@ describe('Canvas Bug Fixes, Simplified Menu, Blank Black/White Canvas & Auto Pho
         ops: ops.map((op, idx) => ({
           ...op,
           seq: seq - ops.length + idx + 1,
-          paneId: MOCK_PANE.id,
+          delaId: MOCK_DELA.id,
           actorId: 'user-1',
           createdAt: '2026-12-04T00:00:01Z',
         })),
@@ -134,7 +134,7 @@ describe('Canvas Bug Fixes, Simplified Menu, Blank Black/White Canvas & Auto Pho
   });
 
   it('hides format selectors, sync/live badges, and Export text while keeping Photo, Blank, Undo, Redo, and icon-only Download', async () => {
-    render(<PaneStudioView paneId={MOCK_PANE.id} userId="user-1" onBack={() => {}} />);
+    render(<DelaStudioView delaId={MOCK_DELA.id} userId="user-1" onBack={() => {}} />);
     expect(await screen.findByDisplayValue('Maya')).toBeInTheDocument();
 
     // Removed controls must NOT exist
@@ -156,7 +156,7 @@ describe('Canvas Bug Fixes, Simplified Menu, Blank Black/White Canvas & Auto Pho
 
   it('uploads a photo, clamps out-of-bounds pointer strokes cleanly, supports Undo/Redo after upload, and auto-prunes poisoned queue ops', async () => {
     // Seed a poisoned out-of-range op in localStorage to verify self-healing
-    enqueuePendingOps(MOCK_PANE.id, [
+    enqueuePendingOps(MOCK_DELA.id, [
       {
         opId: 'bad-op',
         clientOpId: 'bad-client-op',
@@ -181,11 +181,11 @@ describe('Canvas Bug Fixes, Simplified Menu, Blank Black/White Canvas & Auto Pho
         },
       } as unknown as CanvasOpInput,
     ]);
-    expect(getPendingOps(MOCK_PANE.id)).toHaveLength(1);
-    expect(pruneInvalidPendingOps(MOCK_PANE.id)).toHaveLength(0);
+    expect(getPendingOps(MOCK_DELA.id)).toHaveLength(1);
+    expect(pruneInvalidPendingOps(MOCK_DELA.id)).toHaveLength(0);
 
     const { container } = render(
-      <PaneStudioView paneId={MOCK_PANE.id} userId="user-1" onBack={() => {}} />,
+      <DelaStudioView delaId={MOCK_DELA.id} userId="user-1" onBack={() => {}} />,
     );
     expect(await screen.findByDisplayValue('Maya')).toBeInTheDocument();
 
@@ -200,7 +200,7 @@ describe('Canvas Bug Fixes, Simplified Menu, Blank Black/White Canvas & Auto Pho
     expect(vi.mocked(api.appendOps).mock.calls[0]![1][0]!.opType).toBe('set_background');
 
     // Draw on top of the photo, dragging FAR outside canvas edges -> must stay schema-valid!
-    const canvas = screen.getByLabelText('Interactive Pane drawing canvas');
+    const canvas = screen.getByLabelText('Interactive Dela drawing canvas');
     canvas.getBoundingClientRect = () =>
       ({
         left: 100,
@@ -238,10 +238,10 @@ describe('Canvas Bug Fixes, Simplified Menu, Blank Black/White Canvas & Auto Pho
   });
 
   it('creates a blank black canvas with white pen, switches to white canvas with black pen, and allows manual pen color override', async () => {
-    render(<PaneStudioView paneId={MOCK_PANE.id} userId="user-1" onBack={() => {}} />);
+    render(<DelaStudioView delaId={MOCK_DELA.id} userId="user-1" onBack={() => {}} />);
     expect(await screen.findByDisplayValue('Maya')).toBeInTheDocument();
 
-    const canvas = screen.getByLabelText('Interactive Pane drawing canvas');
+    const canvas = screen.getByLabelText('Interactive Dela drawing canvas');
     canvas.getBoundingClientRect = () =>
       ({
         left: 0,
@@ -335,7 +335,7 @@ describe('Canvas Bug Fixes, Simplified Menu, Blank Black/White Canvas & Auto Pho
     const createElSpy = vi.spyOn(document, 'createElement');
     await exportCanvasToPngBlob(
       {
-        paneId: MOCK_PANE.id,
+        delaId: MOCK_DELA.id,
         lastSeq: 1,
         backgroundAssetId: '22222222-2222-4222-8222-222222222222',
         backgroundCrop: null,

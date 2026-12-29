@@ -22,7 +22,7 @@ const handlers: RegisteredBackHandler[] = [];
 
 declare global {
   interface Window {
-    __paneHandleAndroidBack?: () => AppBackResult;
+    __delaHandleAndroidBack?: () => AppBackResult;
   }
 }
 
@@ -95,7 +95,7 @@ export function dispatchAppBack(): AppBackResult {
 
 export function ensureGlobalAndroidBackBridge(): void {
   if (typeof window !== 'undefined') {
-    window.__paneHandleAndroidBack = dispatchAppBack;
+    window.__delaHandleAndroidBack = dispatchAppBack;
   }
 }
 

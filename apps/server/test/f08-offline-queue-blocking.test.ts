@@ -3,11 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 import { DeviceRepository } from '../src/repositories/device-repository.js';
 import { StickyNoteRepository } from '../src/repositories/sticky-note-repository.js';
 
-const servers: BuiltPaneServer[] = [];
+const servers: BuiltDelaServer[] = [];
 const tempDirs: string[] = [];
 
 afterEach(async () => {
@@ -24,13 +24,13 @@ afterEach(async () => {
 });
 
 async function createServer() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-f08-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-f08-'));
   tempDirs.push(dir);
   const server = await buildApp({
     host: '127.0.0.1',
     port: 0,
     dataDir: dir,
-    dbPath: path.join(dir, 'pane.db'),
+    dbPath: path.join(dir, 'dela.db'),
     uploadsDir: path.join(dir, 'uploads'),
     authRateLimitMax: 200,
   });
@@ -42,7 +42,7 @@ async function createServer() {
 }
 
 async function registerUser(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   username: string,
   displayName: string,
 ) {
@@ -51,7 +51,7 @@ async function registerUser(
     url: '/api/auth/register',
     payload: {
       username,
-      email: `${username}@pane.test`,
+      email: `${username}@dela.test`,
       password: 'strongpassword123',
       displayName,
     },
@@ -64,7 +64,7 @@ async function registerUser(
 }
 
 async function makeFriends(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   tokenA: string,
   userIdB: string,
   tokenB: string,
@@ -242,7 +242,7 @@ describe('F-08 — Offline Sticky Note Queue Block Filtering & Delivery Status P
     server.db.sqlite
       .prepare(
         `INSERT INTO sticky_notes (
-           id, sender_id, recipient_id, pane_id, note_type,
+           id, sender_id, recipient_id, dela_id, note_type,
            text_content, drawing_ops_json, preview_asset_id, color_theme,
            delivery_mode, is_read, read_at, delivered_at, expires_at, created_at
          ) VALUES (?, ?, ?, NULL, 'text', 'Legacy queued blocked note', NULL, NULL, 'cream', 'board', 0, NULL, NULL, NULL, ?)`,
@@ -288,8 +288,8 @@ describe('F-08 — Offline Sticky Note Queue Block Filtering & Delivery Status P
     });
     server.db.sqlite
       .prepare(
-        `INSERT INTO panes (id, owner_id, title, kind, wallpaper_target, aspect_ratio, current_seq, created_at, updated_at)
-         VALUES ('pane-f08-blk', ?, 'Legacy Pane', 'blank', 'both', '9:16', 1, ?, ?)`,
+        `INSERT INTO delas (id, owner_id, title, kind, wallpaper_target, aspect_ratio, current_seq, created_at, updated_at)
+         VALUES ('dela-f08-blk', ?, 'Legacy Dela', 'blank', 'both', '9:16', 1, ?, ?)`,
       )
       .run(victim.user.id, now, now);
     server.db.sqlite
@@ -297,11 +297,11 @@ describe('F-08 — Offline Sticky Note Queue Block Filtering & Delivery Status P
         `INSERT INTO device_trust_grants (
            id, owner_user_id, device_id, grantee_user_id, requested_by_user_id,
            status, allow_wallpaper, wallpaper_target, allow_home_stickies,
-           linked_pane_id, granted_at, revoked_at, created_at, updated_at
-         ) VALUES ('grant-f08-blk', ?, 'dev-f08-victim', ?, ?, 'active', 1, 'both', 1, 'pane-f08-blk', ?, NULL, ?, ?)`,
+           linked_dela_id, granted_at, revoked_at, created_at, updated_at
+         ) VALUES ('grant-f08-blk', ?, 'dev-f08-victim', ?, ?, 'active', 1, 'both', 1, 'dela-f08-blk', ?, NULL, ?, ?)`,
       )
       .run(victim.user.id, blocked.user.id, blocked.user.id, now, now, now);
-    deviceRepo.markPendingSync('dev-f08-victim', 'pane-f08-blk');
+    deviceRepo.markPendingSync('dev-f08-victim', 'dela-f08-blk');
 
     const pending = deviceRepo.listPendingSyncForDevice('dev-f08-victim', victim.user.id);
     expect(pending.ok).toBe(true);
@@ -311,9 +311,9 @@ describe('F-08 — Offline Sticky Note Queue Block Filtering & Delivery Status P
   });
 
   it('persists blocked offline sticky purge across full server restart and safely handles concurrent sticky send + block race', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-f08-restart-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-f08-restart-'));
     tempDirs.push(dir);
-    const dbPath = path.join(dir, 'pane.db');
+    const dbPath = path.join(dir, 'dela.db');
     const uploadsDir = path.join(dir, 'uploads');
 
     const startInstance = async () => {

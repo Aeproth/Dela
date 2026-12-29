@@ -3,12 +3,12 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   FriendsOverview,
-  PaneDetail,
+  DelaDetail,
   PublicUserProfile,
   UserProfile,
-} from '@pane/shared';
+} from '@dela/shared';
 import { UserAvatar } from '../components/common/UserAvatar.js';
-import { PaneStudioView } from '../components/studio/PaneStudioView.js';
+import { DelaStudioView } from '../components/studio/DelaStudioView.js';
 import { FriendsView } from '../components/views/FriendsView.js';
 import { MinimalHomeView } from '../components/views/MinimalHomeView.js';
 import { api } from '../lib/api.js';
@@ -19,7 +19,7 @@ import { clearAuthenticatedImageCache } from '../lib/use-auth-image.js';
 const ME: UserProfile = {
   id: 'u-me',
   username: 'erik',
-  email: 'erik@pane.test',
+  email: 'erik@dela.test',
   displayName: 'Erik',
   bio: '',
   statusText: '',
@@ -97,8 +97,8 @@ function makeFriendsOverview(overrides?: Partial<FriendsOverview>): FriendsOverv
   };
 }
 
-const STUDIO_PANE: PaneDetail = {
-  id: 'pane-kbd-1',
+const STUDIO_DELA: DelaDetail = {
+  id: 'dela-kbd-1',
   ownerId: ME.id,
   title: 'Anna',
   kind: 'wallpaper',
@@ -126,12 +126,12 @@ describe('Friend Wallpaper Avatars, Request Badges, Pause/Revoke Controls & Keyb
     window.sessionStorage.clear();
     localStorage.clear();
 
-    URL.createObjectURL = vi.fn(() => `blob:pane-test-${Math.random().toString(36).slice(2)}`);
+    URL.createObjectURL = vi.fn(() => `blob:dela-test-${Math.random().toString(36).slice(2)}`);
     URL.revokeObjectURL = vi.fn();
 
     vi.spyOn(realtimeClient, 'onMessage').mockReturnValue(() => {});
-    vi.spyOn(realtimeClient, 'joinPane').mockReturnValue(false);
-    vi.spyOn(realtimeClient, 'leavePane').mockReturnValue(false);
+    vi.spyOn(realtimeClient, 'joinDela').mockReturnValue(false);
+    vi.spyOn(realtimeClient, 'leaveDela').mockReturnValue(false);
     vi.spyOn(realtimeClient, 'sendCursor').mockReturnValue(false);
     vi.spyOn(realtimeClient, 'sendLiveStroke').mockReturnValue(false);
     vi.spyOn(realtimeClient, 'submitOps').mockReturnValue(false);
@@ -194,7 +194,7 @@ describe('Friend Wallpaper Avatars, Request Badges, Pause/Revoke Controls & Keyb
   });
 
   it('keeps Studio text editor formatting controls + live preview visible while keyboard opens/closes and preserves font, color, size & dragged position', async () => {
-    vi.spyOn(api, 'getPane').mockResolvedValue(STUDIO_PANE);
+    vi.spyOn(api, 'getDela').mockResolvedValue(STUDIO_DELA);
     vi.spyOn(api, 'appendOps').mockResolvedValue({ ops: [], currentSeq: 2 });
     vi.spyOn(api, 'getFriendsOverview').mockResolvedValue(makeFriendsOverview());
     vi.spyOn(api, 'listTrustGrants').mockResolvedValue({
@@ -209,15 +209,15 @@ describe('Friend Wallpaper Avatars, Request Badges, Pause/Revoke Controls & Keyb
     vi.spyOn(api, 'listActiveTemporaryWallpapers').mockResolvedValue([]);
 
     const { container } = render(
-      <PaneStudioView
-        paneId={STUDIO_PANE.id}
+      <DelaStudioView
+        delaId={STUDIO_DELA.id}
         userId={ME.id}
-        isPersonalPane={true}
+        isPersonalDela={true}
         onBack={vi.fn()}
       />,
     );
 
-    const canvas = await screen.findByLabelText('Interactive Pane drawing canvas');
+    const canvas = await screen.findByLabelText('Interactive Dela drawing canvas');
     canvas.getBoundingClientRect = () =>
       ({
         left: 0,
@@ -261,10 +261,10 @@ describe('Friend Wallpaper Avatars, Request Badges, Pause/Revoke Controls & Keyb
     expect(draggedPos).toBeTruthy();
     expect(draggedPos).not.toBe('0.500,0.450');
 
-    // Simulate Android soft keyboard opening via native pane:ime event!
+    // Simulate Android soft keyboard opening via native dela:ime event!
     act(() => {
       window.dispatchEvent(
-        new CustomEvent('pane:ime', { detail: { visible: true, heightPx: 340 } }),
+        new CustomEvent('dela:ime', { detail: { visible: true, heightPx: 340 } }),
       );
     });
 
@@ -291,7 +291,7 @@ describe('Friend Wallpaper Avatars, Request Badges, Pause/Revoke Controls & Keyb
     // Simulate keyboard closing -> font, color, size, alignment & dragged position MUST be 100% preserved!
     act(() => {
       window.dispatchEvent(
-        new CustomEvent('pane:ime', { detail: { visible: false, heightPx: 0 } }),
+        new CustomEvent('dela:ime', { detail: { visible: false, heightPx: 0 } }),
       );
     });
 
@@ -357,7 +357,7 @@ describe('Friend Wallpaper Avatars, Request Badges, Pause/Revoke Controls & Keyb
       incomingForMyDevices: [],
       outgoingToFriends: [],
     });
-    vi.spyOn(api, 'openPersonalPane').mockResolvedValue(STUDIO_PANE);
+    vi.spyOn(api, 'openPersonalDela').mockResolvedValue(STUDIO_DELA);
     vi.spyOn(api, 'listStickyNotes').mockResolvedValue({ inbox: [], sent: [] });
     vi.spyOn(api, 'listActiveTemporaryWallpapers').mockResolvedValue([]);
 

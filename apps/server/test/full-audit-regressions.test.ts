@@ -7,14 +7,14 @@ import {
   TEMPORARY_WALLPAPER_DURATION_MS,
   type AuthResponse,
   type FriendsOverview,
-  type PaneDetail,
-  type SendPaneResult,
+  type DelaDetail,
+  type SendDelaResult,
   type SharedWallpaperRecord,
   type StickyNoteRecord,
   type StickyNotesOverview,
   type TemporaryWallpaperRecord,
-} from '@pane/shared';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+} from '@dela/shared';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -36,13 +36,13 @@ afterEach(async () => {
 
 async function createTempServer(initialTimeMs = Date.UTC(2026, 11, 22, 12, 0, 0), listen = false) {
   let fakeNow = initialTimeMs;
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-audit-reg-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-audit-reg-'));
   const server = await buildApp(
     {
       host: '127.0.0.1',
       port: 0,
       dataDir: tmpDir,
-      dbPath: path.join(tmpDir, 'pane.db'),
+      dbPath: path.join(tmpDir, 'dela.db'),
       uploadsDir: path.join(tmpDir, 'uploads'),
     },
     { now: () => fakeNow },
@@ -66,7 +66,7 @@ async function createTempServer(initialTimeMs = Date.UTC(2026, 11, 22, 12, 0, 0)
 }
 
 async function registerUser(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   username: string,
   displayName: string,
 ): Promise<AuthResponse> {
@@ -75,8 +75,8 @@ async function registerUser(
     url: '/api/auth/register',
     payload: {
       username,
-      email: `${username}@pane.test`,
-      password: 'PaneTestPassword123!',
+      email: `${username}@dela.test`,
+      password: 'DelaTestPassword123!',
       displayName,
       acceptTerms: true,
     },
@@ -86,7 +86,7 @@ async function registerUser(
 }
 
 async function makeFriends(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   aToken: string,
   bId: string,
   bToken: string,
@@ -108,12 +108,12 @@ async function makeFriends(
 }
 
 async function uploadPng(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   token: string,
   filename = 'wall.png',
   bytes: Buffer = TINY_PNG,
 ): Promise<string> {
-  const boundary = '----PaneAuditBoundary99';
+  const boundary = '----DelaAuditBoundary99';
   const payload = Buffer.concat([
     Buffer.from(
       `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: image/png\r\n\r\n`,
@@ -135,7 +135,7 @@ async function uploadPng(
 }
 
 async function connectWs(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   baseUrl: string,
   token: string,
   deviceId?: string,
@@ -215,7 +215,7 @@ describe('Full Audit Regression Suite — Security, Lifecycle, Sync, Sticky Note
     });
     expect(directReadBefore.statusCode).toBe(403);
 
-    // Register Bob's device + Alice sends Bob a temporary Pane
+    // Register Bob's device + Alice sends Bob a temporary Dela
     await server.app.inject({
       method: 'POST',
       url: '/api/devices/register',
@@ -228,21 +228,21 @@ describe('Full Audit Regression Suite — Security, Lifecycle, Sync, Sticky Note
         supportsLockWallpaper: true,
       },
     });
-    const openPane = await server.app.inject({
+    const openDela = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${bob.user.id}`,
+      url: `/api/delas/with-friend/${bob.user.id}`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
     });
-    const paneId = (openPane.json() as { pane: PaneDetail }).pane.id;
+    const delaId = (openDela.json() as { dela: DelaDetail }).dela.id;
 
     const sendRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: { recipientUserId: bob.user.id, idempotencyKey: 'c01-send' },
     });
     expect(sendRes.statusCode).toBe(200);
-    const tempId = (sendRes.json() as { result: SendPaneResult }).result.devices[0]!.tempWallpaperId!;
+    const tempId = (sendRes.json() as { result: SendDelaResult }).result.devices[0]!.tempWallpaperId!;
 
     // Even AFTER sending a temporary wallpaper referencing bobPrivateAsset as original,
     // Alice MUST still get 403 on Bob's asset AND GET /api/temporary-wallpapers/:id must redact originalAssetId!
@@ -329,15 +329,15 @@ describe('Full Audit Regression Suite — Security, Lifecycle, Sync, Sticky Note
 
     const personalRes = await server.app.inject({
       method: 'POST',
-      url: '/api/panes/personal',
+      url: '/api/delas/personal',
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
     });
-    const personalPaneId = (personalRes.json() as { pane: PaneDetail }).pane.id;
+    const personalDelaId = (personalRes.json() as { dela: DelaDetail }).dela.id;
 
-    // Add a doodle on Alice's personal pane
+    // Add a doodle on Alice's personal dela
     await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${personalPaneId}/ops`,
+      url: `/api/delas/${personalDelaId}/ops`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: {
         ops: [
@@ -372,23 +372,23 @@ describe('Full Audit Regression Suite — Security, Lifecycle, Sync, Sticky Note
     // Attempting to send must fail with 403 because allowWallpaper=false on recipient's device grant
     const sendBlocked = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${personalPaneId}/send`,
+      url: `/api/delas/${personalDelaId}/send`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: { recipientUserId: bob.user.id },
     });
     expect(sendBlocked.statusCode).toBe(403);
 
-    // Verify shared 1:1 pane was NOT mutated with Alice's personal canvas text (H-04)
-    const friendPaneRes = await server.app.inject({
+    // Verify shared 1:1 dela was NOT mutated with Alice's personal canvas text (H-04)
+    const friendDelaRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${bob.user.id}`,
+      url: `/api/delas/with-friend/${bob.user.id}`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
     });
-    const friendPane = (friendPaneRes.json() as { pane: PaneDetail }).pane;
-    expect(friendPane.ops.length).toBe(0);
+    const friendDela = (friendDelaRes.json() as { dela: DelaDetail }).dela;
+    expect(friendDela.ops.length).toBe(0);
   });
 
-  it('C-03, H-05 & 24h Timer Reset: preserves recipient active 24h revert if sender deletes pane/account, scopes idempotency keys per sender, and resets 24h deadline when v2 arrives +6h later', async () => {
+  it('C-03, H-05 & 24h Timer Reset: preserves recipient active 24h revert if sender deletes dela/account, scopes idempotency keys per sender, and resets 24h deadline when v2 arrives +6h later', async () => {
     const startMs = Date.UTC(2026, 11, 22, 10, 0, 0);
     const { server, advanceMs } = await createTempServer(startMs);
     const recipient = await registerUser(server, 'rec_c03', 'Recipient');
@@ -420,27 +420,27 @@ describe('Full Audit Regression Suite — Security, Lifecycle, Sync, Sticky Note
 
     const p1Res = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${recipient.user.id}`,
+      url: `/api/delas/with-friend/${recipient.user.id}`,
       headers: { authorization: `Bearer ${sender1.tokens.accessToken}` },
     });
-    const pane1Id = (p1Res.json() as { pane: PaneDetail }).pane.id;
+    const dela1Id = (p1Res.json() as { dela: DelaDetail }).dela.id;
 
     const p2Res = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${recipient.user.id}`,
+      url: `/api/delas/with-friend/${recipient.user.id}`,
       headers: { authorization: `Bearer ${sender2.tokens.accessToken}` },
     });
-    const pane2Id = (p2Res.json() as { pane: PaneDetail }).pane.id;
+    const dela2Id = (p2Res.json() as { dela: DelaDetail }).dela.id;
 
     // Sender1 sends with idempotencyKey "shared-key-1" and recipient applies at T=0
     const send1 = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${pane1Id}/send`,
+      url: `/api/delas/${dela1Id}/send`,
       headers: { authorization: `Bearer ${sender1.tokens.accessToken}` },
       payload: { recipientUserId: recipient.user.id, idempotencyKey: 'shared-key-1' },
     });
     expect(send1.statusCode).toBe(200);
-    const temp1Id = (send1.json() as { result: SendPaneResult }).result.devices[0]!.tempWallpaperId!;
+    const temp1Id = (send1.json() as { result: SendDelaResult }).result.devices[0]!.tempWallpaperId!;
     await server.app.inject({
       method: 'POST',
       url: `/api/temporary-wallpapers/${temp1Id}/confirm-apply`,
@@ -452,12 +452,12 @@ describe('Full Audit Regression Suite — Security, Lifecycle, Sync, Sticky Note
     advanceMs(6 * 3600 * 1000);
     const send2 = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${pane2Id}/send`,
+      url: `/api/delas/${dela2Id}/send`,
       headers: { authorization: `Bearer ${sender2.tokens.accessToken}` },
       payload: { recipientUserId: recipient.user.id, idempotencyKey: 'shared-key-1' },
     });
     expect(send2.statusCode).toBe(200);
-    const temp2Id = (send2.json() as { result: SendPaneResult }).result.devices[0]!.tempWallpaperId!;
+    const temp2Id = (send2.json() as { result: SendDelaResult }).result.devices[0]!.tempWallpaperId!;
     expect(temp2Id).not.toBe(temp1Id);
 
     const apply2 = await server.app.inject({
@@ -491,7 +491,7 @@ describe('Full Audit Regression Suite — Security, Lifecycle, Sync, Sticky Note
       method: 'DELETE',
       url: '/api/account',
       headers: { authorization: `Bearer ${sender2.tokens.accessToken}` },
-      payload: { password: 'PaneTestPassword123!', confirmation: 'DELETE' },
+      payload: { password: 'DelaTestPassword123!', confirmation: 'DELETE' },
     });
     expect(delSender2.statusCode).toBe(200);
 
@@ -544,37 +544,37 @@ describe('Full Audit Regression Suite — Security, Lifecycle, Sync, Sticky Note
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
       payload: { id: bobDev, deviceName: 'Bob Phone', platform: 'android', supportsWallpaper: true },
     });
-    const charliePane = await server.app.inject({
+    const charlieDela = await server.app.inject({
       method: 'POST',
-      url: '/api/panes',
+      url: '/api/delas',
       headers: { authorization: `Bearer ${charlie.tokens.accessToken}` },
       payload: { title: 'Charlie Private', kind: 'blank', aspectRatio: '9:16', wallpaperTarget: 'both' },
     });
-    const charliePaneId = (charliePane.json() as { pane: PaneDetail }).pane.id;
+    const charlieDelaId = (charlieDela.json() as { dela: DelaDetail }).dela.id;
 
-    // H-02: Bob cannot sync-ack a pane he is not a member of
+    // H-02: Bob cannot sync-ack a dela he is not a member of
     const badAck = await server.app.inject({
       method: 'POST',
       url: `/api/devices/${bobDev}/sync-ack`,
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
-      payload: { paneId: charliePaneId, appliedSeq: 1, status: 'synced' },
+      payload: { delaId: charlieDelaId, appliedSeq: 1, status: 'synced' },
     });
     expect(badAck.statusCode).toBe(404);
 
-    // Alice sends a short-TTL (2 min) pane to Bob
-    const paneRes = await server.app.inject({
+    // Alice sends a short-TTL (2 min) dela to Bob
+    const delaRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${bob.user.id}`,
+      url: `/api/delas/with-friend/${bob.user.id}`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
     });
-    const paneId = (paneRes.json() as { pane: PaneDetail }).pane.id;
+    const delaId = (delaRes.json() as { dela: DelaDetail }).dela.id;
     const send1 = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: { recipientUserId: bob.user.id, durationMs: 120_000, idempotencyKey: 'h03-1' },
     });
-    const temp1 = (send1.json() as { result: SendPaneResult }).result.devices[0]!.tempWallpaperId!;
+    const temp1 = (send1.json() as { result: SendDelaResult }).result.devices[0]!.tempWallpaperId!;
 
     // Advance past the 7-day pending delivery TTL so temp1 expires BEFORE Bob acks!
     advanceMs(8 * 24 * 3600 * 1000);
@@ -583,7 +583,7 @@ describe('Full Audit Regression Suite — Security, Lifecycle, Sync, Sticky Note
       url: `/api/devices/${bobDev}/sync-ack`,
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
       payload: {
-        paneId,
+        delaId,
         appliedSeq: 0,
         status: 'synced',
         tempWallpaperId: temp1,
@@ -597,7 +597,7 @@ describe('Full Audit Regression Suite — Security, Lifecycle, Sync, Sticky Note
     // Send v2, then send a stale `status: 'error'` with an older syncMarker -> must NOT overwrite v2 pending!
     const send2 = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: { recipientUserId: bob.user.id, idempotencyKey: 'h03-2' },
     });
@@ -607,7 +607,7 @@ describe('Full Audit Regression Suite — Security, Lifecycle, Sync, Sticky Note
       url: `/api/devices/${bobDev}/sync-ack`,
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
       payload: {
-        paneId,
+        delaId,
         appliedSeq: 0,
         status: 'error',
         syncMarker: new Date(startMs).toISOString(),
@@ -621,9 +621,9 @@ describe('Full Audit Regression Suite — Security, Lifecycle, Sync, Sticky Note
       url: `/api/devices/${bobDev}/pending-sync`,
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
     });
-    const pendingList = (pendingAfter.json() as { pending: Array<{ paneId: string }> }).pending;
+    const pendingList = (pendingAfter.json() as { pending: Array<{ delaId: string }> }).pending;
     expect(pendingList.length).toBe(1);
-    expect(pendingList[0]!.paneId).toBe(paneId);
+    expect(pendingList[0]!.delaId).toBe(delaId);
   });
 
   it('H-06, H-07 & H-08: prevents invite code re-redemption after unfriend, keeps healthy sessions alive on expired refresh retry, and clears widget push token on logout', async () => {
@@ -696,7 +696,7 @@ describe('Full Audit Regression Suite — Security, Lifecycle, Sync, Sticky Note
       url: '/api/auth/login',
       payload: {
         identifier: 'bob_h06',
-        password: 'PaneTestPassword123!',
+        password: 'DelaTestPassword123!',
         deviceName: 'Bob Laptop',
       },
     });
@@ -718,14 +718,14 @@ describe('Full Audit Regression Suite — Security, Lifecycle, Sync, Sticky Note
     const loginOld = await server.app.inject({
       method: 'POST',
       url: '/api/auth/login',
-      payload: { identifier: 'bob_h06', password: 'PaneTestPassword123!', deviceName: 'Old Device' },
+      payload: { identifier: 'bob_h06', password: 'DelaTestPassword123!', deviceName: 'Old Device' },
     });
     const oldTokens = (loginOld.json() as AuthResponse).tokens;
     advanceMs(20 * 24 * 3600 * 1000); // T+20d: sign in fresh device (valid until T+50d)
     const loginFresh = await server.app.inject({
       method: 'POST',
       url: '/api/auth/login',
-      payload: { identifier: 'bob_h06', password: 'PaneTestPassword123!', deviceName: 'Fresh Device' },
+      payload: { identifier: 'bob_h06', password: 'DelaTestPassword123!', deviceName: 'Fresh Device' },
     });
     const freshTokens = (loginFresh.json() as AuthResponse).tokens;
 
@@ -837,12 +837,12 @@ describe('Full Audit Regression Suite — Security, Lifecycle, Sync, Sticky Note
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
       payload: { id: 'dev-bob-m05', deviceName: 'Bob Phone', platform: 'android', supportsWallpaper: true },
     });
-    const sharedPane = await server.app.inject({
+    const sharedDela = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${bob.user.id}`,
+      url: `/api/delas/with-friend/${bob.user.id}`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
     });
-    const sharedPaneId = (sharedPane.json() as { pane: PaneDetail }).pane.id;
+    const sharedDelaId = (sharedDela.json() as { dela: DelaDetail }).dela.id;
     const tempBg = await uploadPng(server, alice.tokens.accessToken, 'temp-bg-m05.png', ALT_PNG);
     const tempBgSha = (
       server.db.sqlite.prepare('SELECT sha256 FROM assets WHERE id = ?').get(tempBg) as { sha256: string }
@@ -850,7 +850,7 @@ describe('Full Audit Regression Suite — Security, Lifecycle, Sync, Sticky Note
     expect(tempBgSha).not.toBe(bobOrigSha);
     const setBgRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${sharedPaneId}/ops`,
+      url: `/api/delas/${sharedDelaId}/ops`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: {
         ops: [
@@ -867,11 +867,11 @@ describe('Full Audit Regression Suite — Security, Lifecycle, Sync, Sticky Note
     expect(setBgRes.statusCode).toBe(200);
     const sendTemp = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${sharedPaneId}/send`,
+      url: `/api/delas/${sharedDelaId}/send`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: { recipientUserId: bob.user.id, durationMs: 60_000, idempotencyKey: 'm05-1' },
     });
-    const tempId = (sendTemp.json() as { result: SendPaneResult }).result.devices[0]!.tempWallpaperId!;
+    const tempId = (sendTemp.json() as { result: SendDelaResult }).result.devices[0]!.tempWallpaperId!;
     advanceMs(1000);
     await server.app.inject({
       method: 'POST',

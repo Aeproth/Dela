@@ -6,7 +6,7 @@ import {
   redeemInviteCodeSchema,
   sendFriendRequestSchema,
   updateFriendWallpaperPermissionSchema,
-} from '@pane/shared';
+} from '@dela/shared';
 import type { ServerConfig } from '../config.js';
 import type { SurfacePushDispatcher } from '../push/push-transport.js';
 import type { RealtimeWsHub } from '../realtime/ws-hub.js';
@@ -266,7 +266,7 @@ export function registerFriendRoutes(
       let clearedPendingCount = 0;
       if (parsed.data.status === 'paused' || parsed.data.status === 'revoked') {
         // Deterministic queued-update handling: cancel all undelivered queued updates from this friend
-        // so neither offline reconnects nor a future resume will apply stale blocked/paused Panes.
+        // so neither offline reconnects nor a future resume will apply stale blocked/paused Delas.
         const declinedTemp =
           deps.wallpapers?.declinePendingFromSender(ownerUserId, friendUserId) ?? 0;
         const clearedSync =
@@ -326,11 +326,11 @@ export function registerFriendRoutes(
         return reply.code(404).send({ error: 'Friendship not found' });
       }
 
-      for (const paneId of res.revokedPaneIdsForFriend) {
-        deps.wsHub.revokeUserFromPane(paneId, friendUserId, 'Friendship ended');
+      for (const delaId of res.revokedDelaIdsForFriend) {
+        deps.wsHub.revokeUserFromDela(delaId, friendUserId, 'Friendship ended');
       }
-      for (const paneId of res.revokedPaneIdsForUser) {
-        deps.wsHub.revokeUserFromPane(paneId, userId, 'Friendship ended');
+      for (const delaId of res.revokedDelaIdsForUser) {
+        deps.wsHub.revokeUserFromDela(delaId, userId, 'Friendship ended');
       }
       // Decline pending deliveries & clear pending sync BEFORE awaiting external FCM HTTP calls
       // so a race during revocation push can never confirm-apply a pending wallpaper.
@@ -464,12 +464,12 @@ export function registerFriendRoutes(
         return reply.code(res.code).send({ error: res.error });
       }
 
-      // Immediately revoke all live WebSocket pane sessions in both directions
-      for (const paneId of res.revokedPaneIdsForBlocked) {
-        deps.wsHub.revokeUserFromPane(paneId, targetId, 'Access revoked');
+      // Immediately revoke all live WebSocket dela sessions in both directions
+      for (const delaId of res.revokedDelaIdsForBlocked) {
+        deps.wsHub.revokeUserFromDela(delaId, targetId, 'Access revoked');
       }
-      for (const paneId of res.revokedPaneIdsForBlocker) {
-        deps.wsHub.revokeUserFromPane(paneId, userId, 'Access revoked');
+      for (const delaId of res.revokedDelaIdsForBlocker) {
+        deps.wsHub.revokeUserFromDela(delaId, userId, 'Access revoked');
       }
       // Decline pending deliveries & clear pending sync BEFORE awaiting external FCM HTTP calls
       // so a blocked sender's queued wallpaper cannot confirm-apply during FCM timeout.

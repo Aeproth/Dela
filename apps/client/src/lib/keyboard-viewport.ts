@@ -48,7 +48,7 @@ export function computeStudioKeyboardState(
 }
 
 /**
- * Tracks soft-keyboard visibility across Android native IME insets (`pane:ime` event
+ * Tracks soft-keyboard visibility across Android native IME insets (`dela:ime` event
  * dispatched by MainActivity) and `window.visualViewport` resize events (Android WebView,
  * Windows touch keyboard, and desktop browsers) so Studio text formatting controls and
  * the live canvas preview always stay visible above the keyboard.
@@ -98,14 +98,14 @@ export function useStudioKeyboardViewport(): StudioKeyboardViewportState {
 
     const onViewportChange = () => recalc();
 
-    window.addEventListener('pane:ime', onNativeIme);
+    window.addEventListener('dela:ime', onNativeIme);
     window.addEventListener('resize', onViewportChange);
     const vv = window.visualViewport;
     vv?.addEventListener('resize', onViewportChange);
     vv?.addEventListener('scroll', onViewportChange);
 
     return () => {
-      window.removeEventListener('pane:ime', onNativeIme);
+      window.removeEventListener('dela:ime', onNativeIme);
       window.removeEventListener('resize', onViewportChange);
       vv?.removeEventListener('resize', onViewportChange);
       vv?.removeEventListener('scroll', onViewportChange);

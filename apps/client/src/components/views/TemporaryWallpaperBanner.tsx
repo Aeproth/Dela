@@ -11,11 +11,11 @@ import {
   TEMPORARY_WALLPAPER_DURATION_MS,
   type PlatformCapabilities,
   type TemporaryWallpaperRecord,
-} from '@pane/shared';
+} from '@dela/shared';
 import { api } from '../../lib/api.js';
 import {
   backgroundSync,
-  renderPaneToWallpaperPng,
+  renderDelaToWallpaperPng,
 } from '../../lib/background-sync.js';
 import {
   clearActiveTempWallpaper,
@@ -59,14 +59,14 @@ function HoursProgressRing({ progress }: { progress: number }) {
 
   return (
     <svg
-      className="your-pane-ring"
+      className="your-dela-ring"
       width={size}
       height={size}
       viewBox={`0 0 ${size} ${size}`}
       aria-hidden="true"
     >
       <circle
-        className="your-pane-ring__track"
+        className="your-dela-ring__track"
         cx={size / 2}
         cy={size / 2}
         r={radius}
@@ -74,7 +74,7 @@ function HoursProgressRing({ progress }: { progress: number }) {
         fill="none"
       />
       <circle
-        className="your-pane-ring__fill"
+        className="your-dela-ring__fill"
         cx={size / 2}
         cy={size / 2}
         r={radius}
@@ -119,10 +119,10 @@ export function TemporaryWallpaperBanner({
     setBusyId(rec.id);
     setFeedback(null);
     try {
-      const rendered = await renderPaneToWallpaperPng(rec.paneId, null);
+      const rendered = await renderDelaToWallpaperPng(rec.delaId, null);
       await saveImageToGalleryOrPictures({
         blob: rendered.blob,
-        fileName: `pane-${rec.sender.username}-${rec.paneTitle}`,
+        fileName: `dela-${rec.sender.username}-${rec.delaTitle}`,
         os: capabilities?.os,
       });
       await api.markTemporaryWallpaperSaved(rec.id).catch(() => {});
@@ -145,14 +145,14 @@ export function TemporaryWallpaperBanner({
     setBusyId(rec.id);
     setFeedback(null);
     try {
-      // Promote kept Pane image to become recipient's NEW permanent original on server + device
+      // Promote kept Dela image to become recipient's NEW permanent original on server + device
       let permanentAssetId: string | null = null;
       try {
         if (typeof api.uploadAsset === 'function') {
-          const rendered = await renderPaneToWallpaperPng(rec.paneId, null);
+          const rendered = await renderDelaToWallpaperPng(rec.delaId, null);
           const file = new File(
             [rendered.blob],
-            `pane-kept-permanent-${rec.id}.png`,
+            `dela-kept-permanent-${rec.id}.png`,
             { type: 'image/png' },
           );
           const uploaded = await api.uploadAsset(file, 'wallpaper');
@@ -198,7 +198,7 @@ export function TemporaryWallpaperBanner({
       if (isAndroidNative) {
         // Run native restore FIRST (respectManualWallpaperChange = false) BEFORE notifying
         // the server's /revert-now endpoint so server WS `expired_pending_revert` NEVER races
-        // PaneLanSyncService with `respectManualWallpaperChange = true`.
+        // DelaLanSyncService with `respectManualWallpaperChange = true`.
         const res = await revertAndroidTempNow({
           tempWallpaperId: rec.id,
           originalAssetId: rec.originalAssetId,
@@ -302,7 +302,7 @@ export function TemporaryWallpaperBanner({
     setFeedback(null);
     try {
       if (isAndroidNative) {
-        const res = await triggerAndroidSyncNow(rec.paneId);
+        const res = await triggerAndroidSyncNow(rec.delaId);
         if (res && res.supported && res.scheduled === false) {
           setFeedback({
             tone: 'error',
@@ -326,7 +326,7 @@ export function TemporaryWallpaperBanner({
             return;
           }
         } else {
-          const ok = await backgroundSync.applyPaneNow(rec.paneId, false, {
+          const ok = await backgroundSync.applyDelaNow(rec.delaId, false, {
             force: true,
             tempWallpaperId: rec.id,
             tempWallpaperVersion: rec.version,
@@ -360,15 +360,15 @@ export function TemporaryWallpaperBanner({
   }
 
   return (
-    <section className="your-pane-stack" aria-label="Your Pane">
+    <section className="your-dela-stack" aria-label="Your Dela">
       {feedback && (
         <div
-          className={`pane-alert ${
+          className={`dela-alert ${
             feedback.tone === 'error'
-              ? 'pane-alert--error'
+              ? 'dela-alert--error'
               : feedback.tone === 'success'
-                ? 'pane-alert--success'
-                : 'pane-alert--info'
+                ? 'dela-alert--success'
+                : 'dela-alert--info'
           }`}
           role={feedback.tone === 'error' ? 'alert' : 'status'}
         >
@@ -408,26 +408,26 @@ export function TemporaryWallpaperBanner({
               : null;
 
         return (
-          <div key={rec.id} className="pane-card your-pane-card">
-            <div className="your-pane-card__head">
-              <div className="your-pane-card__meta">
+          <div key={rec.id} className="dela-card your-dela-card">
+            <div className="your-dela-card__head">
+              <div className="your-dela-card__meta">
                 {conciseError ? (
-                  <span className="your-pane-card__error-icon" aria-hidden="true">
+                  <span className="your-dela-card__error-icon" aria-hidden="true">
                     <AlertTriangle size={18} />
                   </span>
                 ) : (
                   <HoursProgressRing progress={progress} />
                 )}
                 <div>
-                  <strong className="your-pane-card__title">Your Pane</strong>
-                  <span className="your-pane-card__time">{timeLabel}</span>
+                  <strong className="your-dela-card__title">Your Dela</strong>
+                  <span className="your-dela-card__time">{timeLabel}</span>
                 </div>
               </div>
             </div>
 
             {conciseError && (
               <div
-                className="pane-alert pane-alert--error"
+                className="dela-alert dela-alert--error"
                 role="alert"
                 style={{ margin: 0, fontSize: 12, padding: '8px 12px' }}
               >
@@ -436,7 +436,7 @@ export function TemporaryWallpaperBanner({
             )}
 
             {confirmAction?.id === rec.id ? (
-              <div className="your-pane-card__confirm">
+              <div className="your-dela-card__confirm">
                 <span>
                   {confirmAction.kind === 'keep'
                     ? 'Make this your permanent wallpaper?'
@@ -445,7 +445,7 @@ export function TemporaryWallpaperBanner({
                 <div style={{ display: 'flex', gap: 6 }}>
                   <button
                     type="button"
-                    className="pane-button pane-button--ghost minimal-sm-btn"
+                    className="dela-button dela-button--ghost minimal-sm-btn"
                     disabled={isBusy}
                     onClick={() => setConfirmAction(null)}
                   >
@@ -453,7 +453,7 @@ export function TemporaryWallpaperBanner({
                   </button>
                   <button
                     type="button"
-                    className="pane-button pane-button--primary minimal-sm-btn"
+                    className="dela-button dela-button--primary minimal-sm-btn"
                     disabled={isBusy}
                     onClick={() =>
                       void (confirmAction.kind === 'keep'
@@ -467,10 +467,10 @@ export function TemporaryWallpaperBanner({
                 </div>
               </div>
             ) : rec.status === 'pending' ? (
-              <div className="your-pane-card__actions your-pane-card__actions--two">
+              <div className="your-dela-card__actions your-dela-card__actions--two">
                 <button
                   type="button"
-                  className="pane-button pane-button--primary minimal-sm-btn"
+                  className="dela-button dela-button--primary minimal-sm-btn"
                   disabled={isBusy}
                   onClick={() => void handleApplyPending(rec)}
                 >
@@ -478,7 +478,7 @@ export function TemporaryWallpaperBanner({
                 </button>
                 <button
                   type="button"
-                  className="pane-button pane-button--secondary minimal-sm-btn"
+                  className="dela-button dela-button--secondary minimal-sm-btn"
                   disabled={isBusy}
                   onClick={() => void handleDecline(rec)}
                 >
@@ -486,10 +486,10 @@ export function TemporaryWallpaperBanner({
                 </button>
               </div>
             ) : (
-              <div className="your-pane-card__actions">
+              <div className="your-dela-card__actions">
                 <button
                   type="button"
-                  className="pane-button pane-button--secondary your-pane-btn"
+                  className="dela-button dela-button--secondary your-dela-btn"
                   disabled={isBusy}
                   onClick={() => void handleSaveToGallery(rec)}
                 >
@@ -497,7 +497,7 @@ export function TemporaryWallpaperBanner({
                 </button>
                 <button
                   type="button"
-                  className="pane-button pane-button--secondary your-pane-btn"
+                  className="dela-button dela-button--secondary your-dela-btn"
                   disabled={isBusy}
                   onClick={() => setConfirmAction({ id: rec.id, kind: 'keep' })}
                 >
@@ -505,7 +505,7 @@ export function TemporaryWallpaperBanner({
                 </button>
                 <button
                   type="button"
-                  className="pane-button pane-button--primary your-pane-btn"
+                  className="dela-button dela-button--primary your-dela-btn"
                   disabled={isBusy}
                   onClick={() => setConfirmAction({ id: rec.id, kind: 'restore' })}
                 >

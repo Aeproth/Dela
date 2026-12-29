@@ -1,6 +1,6 @@
 export type WallpaperTarget = 'none' | 'home' | 'lock' | 'desktop' | 'both';
-export type PaneKind = 'blank' | 'wallpaper';
-export type PaneRole = 'owner' | 'editor' | 'sticky_only' | 'viewer';
+export type DelaKind = 'blank' | 'wallpaper';
+export type DelaRole = 'owner' | 'editor' | 'sticky_only' | 'viewer';
 export type FriendshipStatus = 'pending' | 'accepted' | 'declined';
 export type AssetKind = 'avatar' | 'wallpaper' | 'sticker' | 'sticky_preview';
 export type StickyNoteType = 'text' | 'drawing' | 'emoji' | 'mixed';
@@ -117,8 +117,8 @@ export interface MonitorInfo {
 export interface NativeActiveTempWallpaper {
   id: string;
   version: number;
-  paneId: string;
-  paneTitle: string;
+  delaId: string;
+  delaTitle: string;
   senderDisplayName: string;
   revertAtEpochMs: number;
   originalAssetId: string | null;
@@ -128,7 +128,7 @@ export interface NativeActiveTempWallpaper {
 }
 
 export interface NativeIntegrationConfig {
-  autoApplyPaneId: string | null;
+  autoApplyDelaId: string | null;
   autoApplyEnabled: boolean;
   wallpaperFit: WallpaperFit;
   monitorId: string | null; // null = all monitors
@@ -194,7 +194,7 @@ export interface DeviceRecord extends PublicDeviceSummary {
 
 export interface DeviceSyncStateRecord {
   deviceId: string;
-  paneId: string;
+  delaId: string;
   lastAppliedSeq: number;
   lastAppliedAt: string | null;
   status: DeviceSyncStatus;
@@ -212,7 +212,7 @@ export interface DeviceTrustGrantRecord {
   allowWallpaper: boolean;
   wallpaperTarget: WallpaperTarget;
   allowHomeStickies: boolean;
-  linkedPaneId: string | null;
+  linkedDelaId: string | null;
   grantedAt: string | null;
   revokedAt: string | null;
   createdAt: string;
@@ -230,8 +230,8 @@ export interface TrustGrantsOverview {
 
 export interface DevicePendingSyncItem {
   grantId: string;
-  paneId: string;
-  paneTitle: string;
+  delaId: string;
+  delaTitle: string;
   granteeUserId: string;
   granteeDisplayName: string;
   currentSeq: number;
@@ -260,7 +260,7 @@ export interface ServerPushCapabilities {
 
 export const TEMPORARY_WALLPAPER_DURATION_MS = 24 * 60 * 60 * 1000;
 
-export type SharedWallpaperSource = 'imported' | 'personal_canvas' | 'permanent_pane';
+export type SharedWallpaperSource = 'imported' | 'personal_canvas' | 'permanent_dela';
 
 export interface SharedWallpaperRecord {
   ownerUserId: string;
@@ -291,9 +291,9 @@ export type TemporaryWallpaperStatus =
 
 export interface TemporaryWallpaperRecord {
   id: string;
-  paneId: string;
-  paneTitle: string;
-  paneSeq: number;
+  delaId: string;
+  delaTitle: string;
+  delaSeq: number;
   senderUserId: string;
   recipientUserId: string;
   deviceId: string;
@@ -330,14 +330,14 @@ export type DeviceDeliveryStage =
   | 'queued_offline'
   | 'failed';
 
-export type SendPaneDeliveryStatus =
+export type SendDelaDeliveryStatus =
   | 'sent'
   | 'queued_offline'
   | 'paused'
   | 'revoked'
   | 'no_device';
 
-export interface SendPaneDeviceOutcome {
+export interface SendDelaDeviceOutcome {
   deviceId: string;
   deviceName: string;
   platform: DevicePlatform;
@@ -348,16 +348,16 @@ export interface SendPaneDeviceOutcome {
   tempWallpaperVersion?: number;
 }
 
-export interface SendPaneResult {
-  status: SendPaneDeliveryStatus;
-  paneId: string;
+export interface SendDelaResult {
+  status: SendDelaDeliveryStatus;
+  delaId: string;
   seq: number;
   recipientUserId: string;
   recipientDisplayName: string;
   deliveredLiveCount: number;
   queuedOfflineCount: number;
   requestedApprovalCount: number;
-  devices: SendPaneDeviceOutcome[];
+  devices: SendDelaDeviceOutcome[];
 }
 
 // --- Social: Friends, Requests, Invites, Blocks, Reports ---
@@ -415,10 +415,10 @@ export interface FriendsOverview {
   blocked: BlockedUserRecord[];
 }
 
-export interface PaneMemberInfo {
-  paneId: string;
+export interface DelaMemberInfo {
+  delaId: string;
   userId: string;
-  role: PaneRole;
+  role: DelaRole;
   canChangeWallpaper: boolean;
   autoApplyWallpaper: boolean;
   wallpaperTargetOverride: WallpaperTarget | null;
@@ -427,7 +427,7 @@ export interface PaneMemberInfo {
   user: PublicUserProfile;
 }
 
-// --- Collaborative Canvas & Pane Models ---
+// --- Collaborative Canvas & Dela Models ---
 
 export interface NormalizedPoint {
   x: number; // 0..1
@@ -573,7 +573,7 @@ export type CanvasOpType =
 export interface CanvasOp {
   seq?: number;
   opId: string;
-  paneId: string;
+  delaId: string;
   actorId: string;
   clientOpId: string;
   opType: CanvasOpType;
@@ -592,7 +592,7 @@ export interface BackgroundCrop {
 }
 
 export interface CanvasState {
-  paneId: string;
+  delaId: string;
   lastSeq: number;
   backgroundAssetId: string | null;
   backgroundCrop: BackgroundCrop | null;
@@ -602,18 +602,18 @@ export interface CanvasState {
   objectOrder: string[];
 }
 
-export interface PaneSummary {
+export interface DelaSummary {
   id: string;
   ownerId: string;
   title: string;
-  kind: PaneKind;
+  kind: DelaKind;
   wallpaperTarget: WallpaperTarget;
   backgroundAssetId: string | null;
   backgroundUrl: string | null;
   backgroundCrop: BackgroundCrop | null;
   aspectRatio: CanvasAspectRatio;
   currentSeq: number;
-  role: PaneRole;
+  role: DelaRole;
   canChangeWallpaper: boolean;
   autoApplyWallpaper?: boolean;
   wallpaperTargetOverride?: WallpaperTarget | null;
@@ -622,7 +622,7 @@ export interface PaneSummary {
   updatedAt: string;
 }
 
-export interface PaneDetail extends PaneSummary {
+export interface DelaDetail extends DelaSummary {
   ops: CanvasOp[];
 }
 
@@ -632,7 +632,7 @@ export interface StickyNoteRecord {
   id: string;
   senderId: string;
   recipientId: string;
-  paneId: string | null;
+  delaId: string | null;
   noteType: StickyNoteType;
   textContent: string;
   drawingOps: StrokeObject[];
@@ -674,7 +674,7 @@ export type WsServerMessage =
     }
   | {
       type: 'delivery_status_update';
-      paneId: string;
+      delaId: string;
       seq: number;
       recipientUserId: string;
       deviceId: string;
@@ -692,9 +692,9 @@ export type WsServerMessage =
       serverTime: string;
     }
   | {
-      type: 'pane_joined';
-      paneId: string;
-      role: PaneRole;
+      type: 'dela_joined';
+      delaId: string;
+      role: DelaRole;
       canChangeWallpaper: boolean;
       currentSeq: number;
       missedOps: CanvasOp[];
@@ -702,24 +702,24 @@ export type WsServerMessage =
     }
   | {
       type: 'sync_response';
-      paneId: string;
+      delaId: string;
       currentSeq: number;
       ops: CanvasOp[];
     }
   | {
       type: 'ops_broadcast';
-      paneId: string;
+      delaId: string;
       ops: CanvasOp[];
       currentSeq: number;
     }
   | {
       type: 'presence_update';
-      paneId: string;
+      delaId: string;
       presence: PresenceUser[];
     }
   | {
       type: 'cursor_update';
-      paneId: string;
+      delaId: string;
       userId: string;
       username: string;
       displayName: string;
@@ -729,19 +729,19 @@ export type WsServerMessage =
     }
   | {
       type: 'live_stroke_update';
-      paneId: string;
+      delaId: string;
       userId: string;
       stroke: StrokeObject | null;
     }
   | {
       type: 'permission_revoked';
-      paneId: string;
+      delaId: string;
       reason: string;
     }
   | {
       type: 'permission_updated';
-      paneId: string;
-      role: PaneRole;
+      delaId: string;
+      role: DelaRole;
       canChangeWallpaper: boolean;
     }
   | {
@@ -788,10 +788,10 @@ export type WsServerMessage =
       type: 'device_surface_update';
       deviceId: string;
       grantId: string;
-      paneId: string;
+      delaId: string;
       seq: number;
       actorId: string;
-      reason: 'pane_ops' | 'wallpaper_change' | 'manual_sync';
+      reason: 'dela_ops' | 'wallpaper_change' | 'manual_sync';
       debounceMs: number;
       syncUpdatedAt?: string;
       deliveryId?: string;
@@ -822,5 +822,5 @@ export type WsServerMessage =
       type: 'error';
       code: string;
       message: string;
-      paneId?: string;
+      delaId?: string;
     };

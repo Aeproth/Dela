@@ -71,7 +71,7 @@ describe('Phase C — Client Auth Hardening (Problems 1, 4, 5 & Startup Double-R
   // -------------------------------------------------------------------------
   it('Problem 5: adoptAndroidWorkerTokensIfNeeded discards stale IPC response after logout or Account A->B switch', async () => {
     setTauriMode(true);
-    localStorage.setItem('pane.server.url.v1', 'http://192.168.3.2:4100');
+    localStorage.setItem('dela.server.url.v1', 'http://192.168.3.2:4100');
 
     let resolveSynced: ((val: unknown) => void) | null = null;
     let vaultGen = 1;
@@ -170,7 +170,7 @@ describe('Phase C — Client Auth Hardening (Problems 1, 4, 5 & Startup Double-R
 
   it('Problem 5: performRefresh re-hydration (loadSecureAuthTokens) discards stale IPC result after logout or account switch', async () => {
     setTauriMode(true);
-    localStorage.setItem('pane.server.url.v1', 'http://192.168.3.2:4100');
+    localStorage.setItem('dela.server.url.v1', 'http://192.168.3.2:4100');
 
     let resolveReload: ((val: unknown) => void) | null = null;
     let loadCalls = 0;
@@ -251,7 +251,7 @@ describe('Phase C — Client Auth Hardening (Problems 1, 4, 5 & Startup Double-R
 
   it('Problem 5: concurrent bootstrap calls and saveStoredTokens enforce sanitization and generation isolation', async () => {
     setTauriMode(true);
-    localStorage.setItem('pane.server.url.v1', 'http://192.168.3.2:4100');
+    localStorage.setItem('dela.server.url.v1', 'http://192.168.3.2:4100');
 
     const resolvers: Array<(v: unknown) => void> = [];
     invokeMock.mockImplementation(async (cmd: string) => {
@@ -287,7 +287,7 @@ describe('Phase C — Client Auth Hardening (Problems 1, 4, 5 & Startup Double-R
     // saveStoredTokens MUST sanitize refreshToken out of WebView RAM & listener callbacks!
     expect(loadStoredTokens()?.accessToken).toBe('jwt.acctB.direct');
     expect(loadStoredTokens()?.refreshToken).toBe('');
-    expect(localStorage.getItem('pane.auth.tokens.v1')).toBeNull();
+    expect(localStorage.getItem('dela.auth.tokens.v1')).toBeNull();
     expect(observedListenerTokens[0]?.refreshToken).toBe('');
 
     // Both older bootstrap IPC calls now resolve with stale Account A tokens -> MUST be discarded!
@@ -316,8 +316,8 @@ describe('Phase C — Client Auth Hardening (Problems 1, 4, 5 & Startup Double-R
   // -------------------------------------------------------------------------
   it('Problem 1: login immediately rotates deviceId on server deviceIdConflict and prevents stale syncStableLocalDeviceId from reverting it', async () => {
     setTauriMode(true);
-    localStorage.setItem('pane.server.url.v1', 'http://192.168.3.2:4100');
-    localStorage.setItem('pane.device.id.v1', 'dev-and-old-account-a');
+    localStorage.setItem('dela.server.url.v1', 'http://192.168.3.2:4100');
+    localStorage.setItem('dela.device.id.v1', 'dev-and-old-account-a');
 
     let nativeDeviceId = 'dev-and-old-account-a';
     let resolveSlowSync: ((id: string) => void) | null = null;
@@ -370,7 +370,7 @@ describe('Phase C — Client Auth Hardening (Problems 1, 4, 5 & Startup Double-R
           user: {
             id: 'u-b',
             username: 'acct_b',
-            email: 'b@pane.test',
+            email: 'b@dela.test',
             displayName: 'Account B',
             bio: '',
             statusText: '',
@@ -421,8 +421,8 @@ describe('Phase C — Client Auth Hardening (Problems 1, 4, 5 & Startup Double-R
   // -------------------------------------------------------------------------
   it('Problem 4: api.logout routes through native logout_native_session without exposing refreshToken and clears JS RAM immediately', async () => {
     setTauriMode(true);
-    localStorage.setItem('pane.server.url.v1', 'http://192.168.3.2:4100');
-    localStorage.setItem('pane.device.id.v1', 'dev-and-logout-400');
+    localStorage.setItem('dela.server.url.v1', 'http://192.168.3.2:4100');
+    localStorage.setItem('dela.device.id.v1', 'dev-and-logout-400');
 
     const logoutInvokeCalls: Array<Record<string, unknown>> = [];
     invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
@@ -475,7 +475,7 @@ describe('Phase C — Client Auth Hardening (Problems 1, 4, 5 & Startup Double-R
   // -------------------------------------------------------------------------
   it('AuthProvider executes at most ONE single-flight refresh on transient startup 401 and keeps stored session intact', async () => {
     setTauriMode(true);
-    localStorage.setItem('pane.server.url.v1', 'http://192.168.3.2:4100');
+    localStorage.setItem('dela.server.url.v1', 'http://192.168.3.2:4100');
 
     let nativeRefreshCalls = 0;
     invokeMock.mockImplementation(async (cmd: string) => {
@@ -542,9 +542,9 @@ describe('Phase C — Client Auth Hardening (Problems 1, 4, 5 & Startup Double-R
     expect(loadStoredTokens()?.accessToken).toBe('jwt.expired.startup');
   });
 
-  it('FAS 2: api.listSessions never sends refreshToken in X-Pane-Refresh-Token header even when web/desktop holds refreshToken', async () => {
+  it('FAS 2: api.listSessions never sends refreshToken in X-Dela-Refresh-Token header even when web/desktop holds refreshToken', async () => {
     setTauriMode(false);
-    localStorage.setItem('pane.server.url.v1', 'http://127.0.0.1:4100');
+    localStorage.setItem('dela.server.url.v1', 'http://127.0.0.1:4100');
     await persistAuthTokens({
       accessToken: 'jwt.web.live',
       refreshToken: 'rt_must_never_appear_in_headers',
@@ -560,6 +560,6 @@ describe('Phase C — Client Auth Hardening (Problems 1, 4, 5 & Startup Double-R
     const [, init] = fetchSpy.mock.calls[0]!;
     const headers = new Headers(init?.headers);
     expect(headers.get('Authorization')).toBe('Bearer jwt.web.live');
-    expect(headers.get('X-Pane-Refresh-Token')).toBeNull();
+    expect(headers.get('X-Dela-Refresh-Token')).toBeNull();
   });
 });

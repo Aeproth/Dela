@@ -1,7 +1,7 @@
 <resources>
-    <string name="app_name">Pane</string>
-    <string name="main_activity_title">Pane</string>
-    <string name="widget_sticky_board_name">Pane Sticky Board</string>
-    <string name="widget_sticky_board_description">Live shared Post-it notes, photos, and doodles from trusted Pane friends.</string>
-    <string name="widget_sticky_board_empty">Tap to open Pane and link a shared board.</string>
+    <string name="app_name">Dela</string>
+    <string name="main_activity_title">Dela</string>
+    <string name="widget_sticky_board_name">Dela Sticky Board</string>
+    <string name="widget_sticky_board_description">Live shared Post-it notes, photos, and doodles from trusted Dela friends.</string>
+    <string name="widget_sticky_board_empty">Tap to open Dela and link a shared board.</string>
 </resources>

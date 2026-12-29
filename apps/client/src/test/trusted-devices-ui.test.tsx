@@ -4,8 +4,8 @@ import type {
   DeviceRecord,
   FriendsOverview,
   FriendWallpaperPermissionStatus,
-  PaneSummary,
-} from '@pane/shared';
+  DelaSummary,
+} from '@dela/shared';
 import { TrustedDevicesSection } from '../components/views/TrustedDevicesSection.js';
 import { api } from '../lib/api.js';
 
@@ -28,7 +28,7 @@ const mockDevice: DeviceRecord = {
   revokedAt: null,
 };
 
-const mockPanes: PaneSummary[] = [
+const mockDelas: DelaSummary[] = [
   {
     id: '11111111-1111-4111-8111-111111111111',
     ownerId: 'user-bob',
@@ -106,7 +106,7 @@ describe('TrustedDevicesSection — Unified Friend Wallpaper Permissions UI', ()
         removed = true;
       });
 
-    render(<TrustedDevicesSection capabilities={null} panes={mockPanes} />);
+    render(<TrustedDevicesSection capabilities={null} delas={mockDelas} />);
 
     // Zero legacy pending-approval UI
     expect(await screen.findByText(/Friend Wallpaper Permissions \(1\)/i)).toBeInTheDocument();

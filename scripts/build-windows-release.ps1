@@ -3,7 +3,7 @@
   Builds the hardened Windows 11 production desktop binary (.exe) and MSI/NSIS installers with a permanent HTTPS server URL.
 .DESCRIPTION
   - Enforces a permanent HTTPS production URL (rejects http://, localhost, 127.0.0.1, and temporary trycloudflare.com URLs).
-  - Sets identical VITE_API_BASE_URL and PANE_DEFAULT_SERVER_URL env vars as build-android-release.ps1 so Android and Windows match.
+  - Sets identical VITE_API_BASE_URL and DELA_DEFAULT_SERVER_URL env vars as build-android-release.ps1 so Android and Windows match.
   - Verifies zero localhost/127.0.0.1/trycloudflare leaks in the compiled frontend bundle.
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\build-windows-release.ps1 -ProductionServerUrl "https://<DIN-PERMANENTA-DOMÄN>"
@@ -12,7 +12,7 @@ param(
   [Parameter(Mandatory = $true)]
   [string]$ProductionServerUrl,
 
-  [string]$RepoRoot = 'C:\Users\levi\Desktop\Pane'
+  [string]$RepoRoot = 'C:\Users\levi\Desktop\Dela'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,7 +34,7 @@ if (
 
 $env:PATH = "C:\Program Files\nodejs;C:\Users\levi\.cargo\bin;$env:PATH"
 $env:VITE_API_BASE_URL = $ProductionServerUrl
-$env:PANE_DEFAULT_SERVER_URL = $ProductionServerUrl
+$env:DELA_DEFAULT_SERVER_URL = $ProductionServerUrl
 
 Write-Output "[1/3] Running Windows Tauri production build (VITE_API_BASE_URL=$ProductionServerUrl)..."
 Set-Location $RepoRoot
@@ -54,9 +54,9 @@ if (-not $bundleText.Contains($ProductionServerUrl)) {
 
 Write-Output '[3/3] Verifying produced Windows release artifacts...'
 $artifacts = @(
-  (Join-Path $RepoRoot 'apps\client\src-tauri\target\release\pane-desktop.exe'),
-  (Join-Path $RepoRoot 'apps\client\src-tauri\target\release\bundle\msi\Pane_0.1.0_x64_en-US.msi'),
-  (Join-Path $RepoRoot 'apps\client\src-tauri\target\release\bundle\nsis\Pane_0.1.0_x64-setup.exe')
+  (Join-Path $RepoRoot 'apps\client\src-tauri\target\release\dela-desktop.exe'),
+  (Join-Path $RepoRoot 'apps\client\src-tauri\target\release\bundle\msi\Dela_0.1.0_x64_en-US.msi'),
+  (Join-Path $RepoRoot 'apps\client\src-tauri\target\release\bundle\nsis\Dela_0.1.0_x64-setup.exe')
 )
 foreach ($a in $artifacts) {
   if (-not (Test-Path -LiteralPath $a)) { throw "Expected release artifact missing: $a" }

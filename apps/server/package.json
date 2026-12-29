@@ -1,5 +1,5 @@
 {
-  "name": "@pane/server",
+  "name": "@dela/server",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -13,7 +13,7 @@
   "dependencies": {
     "@fastify/cors": "^10.0.2",
     "@fastify/multipart": "^9.0.3",
-    "@pane/shared": "0.1.0",
+    "@dela/shared": "0.1.0",
     "fastify": "^5.2.1",
     "sharp": "^0.35.6",
     "ws": "^8.18.1",

@@ -571,7 +571,7 @@ fn compute_contained_rect(src_w: f32, src_h: f32, dst_w: f32, dst_h: f32) -> Con
     }
 }
 
-/// R-02: Draws background photo using canonical `@pane/shared` `BackgroundCrop` (`x,y,width,height,rotation,flipX`),
+/// R-02: Draws background photo using canonical `@dela/shared` `BackgroundCrop` (`x,y,width,height,rotation,flipX`),
 /// proportion-locked contain-fit framing, correct `flipX`+`rotation` inverse order, and post-crop optical Fisheye.
 /// Returns the contained overlay frame so strokes/text/shapes/images/sticky notes stay pixel-aligned to the photo!
 fn draw_background_photo(
@@ -663,7 +663,7 @@ fn draw_background_photo(
         }
     }
 
-    // 2. Apply optical Fisheye POST-crop (matching Web canvas-renderer.ts & Android PaneCanvasRenderer.kt)
+    // 2. Apply optical Fisheye POST-crop (matching Web canvas-renderer.ts & Android DelaCanvasRenderer.kt)
     let final_buf = if filter.fisheye > 0.005 {
         apply_fisheye_rgba(&fitted, filter.fisheye)
     } else {
@@ -1052,14 +1052,14 @@ fn sticky_theme_colors(theme: &str) -> ([u8; 4], [u8; 4], [u8; 4]) {
 }
 
 /// Renders a canonical `SurfaceRenderDocument` JSON (raw or `{ "surface": ... }` wrapped)
-/// into a monitor-sized RGBA image matching Web Studio & Android `PaneCanvasRenderer`.
+/// into a monitor-sized RGBA image matching Web Studio & Android `DelaCanvasRenderer`.
 pub fn render_surface_document_to_rgba(
     raw_doc: &Value,
     assets: &HashMap<String, RgbaImage>,
     width: u32,
     height: u32,
 ) -> RgbaImage {
-    // R-01: Always unwrap `{ "surface": ... }` envelope returned by GET /api/panes/:id/surface
+    // R-01: Always unwrap `{ "surface": ... }` envelope returned by GET /api/delas/:id/surface
     let doc = raw_doc.get("surface").unwrap_or(raw_doc);
     let bg = doc.get("background");
     let fill_hex = bg
@@ -1237,7 +1237,7 @@ pub fn render_surface_document_to_rgba(
                             }
                         }
                     }
-                    // R-03: Match canonical `@pane/shared` `"ellipse"` (and legacy `"circle"`) with true ellipse rasterization!
+                    // R-03: Match canonical `@dela/shared` `"ellipse"` (and legacy `"circle"`) with true ellipse rasterization!
                     "ellipse" | "circle" => {
                         let left = x.min(x + w);
                         let top = y.min(y + h);
@@ -1575,13 +1575,13 @@ mod tests {
         assets.insert("asset-bg-1".to_string(), photo);
         assets.insert("asset-badge-1".to_string(), badge);
 
-        // R-01: Wrapped inside `{ "surface": ... }` EXACTLY as GET /api/panes/:id/surface returns!
+        // R-01: Wrapped inside `{ "surface": ... }` EXACTLY as GET /api/delas/:id/surface returns!
         // R-02: Canonical crop { x: 0.0, y: 0.0, width: 0.5, height: 0.5, rotation: 0, flipX: false }
         // selects ONLY the Top-Left RED quadrant!
         let wrapped_crop_doc = json!({
             "surface": {
                 "specVersion": 1,
-                "paneId": "pane-test-crop",
+                "delaId": "dela-test-crop",
                 "seq": 3,
                 "aspectRatio": "1:1",
                 "target": "desktop_wallpaper",
@@ -1640,7 +1640,7 @@ mod tests {
         let flipped_doc = json!({
             "surface": {
                 "specVersion": 1,
-                "paneId": "pane-test-flip",
+                "delaId": "dela-test-flip",
                 "seq": 4,
                 "aspectRatio": "1:1",
                 "target": "desktop_wallpaper",
@@ -1663,7 +1663,7 @@ mod tests {
         let sepia_doc = json!({
             "surface": {
                 "specVersion": 1,
-                "paneId": "pane-test-sepia",
+                "delaId": "dela-test-sepia",
                 "seq": 5,
                 "aspectRatio": "1:1",
                 "target": "desktop_wallpaper",
@@ -1682,7 +1682,7 @@ mod tests {
 
         // PNG encode & round-trip decode check
         let out_path = std::env::temp_dir().join(format!(
-            "pane-surface-render-test-{}.png",
+            "dela-surface-render-test-{}.png",
             std::process::id()
         ));
         encode_rgba_to_png(&rendered, &out_path).expect("encode PNG");
@@ -1697,7 +1697,7 @@ mod tests {
         let bw_doc = json!({
             "surface": {
                 "specVersion": 1,
-                "paneId": "pane-test-bw",
+                "delaId": "dela-test-bw",
                 "seq": 6,
                 "aspectRatio": "1:1",
                 "target": "desktop_wallpaper",

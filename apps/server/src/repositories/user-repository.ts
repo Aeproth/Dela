@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
-import type { UserProfile } from '@pane/shared';
-import type { PaneDatabase } from '../db/database.js';
+import type { UserProfile } from '@dela/shared';
+import type { DelaDatabase } from '../db/database.js';
 
 export interface UserRow {
   id: string;
@@ -28,8 +28,8 @@ export interface DeletedAccountCleanupInfo {
     ownerUserId: string;
     granteeUserId: string;
   }>;
-  sharedPaneIds: string[];
-  ownedPaneCollaborators: Array<{ paneId: string; userId: string }>;
+  sharedDelaIds: string[];
+  ownedDelaCollaborators: Array<{ delaId: string; userId: string }>;
   friendIds: string[];
 }
 
@@ -49,7 +49,7 @@ export function toUserProfile(row: UserRow): UserProfile {
 }
 
 export class UserRepository {
-  constructor(private readonly db: PaneDatabase) {}
+  constructor(private readonly db: DelaDatabase) {}
 
   public findById(id: string): UserRow | null {
     const row = this.db.sqlite
@@ -166,10 +166,10 @@ export class UserRepository {
    * SQLite transaction (F-09 / GDPR Art. 17 + DEL 8 shared-asset safety):
    *
    * - Never deletes assets (or physical files under `uploads/`) that are still actively
-   *   referenced by surviving Panes owned by other users; instead transfers ownership of
-   *   those shared Pane assets to the surviving Pane owner while erasing the deleted
+   *   referenced by surviving Delas owned by other users; instead transfers ownership of
+   *   those shared Dela assets to the surviving Dela owner while erasing the deleted
    *   user's identity from all tables.
-   * - Always erases the deleted user's private avatars, owned Panes, Sticky Notes, and
+   * - Always erases the deleted user's private avatars, owned Delas, Sticky Notes, and
    *   all unreferenced assets, recording their storage keys in `pending_file_deletions`
    *   within the SAME atomic transaction so DB and filesystem stay consistent even across crashes.
    */
@@ -182,8 +182,8 @@ export class UserRepository {
           storageKeys: [],
           preservedSharedAssetIds: [],
           revokedGrants: [],
-          sharedPaneIds: [],
-          ownedPaneCollaborators: [],
+          sharedDelaIds: [],
+          ownedDelaCollaborators: [],
           friendIds: [],
         };
       }
@@ -214,49 +214,49 @@ export class UserRepository {
         )
         .all(userId, userId, userId) as unknown as Array<{ peer_id: string }>;
 
-      // 2. Collect shared panes this user participates in (not owned) and collaborators on panes this user owns
-      const sharedPaneRows = this.db.sqlite
+      // 2. Collect shared delas this user participates in (not owned) and collaborators on delas this user owns
+      const sharedDelaRows = this.db.sqlite
         .prepare(
-          `SELECT pm.pane_id
-           FROM pane_members pm
-           JOIN panes p ON p.id = pm.pane_id
+          `SELECT pm.dela_id
+           FROM dela_members pm
+           JOIN delas p ON p.id = pm.dela_id
            WHERE pm.user_id = ? AND p.owner_id != ?`,
         )
-        .all(userId, userId) as unknown as Array<{ pane_id: string }>;
+        .all(userId, userId) as unknown as Array<{ dela_id: string }>;
 
       const ownedCollabRows = this.db.sqlite
         .prepare(
-          `SELECT pm.pane_id, pm.user_id
-           FROM pane_members pm
-           JOIN panes p ON p.id = pm.pane_id
+          `SELECT pm.dela_id, pm.user_id
+           FROM dela_members pm
+           JOIN delas p ON p.id = pm.dela_id
            WHERE p.owner_id = ? AND pm.user_id != ?`,
         )
-        .all(userId, userId) as unknown as Array<{ pane_id: string; user_id: string }>;
+        .all(userId, userId) as unknown as Array<{ dela_id: string; user_id: string }>;
 
-      // 3. Delete panes owned by this user first (cascades their pane_members, canvas_ops, pane_assets, device_sync_state)
-      this.db.sqlite.prepare('DELETE FROM panes WHERE owner_id = ?').run(userId);
+      // 3. Delete delas owned by this user first (cascades their dela_members, canvas_ops, dela_assets, device_sync_state)
+      this.db.sqlite.prepare('DELETE FROM delas WHERE owner_id = ?').run(userId);
 
-      // 4. Reassign `pane_members.added_by`, `pane_assets.added_by`, and `canvas_ops.actor_id`
-      //    on surviving panes owned by OTHER users so surviving collaborators keep intact panes
+      // 4. Reassign `dela_members.added_by`, `dela_assets.added_by`, and `canvas_ops.actor_id`
+      //    on surviving delas owned by OTHER users so surviving collaborators keep intact delas
       //    while erasing all identity links to the deleted user.
       this.db.sqlite
         .prepare(
-          `UPDATE pane_members
-           SET added_by = (SELECT p.owner_id FROM panes p WHERE p.id = pane_members.pane_id)
+          `UPDATE dela_members
+           SET added_by = (SELECT p.owner_id FROM delas p WHERE p.id = dela_members.dela_id)
            WHERE added_by = ?`,
         )
         .run(userId);
       this.db.sqlite
         .prepare(
-          `UPDATE pane_assets
-           SET added_by = (SELECT p.owner_id FROM panes p WHERE p.id = pane_assets.pane_id)
+          `UPDATE dela_assets
+           SET added_by = (SELECT p.owner_id FROM delas p WHERE p.id = dela_assets.dela_id)
            WHERE added_by = ?`,
         )
         .run(userId);
       this.db.sqlite
         .prepare(
           `UPDATE canvas_ops
-           SET actor_id = (SELECT p.owner_id FROM panes p WHERE p.id = canvas_ops.pane_id),
+           SET actor_id = (SELECT p.owner_id FROM delas p WHERE p.id = canvas_ops.dela_id),
                client_op_id = client_op_id || ':del:' || op_id
            WHERE actor_id = ?`,
         )
@@ -292,7 +292,7 @@ export class UserRepository {
         .prepare('DELETE FROM revoked_access_tokens WHERE user_id = ?')
         .run(userId);
       this.db.sqlite
-        .prepare('DELETE FROM pane_members WHERE user_id = ?')
+        .prepare('DELETE FROM dela_members WHERE user_id = ?')
         .run(userId);
       this.db.sqlite
         .prepare('DELETE FROM user_shared_wallpapers WHERE user_id = ?')
@@ -301,22 +301,22 @@ export class UserRepository {
       // pending rows they sent, while anonymizing (`sender_user_id = NULL`) any active 24h
       // temporary wallpapers still displayed on surviving recipients' devices so their auto-revert
       // continues working seamlessly without retaining deleted user PII.
-      // Clear pending device_sync_state rows created by this deleted sender on surviving multi-member panes
-      const pendingSentPanes = this.db.sqlite
+      // Clear pending device_sync_state rows created by this deleted sender on surviving multi-member delas
+      const pendingSentDelas = this.db.sqlite
         .prepare(
-          `SELECT DISTINCT device_id, pane_id
+          `SELECT DISTINCT device_id, dela_id
            FROM temporary_wallpapers
-           WHERE sender_user_id = ? AND status = 'pending' AND pane_id IS NOT NULL`,
+           WHERE sender_user_id = ? AND status = 'pending' AND dela_id IS NOT NULL`,
         )
-        .all(userId) as unknown as Array<{ device_id: string; pane_id: string }>;
-      for (const row of pendingSentPanes) {
+        .all(userId) as unknown as Array<{ device_id: string; dela_id: string }>;
+      for (const row of pendingSentDelas) {
         this.db.sqlite
           .prepare(
             `UPDATE device_sync_state
              SET status = 'synced', updated_at = ?
-             WHERE device_id = ? AND pane_id = ? AND status = 'pending'`,
+             WHERE device_id = ? AND dela_id = ? AND status = 'pending'`,
           )
-          .run(now, row.device_id, row.pane_id);
+          .run(now, row.device_id, row.dela_id);
       }
 
       this.db.sqlite
@@ -334,10 +334,10 @@ export class UserRepository {
         )
         .run(userId);
 
-      // 6. Inspect all assets owned by this user AFTER personal panes & sticky notes are removed.
+      // 6. Inspect all assets owned by this user AFTER personal delas & sticky notes are removed.
       //    - Private avatars are ALWAYS deleted.
-      //    - Non-avatar assets still actively referenced by a surviving Pane owned by another user
-      //      have ownership transferred to that surviving Pane's owner so their content never breaks.
+      //    - Non-avatar assets still actively referenced by a surviving Dela owned by another user
+      //      have ownership transferred to that surviving Dela's owner so their content never breaks.
       //    - All unreferenced assets are deleted and their storage_keys are written atomically to
       //      `pending_file_deletions` for crash-safe physical cleanup.
       const ownedAssets = this.db.sqlite
@@ -355,7 +355,7 @@ export class UserRepository {
         if (asset.kind !== 'avatar') {
           const survivingBgOwner = this.db.sqlite
             .prepare(
-              `SELECT owner_id FROM panes
+              `SELECT owner_id FROM delas
                WHERE background_asset_id = ? AND owner_id != ?
                LIMIT 1`,
             )
@@ -366,8 +366,8 @@ export class UserRepository {
             : (this.db.sqlite
                 .prepare(
                   `SELECT p.owner_id
-                   FROM pane_assets pa
-                   JOIN panes p ON p.id = pa.pane_id
+                   FROM dela_assets pa
+                   JOIN delas p ON p.id = pa.dela_id
                    WHERE pa.asset_id = ? AND p.owner_id != ?
                    LIMIT 1`,
                 )
@@ -380,7 +380,7 @@ export class UserRepository {
                   .prepare(
                     `SELECT p.owner_id
                      FROM canvas_ops co
-                     JOIN panes p ON p.id = co.pane_id
+                     JOIN delas p ON p.id = co.dela_id
                      WHERE p.owner_id != ? AND co.payload_json LIKE ?
                      LIMIT 1`,
                   )
@@ -416,7 +416,7 @@ export class UserRepository {
           }
         }
 
-        // Safe to delete: not referenced by any surviving user's pane or sticky note
+        // Safe to delete: not referenced by any surviving user's dela or sticky note
         this.db.sqlite.prepare('DELETE FROM assets WHERE id = ?').run(asset.id);
 
         const stillReferencedKey = this.db.sqlite
@@ -445,9 +445,9 @@ export class UserRepository {
           ownerUserId: r.owner_user_id,
           granteeUserId: r.grantee_user_id,
         })),
-        sharedPaneIds: sharedPaneRows.map((r) => r.pane_id),
-        ownedPaneCollaborators: ownedCollabRows.map((r) => ({
-          paneId: r.pane_id,
+        sharedDelaIds: sharedDelaRows.map((r) => r.dela_id),
+        ownedDelaCollaborators: ownedCollabRows.map((r) => ({
+          delaId: r.dela_id,
           userId: r.user_id,
         })),
         friendIds: Array.from(new Set(friendPeerRows.map((r) => r.peer_id))),

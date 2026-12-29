@@ -3,21 +3,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 import { isOriginAllowed, isPrivateLanIpv4, loadConfig } from '../src/config.js';
 
-describe('Pane Server — Safe LAN Binding, CORS & WebSocket Origins', () => {
+describe('Dela Server — Safe LAN Binding, CORS & WebSocket Origins', () => {
   let tmpDir: string;
-  let server: BuiltPaneServer;
+  let server: BuiltDelaServer;
   let port: number;
 
   beforeAll(async () => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-lan-test-'));
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-lan-test-'));
     server = await buildApp({
       host: '0.0.0.0',
       port: 0,
       dataDir: tmpDir,
-      dbPath: path.join(tmpDir, 'pane.db'),
+      dbPath: path.join(tmpDir, 'dela.db'),
       uploadsDir: path.join(tmpDir, 'uploads'),
       authRateLimitMax: 200,
     });
@@ -99,7 +99,7 @@ describe('Pane Server — Safe LAN Binding, CORS & WebSocket Origins', () => {
       },
       body: JSON.stringify({
         username: 'lan_user_a',
-        email: 'lan_a@pane.local',
+        email: 'lan_a@dela.local',
         displayName: 'LAN Alice',
         password: 'strongpassword123',
       }),

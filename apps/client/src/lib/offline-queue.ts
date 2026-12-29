@@ -1,7 +1,7 @@
-import { canvasOpInputSchema, type CanvasOpInput } from '@pane/shared';
+import { canvasOpInputSchema, type CanvasOpInput } from '@dela/shared';
 import { readStorage, removeStorage, writeStorage } from './storage.js';
 
-const QUEUE_STORAGE_KEY = 'pane.offline.ops.v1';
+const QUEUE_STORAGE_KEY = 'dela.offline.ops.v1';
 
 type QueueMap = Record<string, CanvasOpInput[]>;
 
@@ -20,18 +20,18 @@ function saveQueueMap(map: QueueMap): void {
   writeStorage(QUEUE_STORAGE_KEY, JSON.stringify(map));
 }
 
-export function getPendingOps(paneId: string): CanvasOpInput[] {
+export function getPendingOps(delaId: string): CanvasOpInput[] {
   const map = loadQueueMap();
-  return map[paneId] ?? [];
+  return map[delaId] ?? [];
 }
 
 export function enqueuePendingOps(
-  paneId: string,
+  delaId: string,
   ops: CanvasOpInput[],
 ): CanvasOpInput[] {
-  if (ops.length === 0) return getPendingOps(paneId);
+  if (ops.length === 0) return getPendingOps(delaId);
   const map = loadQueueMap();
-  const existing = map[paneId] ?? [];
+  const existing = map[delaId] ?? [];
   const seen = new Set(existing.map((o) => o.clientOpId));
   const merged = [...existing];
   for (const op of ops) {
@@ -40,32 +40,32 @@ export function enqueuePendingOps(
       merged.push(op);
     }
   }
-  map[paneId] = merged;
+  map[delaId] = merged;
   saveQueueMap(map);
   return merged;
 }
 
 export function acknowledgePendingOps(
-  paneId: string,
+  delaId: string,
   ackedClientOpIds: string[],
 ): CanvasOpInput[] {
-  if (ackedClientOpIds.length === 0) return getPendingOps(paneId);
+  if (ackedClientOpIds.length === 0) return getPendingOps(delaId);
   const ackSet = new Set(ackedClientOpIds);
   const map = loadQueueMap();
-  const existing = map[paneId] ?? [];
+  const existing = map[delaId] ?? [];
   const remaining = existing.filter((op) => !ackSet.has(op.clientOpId));
   if (remaining.length === 0) {
-    delete map[paneId];
+    delete map[delaId];
   } else {
-    map[paneId] = remaining;
+    map[delaId] = remaining;
   }
   saveQueueMap(map);
   return remaining;
 }
 
-export function clearPendingOps(paneId: string): void {
+export function clearPendingOps(delaId: string): void {
   const map = loadQueueMap();
-  delete map[paneId];
+  delete map[delaId];
   saveQueueMap(map);
 }
 
@@ -74,19 +74,19 @@ export function clearAllPendingOps(): void {
 }
 
 /**
- * Validates queued ops against the canonical @pane/shared schema and removes any
- * corrupted/poisoned entries so a single bad op can never block future saves or Send Pane.
+ * Validates queued ops against the canonical @dela/shared schema and removes any
+ * corrupted/poisoned entries so a single bad op can never block future saves or Send Dela.
  */
-export function pruneInvalidPendingOps(paneId: string): CanvasOpInput[] {
+export function pruneInvalidPendingOps(delaId: string): CanvasOpInput[] {
   const map = loadQueueMap();
-  const existing = map[paneId] ?? [];
+  const existing = map[delaId] ?? [];
   if (existing.length === 0) return [];
   const valid = existing.filter((op) => canvasOpInputSchema.safeParse(op).success);
   if (valid.length !== existing.length) {
     if (valid.length === 0) {
-      delete map[paneId];
+      delete map[delaId];
     } else {
-      map[paneId] = valid;
+      map[delaId] = valid;
     }
     saveQueueMap(map);
   }

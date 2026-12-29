@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const serverEntry = path.resolve(import.meta.dirname, '../apps/server/dist/index.js');
-const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-live-smoke-'));
+const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-live-smoke-'));
 const port = 4399;
 const baseUrl = `http://127.0.0.1:${port}`;
 const baseWsUrl = `ws://127.0.0.1:${port}`;
@@ -18,12 +18,12 @@ function startServer() {
   return spawn(process.execPath, [serverEntry], {
     env: {
       ...process.env,
-      PANE_HOST: '127.0.0.1',
-      PANE_PORT: String(port),
-      PANE_DATA_DIR: tempDir,
-      PANE_DB_PATH: path.join(tempDir, 'pane.db'),
-      PANE_UPLOADS_DIR: path.join(tempDir, 'uploads'),
-      PANE_DISABLE_FCM: 'true',
+      DELA_HOST: '127.0.0.1',
+      DELA_PORT: String(port),
+      DELA_DATA_DIR: tempDir,
+      DELA_DB_PATH: path.join(tempDir, 'dela.db'),
+      DELA_UPLOADS_DIR: path.join(tempDir, 'uploads'),
+      DELA_DISABLE_FCM: 'true',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -40,7 +40,7 @@ async function waitForHealth(timeoutMs = 8000) {
     }
     await new Promise((r) => setTimeout(r, 150));
   }
-  throw new Error('Timed out waiting for Pane server /api/health');
+  throw new Error('Timed out waiting for Dela server /api/health');
 }
 
 async function stopServer(proc) {
@@ -120,7 +120,7 @@ try {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         username: 'live_alice',
-        email: 'alice@pane.local',
+        email: 'alice@dela.local',
         password: 'strongpassword123',
         displayName: 'Live Alice',
         acceptTerms: true,
@@ -134,7 +134,7 @@ try {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         username: 'live_bob',
-        email: 'bob@pane.local',
+        email: 'bob@dela.local',
         password: 'strongpassword123',
         displayName: 'Live Bob',
         acceptTerms: true,
@@ -165,7 +165,7 @@ try {
     headers: bobAuth,
   });
 
-  // Phase 2: Upload real PNG + create shared pane + invite Bob as editor
+  // Phase 2: Upload real PNG + create shared dela + invite Bob as editor
   const form = new FormData();
   form.append('file', new Blob([VALID_1X1_PNG], { type: 'image/png' }), 'wall.png');
   const { asset } = await (
@@ -176,12 +176,12 @@ try {
     })
   ).json();
 
-  const { pane } = await (
-    await fetch(`${baseUrl}/api/panes`, {
+  const { dela } = await (
+    await fetch(`${baseUrl}/api/delas`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...aliceAuth },
       body: JSON.stringify({
-        title: 'Live Shared Pane',
+        title: 'Live Shared Dela',
         kind: 'wallpaper',
         wallpaperTarget: 'desktop',
         aspectRatio: '16:9',
@@ -190,7 +190,7 @@ try {
     })
   ).json();
 
-  await fetch(`${baseUrl}/api/panes/${pane.id}/members`, {
+  await fetch(`${baseUrl}/api/delas/${dela.id}/members`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...aliceAuth },
     body: JSON.stringify({ userId: regBob.user.id, role: 'editor', canChangeWallpaper: false }),
@@ -200,15 +200,15 @@ try {
   const wsAlice = await openLiveWs(regAlice.tokens.accessToken);
   const wsBob = await openLiveWs(regBob.tokens.accessToken);
 
-  wsAlice.ws.send(JSON.stringify({ type: 'join_pane', paneId: pane.id, lastSeq: 0 }));
-  wsBob.ws.send(JSON.stringify({ type: 'join_pane', paneId: pane.id, lastSeq: 0 }));
-  await wsAlice.waitFor((m) => m.type === 'pane_joined');
-  await wsBob.waitFor((m) => m.type === 'pane_joined');
+  wsAlice.ws.send(JSON.stringify({ type: 'join_dela', delaId: dela.id, lastSeq: 0 }));
+  wsBob.ws.send(JSON.stringify({ type: 'join_dela', delaId: dela.id, lastSeq: 0 }));
+  await wsAlice.waitFor((m) => m.type === 'dela_joined');
+  await wsBob.waitFor((m) => m.type === 'dela_joined');
 
   wsAlice.ws.send(
     JSON.stringify({
       type: 'submit_ops',
-      paneId: pane.id,
+      delaId: dela.id,
       ops: [
         {
           opId: 'live-ws-op-1',
@@ -270,19 +270,19 @@ try {
   await waitForHealth();
 
   const restored = await (
-    await fetch(`${baseUrl}/api/panes/${pane.id}`, { headers: bobAuth })
+    await fetch(`${baseUrl}/api/delas/${dela.id}`, { headers: bobAuth })
   ).json();
   const bobNotes = await (
     await fetch(`${baseUrl}/api/sticky-notes`, { headers: bobAuth })
   ).json();
 
-  if (restored.pane.ops.length !== 1 || bobNotes.inbox.length !== 1) {
+  if (restored.dela.ops.length !== 1 || bobNotes.inbox.length !== 1) {
     throw new Error('Restart persistence check failed');
   }
 
   console.log('LIVE SMOKE TEST PASSED (Phases 1 + 2 + 3 Two-User Live WS):', {
-    paneId: restored.pane.id,
-    persistedOps: restored.pane.ops.length,
+    delaId: restored.dela.id,
+    persistedOps: restored.dela.ops.length,
     persistedStickyNotes: bobNotes.inbox.length,
     realtimeTwoClientSyncVerified: true,
     persistedAcrossRestart: true,

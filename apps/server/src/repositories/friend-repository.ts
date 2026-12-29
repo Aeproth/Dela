@@ -10,8 +10,8 @@ import type {
   PublicUserProfile,
   RelationshipStatus,
   UserSearchResult,
-} from '@pane/shared';
-import type { PaneDatabase } from '../db/database.js';
+} from '@dela/shared';
+import type { DelaDatabase } from '../db/database.js';
 
 interface PublicUserRow {
   id: string;
@@ -60,7 +60,7 @@ export function toPublicUserProfile(row: PublicUserRow): PublicUserProfile {
 export class FriendRepository {
   private readonly now: () => number;
 
-  constructor(private readonly db: PaneDatabase, now?: () => number) {
+  constructor(private readonly db: DelaDatabase, now?: () => number) {
     this.now = now ?? (() => Date.now());
   }
 
@@ -273,13 +273,13 @@ export class FriendRepository {
   }
 
   /**
-   * Removes an accepted friendship AND revokes shared pane memberships
+   * Removes an accepted friendship AND revokes shared dela memberships
    * between the two users so removed friends cannot keep editing each other's screens.
    */
   public removeFriend(
     userId: string,
     friendUserId: string,
-  ): { removed: boolean; revokedPaneIdsForFriend: string[]; revokedPaneIdsForUser: string[] } {
+  ): { removed: boolean; revokedDelaIdsForFriend: string[]; revokedDelaIdsForUser: string[] } {
     const pairKey = makePairKey(userId, friendUserId);
 
     return this.db.transaction(() => {
@@ -292,47 +292,47 @@ export class FriendRepository {
       if (!existing) {
         return {
           removed: false,
-          revokedPaneIdsForFriend: [],
-          revokedPaneIdsForUser: [],
+          revokedDelaIdsForFriend: [],
+          revokedDelaIdsForUser: [],
         };
       }
 
       this.db.sqlite.prepare('DELETE FROM friendships WHERE id = ?').run(existing.id);
 
-      const friendPanes = this.db.sqlite
+      const friendDelas = this.db.sqlite
         .prepare(
-          `SELECT pm.pane_id FROM pane_members pm
-           JOIN panes p ON p.id = pm.pane_id
+          `SELECT pm.dela_id FROM dela_members pm
+           JOIN delas p ON p.id = pm.dela_id
            WHERE p.owner_id = ? AND pm.user_id = ?`,
         )
-        .all(userId, friendUserId) as unknown as Array<{ pane_id: string }>;
+        .all(userId, friendUserId) as unknown as Array<{ dela_id: string }>;
 
-      const userPanes = this.db.sqlite
+      const userDelas = this.db.sqlite
         .prepare(
-          `SELECT pm.pane_id FROM pane_members pm
-           JOIN panes p ON p.id = pm.pane_id
+          `SELECT pm.dela_id FROM dela_members pm
+           JOIN delas p ON p.id = pm.dela_id
            WHERE p.owner_id = ? AND pm.user_id = ?`,
         )
-        .all(friendUserId, userId) as unknown as Array<{ pane_id: string }>;
+        .all(friendUserId, userId) as unknown as Array<{ dela_id: string }>;
 
       this.db.sqlite
         .prepare(
-          `DELETE FROM pane_members
-           WHERE user_id = ? AND pane_id IN (SELECT id FROM panes WHERE owner_id = ?)`,
+          `DELETE FROM dela_members
+           WHERE user_id = ? AND dela_id IN (SELECT id FROM delas WHERE owner_id = ?)`,
         )
         .run(friendUserId, userId);
 
       this.db.sqlite
         .prepare(
-          `DELETE FROM pane_members
-           WHERE user_id = ? AND pane_id IN (SELECT id FROM panes WHERE owner_id = ?)`,
+          `DELETE FROM dela_members
+           WHERE user_id = ? AND dela_id IN (SELECT id FROM delas WHERE owner_id = ?)`,
         )
         .run(userId, friendUserId);
 
       return {
         removed: true,
-        revokedPaneIdsForFriend: friendPanes.map((r) => r.pane_id),
-        revokedPaneIdsForUser: userPanes.map((r) => r.pane_id),
+        revokedDelaIdsForFriend: friendDelas.map((r) => r.dela_id),
+        revokedDelaIdsForUser: userDelas.map((r) => r.dela_id),
       };
     });
   }
@@ -343,8 +343,8 @@ export class FriendRepository {
   ):
     | {
         ok: true;
-        revokedPaneIdsForBlocked: string[];
-        revokedPaneIdsForBlocker: string[];
+        revokedDelaIdsForBlocked: string[];
+        revokedDelaIdsForBlocker: string[];
       }
     | { ok: false; code: number; error: string } {
     if (blockerId === blockedId) {
@@ -372,33 +372,33 @@ export class FriendRepository {
         .prepare('DELETE FROM friendships WHERE pair_key = ?')
         .run(pairKey);
 
-      const blockedPanes = this.db.sqlite
+      const blockedDelas = this.db.sqlite
         .prepare(
-          `SELECT pm.pane_id FROM pane_members pm
-           JOIN panes p ON p.id = pm.pane_id
+          `SELECT pm.dela_id FROM dela_members pm
+           JOIN delas p ON p.id = pm.dela_id
            WHERE p.owner_id = ? AND pm.user_id = ?`,
         )
-        .all(blockerId, blockedId) as unknown as Array<{ pane_id: string }>;
+        .all(blockerId, blockedId) as unknown as Array<{ dela_id: string }>;
 
-      const blockerPanes = this.db.sqlite
+      const blockerDelas = this.db.sqlite
         .prepare(
-          `SELECT pm.pane_id FROM pane_members pm
-           JOIN panes p ON p.id = pm.pane_id
+          `SELECT pm.dela_id FROM dela_members pm
+           JOIN delas p ON p.id = pm.dela_id
            WHERE p.owner_id = ? AND pm.user_id = ?`,
         )
-        .all(blockedId, blockerId) as unknown as Array<{ pane_id: string }>;
+        .all(blockedId, blockerId) as unknown as Array<{ dela_id: string }>;
 
       this.db.sqlite
         .prepare(
-          `DELETE FROM pane_members
-           WHERE user_id = ? AND pane_id IN (SELECT id FROM panes WHERE owner_id = ?)`,
+          `DELETE FROM dela_members
+           WHERE user_id = ? AND dela_id IN (SELECT id FROM delas WHERE owner_id = ?)`,
         )
         .run(blockedId, blockerId);
 
       this.db.sqlite
         .prepare(
-          `DELETE FROM pane_members
-           WHERE user_id = ? AND pane_id IN (SELECT id FROM panes WHERE owner_id = ?)`,
+          `DELETE FROM dela_members
+           WHERE user_id = ? AND dela_id IN (SELECT id FROM delas WHERE owner_id = ?)`,
         )
         .run(blockerId, blockedId);
 
@@ -416,8 +416,8 @@ export class FriendRepository {
 
       return {
         ok: true,
-        revokedPaneIdsForBlocked: blockedPanes.map((r) => r.pane_id),
-        revokedPaneIdsForBlocker: blockerPanes.map((r) => r.pane_id),
+        revokedDelaIdsForBlocked: blockedDelas.map((r) => r.dela_id),
+        revokedDelaIdsForBlocker: blockerDelas.map((r) => r.dela_id),
       };
     });
   }
@@ -465,7 +465,7 @@ export class FriendRepository {
     expiresInHours: number,
   ): InviteCodeInfo {
     // 48 bits of CSPRNG entropy (12 hex chars) resists offline/online invite brute-forcing
-    const code = `PANE-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+    const code = `DELA-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
     const now = new Date();
     const expiresAt = new Date(
       now.getTime() + expiresInHours * 3600 * 1000,
@@ -649,13 +649,13 @@ export class FriendRepository {
        WHERE usw.user_id = ?
        LIMIT 1`,
     );
-    // Restrict friend-visible active temporary wallpaper metadata strictly to Panes where the
+    // Restrict friend-visible active temporary wallpaper metadata strictly to Delas where the
     // requesting friend is a member (exact parity with WallpaperLifecycleRepository.resolveLatestActiveWallpaperAsset)
     // so third-party private temporary photos and private solo canvases NEVER leak across unrelated friends.
     const activeTempForRequesterStmt = this.db.sqlite.prepare(
       `SELECT p.background_asset_id AS asset_id, a.sha256, COALESCE(tw.applied_at, tw.updated_at) AS updated_at
        FROM temporary_wallpapers tw
-       JOIN panes p ON p.id = tw.pane_id
+       JOIN delas p ON p.id = tw.dela_id
        JOIN assets a ON a.id = p.background_asset_id
        WHERE tw.recipient_user_id = ?
          AND tw.status = 'applied'
@@ -664,8 +664,8 @@ export class FriendRepository {
          AND (
            a.owner_id = ?
            OR EXISTS (
-             SELECT 1 FROM pane_members pm
-             WHERE pm.pane_id = tw.pane_id AND pm.user_id = ?
+             SELECT 1 FROM dela_members pm
+             WHERE pm.dela_id = tw.dela_id AND pm.user_id = ?
            )
          )
          AND NOT EXISTS (

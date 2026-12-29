@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { UserProfile } from '@pane/shared';
+import type { UserProfile } from '@dela/shared';
 
 const invokeMock = vi.fn();
 const listenMock = vi.fn();
@@ -225,7 +225,7 @@ describe('Self-Audit Client Regressions (C1, H1, H2, H3, H5, M4)', () => {
   });
 
   it('H2: clearLocalAuthSession, deleteAccount, realtimeClient, and useAuthenticatedImage prevent cross-account leaks', async () => {
-    enqueuePendingOps('pane-a-1', [
+    enqueuePendingOps('dela-a-1', [
       {
         opId: 'op-id-a-1',
         clientOpId: 'op-a-1',
@@ -234,28 +234,28 @@ describe('Self-Audit Client Regressions (C1, H1, H2, H3, H5, M4)', () => {
         payload: {},
       },
     ]);
-    sessionStorage.setItem('pane.nav.secondaryStack.v1.user-a', JSON.stringify(['settings']));
-    localStorage.setItem('pane.appliedMarkers.v1:dev-shared-1', JSON.stringify({ 'pane-a-1': 'm1' }));
-    localStorage.setItem('pane.device.id.v1', 'dev-shared-1');
+    sessionStorage.setItem('dela.nav.secondaryStack.v1.user-a', JSON.stringify(['settings']));
+    localStorage.setItem('dela.appliedMarkers.v1:dev-shared-1', JSON.stringify({ 'dela-a-1': 'm1' }));
+    localStorage.setItem('dela.device.id.v1', 'dev-shared-1');
 
     await clearLocalAuthSession();
 
-    expect(getPendingOps('pane-a-1')).toEqual([]);
-    expect(sessionStorage.getItem('pane.nav.secondaryStack.v1.user-a')).toBeNull();
-    expect(localStorage.getItem('pane.appliedMarkers.v1:dev-shared-1')).toBeNull();
+    expect(getPendingOps('dela-a-1')).toEqual([]);
+    expect(sessionStorage.getItem('dela.nav.secondaryStack.v1.user-a')).toBeNull();
+    expect(localStorage.getItem('dela.appliedMarkers.v1:dev-shared-1')).toBeNull();
 
-    // Test deleteAccount clears pane.device.id.v1 as well
+    // Test deleteAccount clears dela.device.id.v1 as well
     await persistAuthTokens({
       accessToken: 'acc.delete.token',
       refreshToken: 'rt_delete_1111111',
       expiresInSeconds: 900,
     });
-    localStorage.setItem('pane.device.id.v1', 'dev-delete-1');
+    localStorage.setItem('dela.device.id.v1', 'dev-delete-1');
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       new Response(JSON.stringify({ deleted: true, deletedAssets: 0 }), { status: 200 }),
     );
     await api.deleteAccount('secret123');
-    expect(localStorage.getItem('pane.device.id.v1')).toBeNull();
+    expect(localStorage.getItem('dela.device.id.v1')).toBeNull();
 
     // Test useAuthenticatedImage drops in-flight Account A blob when cache is cleared mid-fetch
     const blobDeferred: { resolve: ((b: Blob) => void) | null } = { resolve: null };
@@ -319,7 +319,7 @@ describe('Self-Audit Client Regressions (C1, H1, H2, H3, H5, M4)', () => {
 
   it('M4 & H3: BackgroundSyncManager cleans up late Tauri listeners on stop() and deduplicates in-flight reverts', async () => {
     setTauriMode(true);
-    localStorage.setItem('pane.device.id.v1', 'dev-win-sync-0001');
+    localStorage.setItem('dela.device.id.v1', 'dev-win-sync-0001');
 
     const unsubTraySpy = vi.fn();
     const listenDeferred: { resolve: ((fn: () => void) => void) | null } = { resolve: null };
@@ -356,9 +356,9 @@ describe('Self-Audit Client Regressions (C1, H1, H2, H3, H5, M4)', () => {
     vi.spyOn(api, 'listActiveTemporaryWallpapers').mockResolvedValue([
       {
         id: 'temp-dedup-1',
-        paneId: 'pane-1',
-        paneTitle: 'Shared',
-        paneSeq: 2,
+        delaId: 'dela-1',
+        delaTitle: 'Shared',
+        delaSeq: 2,
         senderUserId: USER_B.id,
         recipientUserId: USER_A.id,
         deviceId: 'dev-win-sync-0001',
@@ -407,7 +407,7 @@ describe('Self-Audit Client Regressions (C1, H1, H2, H3, H5, M4)', () => {
 
   it('Native Tauri logout_native_session handles revocation without duplicate WebView fetch', async () => {
     setTauriMode(true);
-    localStorage.setItem('pane.device.id.v1', 'dev-win-native-logout');
+    localStorage.setItem('dela.device.id.v1', 'dev-win-native-logout');
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === 'load_secure_auth_tokens') {
         return {
@@ -464,7 +464,7 @@ describe('Self-Audit Client Regressions (C1, H1, H2, H3, H5, M4)', () => {
 
     // Open server config & try changing server while stale tokens exist -> triggers error alert
     fireEvent.click(screen.getByRole('button', { name: /Server:/i }));
-    const urlInput = screen.getByLabelText(/Pane Server URL/i);
+    const urlInput = screen.getByLabelText(/Dela Server URL/i);
     fireEvent.change(urlInput, { target: { value: 'https://other.example.test' } });
     fireEvent.click(screen.getByRole('button', { name: /Save Server/i }));
 

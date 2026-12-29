@@ -59,10 +59,10 @@ export interface ServerConfig {
   assetUploadWindowMs: number;
   avatarUploadRateLimitMax: number;
   avatarUploadRateLimitWindowMs: number;
-  sendPaneBurstMax: number;
-  sendPaneBurstWindowMs: number;
-  sendPaneWindowMax: number;
-  sendPaneWindowMs: number;
+  sendDelaBurstMax: number;
+  sendDelaBurstWindowMs: number;
+  sendDelaWindowMax: number;
+  sendDelaWindowMs: number;
 }
 
 const IPV4_SEGMENT_RE = /^(0|[1-9]\d{0,2})$/;
@@ -125,11 +125,11 @@ export function parseAllowedLanOriginPorts(raw: string | undefined): number[] {
     const cleaned = token.trim();
     if (!cleaned) continue;
     if (!/^\d{1,5}$/.test(cleaned)) {
-      throw new Error(`Invalid PANE_LAN_ORIGIN_PORTS entry: '${cleaned}'`);
+      throw new Error(`Invalid DELA_LAN_ORIGIN_PORTS entry: '${cleaned}'`);
     }
     const port = Number.parseInt(cleaned, 10);
     if (port < 1 || port > 65535) {
-      throw new Error(`Out-of-range PANE_LAN_ORIGIN_PORTS entry: '${cleaned}'`);
+      throw new Error(`Out-of-range DELA_LAN_ORIGIN_PORTS entry: '${cleaned}'`);
     }
     ports.push(port);
   }
@@ -207,7 +207,7 @@ export function isOriginAllowed(
 }
 
 function loadOrCreateJwtSecret(dataDir: string): string {
-  const envSecret = process.env.PANE_JWT_SECRET?.trim();
+  const envSecret = process.env.DELA_JWT_SECRET?.trim();
   if (envSecret && envSecret.length >= 32) {
     return envSecret;
   }
@@ -226,13 +226,13 @@ function loadOrCreateJwtSecret(dataDir: string): string {
   return generated;
 }
 
-export const PROD_FIREBASE_PROJECT_ID = 'pane-3e545';
+export const PROD_FIREBASE_PROJECT_ID = 'dela-3e545';
 
 /**
- * Fail-closed isolation guardrails for isolated test servers (`PANE_TEST_MODE=true` or port 4100):
+ * Fail-closed isolation guardrails for isolated test servers (`DELA_TEST_MODE=true` or port 4100):
  * - Refuses to start if `dbPath` or `dataDir` overlaps production `apps/server/data`.
- * - Refuses to start if FCM credentials point to production Firebase (`pane-3e545`).
- * - Refuses to start if FCM is configured in test mode without an explicit `PANE_ALLOWED_FCM_PROJECT_IDS` allowlist match.
+ * - Refuses to start if FCM credentials point to production Firebase (`dela-3e545`).
+ * - Refuses to start if FCM is configured in test mode without an explicit `DELA_ALLOWED_FCM_PROJECT_IDS` allowlist match.
  */
 export function assertTestEnvironmentSafety(
   config: Pick<
@@ -294,7 +294,7 @@ export function assertTestEnvironmentSafety(
       !config.allowedFcmProjectIds.includes(resolvedFcmProjectId)
     ) {
       throw new Error(
-        `SAFETY GUARD: Test-mode FCM project '${resolvedFcmProjectId}' is not in PANE_ALLOWED_FCM_PROJECT_IDS allowlist.`,
+        `SAFETY GUARD: Test-mode FCM project '${resolvedFcmProjectId}' is not in DELA_ALLOWED_FCM_PROJECT_IDS allowlist.`,
       );
     }
   }
@@ -303,32 +303,32 @@ export function assertTestEnvironmentSafety(
 export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig {
   const dataDir =
     overrides.dataDir ??
-    process.env.PANE_DATA_DIR ??
+    process.env.DELA_DATA_DIR ??
     path.resolve(process.cwd(), 'data');
 
   const dbPath =
     overrides.dbPath ??
-    process.env.PANE_DB_PATH ??
-    path.join(dataDir, 'pane.db');
+    process.env.DELA_DB_PATH ??
+    path.join(dataDir, 'dela.db');
 
   const uploadsDir =
     overrides.uploadsDir ??
-    process.env.PANE_UPLOADS_DIR ??
+    process.env.DELA_UPLOADS_DIR ??
     path.join(dataDir, 'uploads');
 
   const isProduction =
     overrides.isProduction ??
     (process.env.NODE_ENV?.trim().toLowerCase() === 'production');
 
-  const resolvedPort = overrides.port ?? Number(process.env.PANE_PORT ?? 4000);
-  const envTestModeRaw = process.env.PANE_TEST_MODE?.trim().toLowerCase();
+  const resolvedPort = overrides.port ?? Number(process.env.DELA_PORT ?? 4000);
+  const envTestModeRaw = process.env.DELA_TEST_MODE?.trim().toLowerCase();
   const isTestMode =
     overrides.isTestMode ??
     (envTestModeRaw === 'true' || envTestModeRaw === '1' || resolvedPort === 4100);
   const allowedFcmProjectIds =
     overrides.allowedFcmProjectIds ??
-    (process.env.PANE_ALLOWED_FCM_PROJECT_IDS
-      ? process.env.PANE_ALLOWED_FCM_PROJECT_IDS.split(',')
+    (process.env.DELA_ALLOWED_FCM_PROJECT_IDS
+      ? process.env.DELA_ALLOWED_FCM_PROJECT_IDS.split(',')
           .map((s) => s.trim())
           .filter(Boolean)
       : []);
@@ -337,11 +337,11 @@ export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig 
     ? [...TAURI_ORIGINS]
     : [...DEV_LOCAL_ORIGINS, ...TAURI_ORIGINS];
 
-  const envOrigins = process.env.PANE_CORS_ORIGINS
-    ? parseExplicitCorsOrigins(process.env.PANE_CORS_ORIGINS.split(','))
+  const envOrigins = process.env.DELA_CORS_ORIGINS
+    ? parseExplicitCorsOrigins(process.env.DELA_CORS_ORIGINS.split(','))
     : [];
 
-  const envAllowLanRaw = process.env.PANE_ALLOW_LAN_ORIGINS?.trim().toLowerCase();
+  const envAllowLanRaw = process.env.DELA_ALLOW_LAN_ORIGINS?.trim().toLowerCase();
   const envAllowLan =
     envAllowLanRaw === undefined || envAllowLanRaw === ''
       ? !isProduction
@@ -350,10 +350,10 @@ export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig 
   const allowPrivateLanOrigins = overrides.allowPrivateLanOrigins ?? envAllowLan;
   const allowedLanOriginPorts =
     overrides.allowedLanOriginPorts ??
-    parseAllowedLanOriginPorts(process.env.PANE_LAN_ORIGIN_PORTS);
+    parseAllowedLanOriginPorts(process.env.DELA_LAN_ORIGIN_PORTS);
 
-  const parsedHstsEnv = process.env.PANE_HSTS_MAX_AGE_SECONDS
-    ? Number(process.env.PANE_HSTS_MAX_AGE_SECONDS)
+  const parsedHstsEnv = process.env.DELA_HSTS_MAX_AGE_SECONDS
+    ? Number(process.env.DELA_HSTS_MAX_AGE_SECONDS)
     : Number.NaN;
   const defaultHstsMaxAge =
     Number.isFinite(parsedHstsEnv) && parsedHstsEnv >= 0
@@ -363,14 +363,14 @@ export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig 
   const rawTrustProxy: TrustProxyConfigInput =
     overrides.trustProxy !== undefined
       ? overrides.trustProxy
-      : (process.env.PANE_TRUST_PROXY ?? false);
+      : (process.env.DELA_TRUST_PROXY ?? false);
   const trustedProxies =
     overrides.trustedProxies !== undefined
       ? parseTrustedProxyList(overrides.trustedProxies)
       : parseTrustedProxyList(rawTrustProxy);
 
-  const parsedHopsEnv = process.env.PANE_TRUST_PROXY_HOPS
-    ? Number(process.env.PANE_TRUST_PROXY_HOPS)
+  const parsedHopsEnv = process.env.DELA_TRUST_PROXY_HOPS
+    ? Number(process.env.DELA_TRUST_PROXY_HOPS)
     : Number.NaN;
   const defaultTrustProxyHops =
     Number.isFinite(parsedHopsEnv) && parsedHopsEnv >= 1 && parsedHopsEnv <= 5
@@ -381,8 +381,8 @@ export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig 
       ? Math.max(1, Math.min(5, Math.floor(overrides.trustProxyHops)))
       : defaultTrustProxyHops;
 
-  const parsedQuotaEnv = process.env.PANE_USER_STORAGE_QUOTA_BYTES
-    ? Number(process.env.PANE_USER_STORAGE_QUOTA_BYTES)
+  const parsedQuotaEnv = process.env.DELA_USER_STORAGE_QUOTA_BYTES
+    ? Number(process.env.DELA_USER_STORAGE_QUOTA_BYTES)
     : Number.NaN;
   const defaultUserStorageQuotaBytes =
     Number.isFinite(parsedQuotaEnv) && parsedQuotaEnv >= 1024
@@ -410,7 +410,7 @@ export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig 
     isProduction,
     isTestMode,
     allowedFcmProjectIds,
-    host: overrides.host ?? process.env.PANE_HOST ?? '0.0.0.0',
+    host: overrides.host ?? process.env.DELA_HOST ?? '0.0.0.0',
     port: resolvedPort,
     dataDir,
     dbPath,
@@ -459,9 +459,9 @@ export function loadConfig(overrides: Partial<ServerConfig> = {}): ServerConfig 
     avatarUploadRateLimitMax: overrides.avatarUploadRateLimitMax ?? 5,
     avatarUploadRateLimitWindowMs:
       overrides.avatarUploadRateLimitWindowMs ?? 15 * 60_000,
-    sendPaneBurstMax: overrides.sendPaneBurstMax ?? 6,
-    sendPaneBurstWindowMs: overrides.sendPaneBurstWindowMs ?? 60_000,
-    sendPaneWindowMax: overrides.sendPaneWindowMax ?? 30,
-    sendPaneWindowMs: overrides.sendPaneWindowMs ?? 15 * 60_000,
+    sendDelaBurstMax: overrides.sendDelaBurstMax ?? 6,
+    sendDelaBurstWindowMs: overrides.sendDelaBurstWindowMs ?? 60_000,
+    sendDelaWindowMax: overrides.sendDelaWindowMax ?? 30,
+    sendDelaWindowMs: overrides.sendDelaWindowMs ?? 15 * 60_000,
   };
 }

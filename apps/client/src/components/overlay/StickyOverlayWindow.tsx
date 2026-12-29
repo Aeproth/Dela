@@ -8,7 +8,7 @@ import {
   PinOff,
   X,
 } from 'lucide-react';
-import type { StickyNoteRecord, StrokeObject } from '@pane/shared';
+import type { StickyNoteRecord, StrokeObject } from '@dela/shared';
 import {
   api,
   initializeAuthTokenStore,
@@ -20,7 +20,7 @@ import {
   getNativeConfig,
   hideStickyOverlay,
   isTauriRuntime,
-  openMainToPane,
+  openMainToDela,
   updateNativeConfig,
 } from '../../lib/platform.js';
 
@@ -151,7 +151,7 @@ export function StickyOverlayWindow() {
     let unlistenReset: (() => void) | undefined;
     if (isTauriRuntime()) {
       void import('@tauri-apps/api/event').then(async ({ listen }) => {
-        unlistenNote = await listen<string>('pane:sticky-overlay-note', (ev) => {
+        unlistenNote = await listen<string>('dela:sticky-overlay-note', (ev) => {
           try {
             const incoming = JSON.parse(ev.payload) as StickyNoteRecord;
             setNotes((prev) => [
@@ -164,10 +164,10 @@ export function StickyOverlayWindow() {
             void loadNotes();
           }
         });
-        unlistenChanged = await listen('pane:sticky-notes-changed', () => {
+        unlistenChanged = await listen('dela:sticky-notes-changed', () => {
           void loadNotes();
         });
-        unlistenReset = await listen('pane:sticky-overlay-reset', () => {
+        unlistenReset = await listen('dela:sticky-overlay-reset', () => {
           setNotes([]);
           setIndex(0);
           setActionError(null);
@@ -209,7 +209,7 @@ export function StickyOverlayWindow() {
       await clearLatestOverlayNote();
       if (isTauriRuntime()) {
         void import('@tauri-apps/api/event')
-          .then(({ emit }) => emit('pane:sticky-notes-changed', { noteId: current.id }))
+          .then(({ emit }) => emit('dela:sticky-notes-changed', { noteId: current.id }))
           .catch(() => {});
       }
       const remaining = notes.filter((n) => n.id !== current.id);
@@ -229,8 +229,8 @@ export function StickyOverlayWindow() {
     }
   }
 
-  async function handleOpenPane() {
-    await openMainToPane(current?.paneId ?? null);
+  async function handleOpenDela() {
+    await openMainToDela(current?.delaId ?? null);
   }
 
   const themeClass = current
@@ -272,7 +272,7 @@ export function StickyOverlayWindow() {
           }}
         >
           <div data-tauri-drag-region style={{ fontSize: 12, fontWeight: 700 }}>
-            {current ? `From ${current.sender.displayName}` : 'Pane Sticky Note'}
+            {current ? `From ${current.sender.displayName}` : 'Dela Sticky Note'}
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -399,17 +399,17 @@ export function StickyOverlayWindow() {
         >
           <button
             type="button"
-            className="pane-button pane-button--secondary"
+            className="dela-button dela-button--secondary"
             style={{ height: 32, padding: '0 12px', fontSize: 12 }}
-            onClick={() => void handleOpenPane()}
+            onClick={() => void handleOpenDela()}
           >
-            <ExternalLink size={13} /> {current?.paneId ? 'Open Pane' : 'Open App'}
+            <ExternalLink size={13} /> {current?.delaId ? 'Open Dela' : 'Open App'}
           </button>
 
           {current && !current.isRead && (
             <button
               type="button"
-              className="pane-button pane-button--primary"
+              className="dela-button dela-button--primary"
               style={{ height: 32, padding: '0 12px', fontSize: 12 }}
               disabled={busy}
               onClick={() => void handleMarkRead()}

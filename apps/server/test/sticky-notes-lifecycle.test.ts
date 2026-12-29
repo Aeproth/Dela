@@ -3,9 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 
-const servers: BuiltPaneServer[] = [];
+const servers: BuiltDelaServer[] = [];
 const tempDirs: string[] = [];
 
 afterEach(async () => {
@@ -19,11 +19,11 @@ afterEach(async () => {
 });
 
 async function createServer() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-sticky-life-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-sticky-life-'));
   tempDirs.push(dir);
   const server = await buildApp({
     dataDir: dir,
-    dbPath: path.join(dir, 'pane.db'),
+    dbPath: path.join(dir, 'dela.db'),
     uploadsDir: path.join(dir, 'uploads'),
     jwtSecret: 'sticky-lifecycle-secret-0123456789abcdef',
   });
@@ -34,7 +34,7 @@ async function createServer() {
   return { server, port };
 }
 
-async function reg(server: BuiltPaneServer, username: string) {
+async function reg(server: BuiltDelaServer, username: string) {
   const res = await server.app.inject({
     method: 'POST',
     url: '/api/auth/register',

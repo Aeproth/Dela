@@ -8,8 +8,8 @@ import type {
   StickyCanvasObject,
   SurfaceRenderDocument,
   WsServerMessage,
-} from '@pane/shared';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+} from '@dela/shared';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 
 const VALID_1X1_PNG = Buffer.from(
   '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360606060000000050001a5f645400000000049454e44ae426082',
@@ -22,7 +22,7 @@ interface AuthPayload {
 }
 
 function buildMultipartPng(filename: string) {
-  const boundary = '----PanePhaseBBoundary';
+  const boundary = '----DelaPhaseBBoundary';
   const head = Buffer.from(
     `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: image/png\r\n\r\n`,
   );
@@ -77,21 +77,21 @@ function connectWs(port: number, token: string) {
   });
 }
 
-describe('Pane Server — Phase B: Independent Sticky Notes, Image Objects & Surface Render Spec', () => {
+describe('Dela Server — Phase B: Independent Sticky Notes, Image Objects & Surface Render Spec', () => {
   let tmpDir: string;
-  let server: BuiltPaneServer;
+  let server: BuiltDelaServer;
   let port: number;
   let alice: AuthPayload;
   let bob: AuthPayload;
   let carol: AuthPayload;
 
   beforeAll(async () => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-phase-b-'));
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-phase-b-'));
     server = await buildApp({
       host: '127.0.0.1',
       port: 0,
       dataDir: tmpDir,
-      dbPath: path.join(tmpDir, 'pane.db'),
+      dbPath: path.join(tmpDir, 'dela.db'),
       uploadsDir: path.join(tmpDir, 'uploads'),
       authRateLimitMax: 200,
     });
@@ -106,7 +106,7 @@ describe('Pane Server — Phase B: Independent Sticky Notes, Image Objects & Sur
         url: '/api/auth/register',
         payload: {
           username,
-          email: `${username}@pane.local`,
+          email: `${username}@dela.local`,
           password: 'strongpassword123',
           displayName: username,
         },
@@ -160,10 +160,10 @@ describe('Pane Server — Phase B: Independent Sticky Notes, Image Objects & Sur
       'secret.png',
     );
 
-    // Create shared 9:16 Pane with background + invite Bob as editor
-    const paneRes = await server.app.inject({
+    // Create shared 9:16 Dela with background + invite Bob as editor
+    const delaRes = await server.app.inject({
       method: 'POST',
-      url: '/api/panes',
+      url: '/api/delas',
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: {
         title: 'Living Surface',
@@ -173,20 +173,20 @@ describe('Pane Server — Phase B: Independent Sticky Notes, Image Objects & Sur
         backgroundAssetId: bgAssetId,
       },
     });
-    expect(paneRes.statusCode).toBe(201);
-    const { pane } = paneRes.json() as { pane: { id: string } };
+    expect(delaRes.statusCode).toBe(201);
+    const { dela } = delaRes.json() as { dela: { id: string } };
 
     await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${pane.id}/members`,
+      url: `/api/delas/${dela.id}/members`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: { userId: bob.user.id, role: 'editor', canChangeWallpaper: true },
     });
 
-    // Security: Bob CANNOT inject Carol's private unshared asset onto the Pane
+    // Security: Bob CANNOT inject Carol's private unshared asset onto the Dela
     const stealAttempt = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${pane.id}/ops`,
+      url: `/api/delas/${dela.id}/ops`,
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
       payload: {
         ops: [
@@ -291,7 +291,7 @@ describe('Pane Server — Phase B: Independent Sticky Notes, Image Objects & Sur
 
     const addRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${pane.id}/ops`,
+      url: `/api/delas/${dela.id}/ops`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: {
         ops: [
@@ -339,15 +339,15 @@ describe('Pane Server — Phase B: Independent Sticky Notes, Image Objects & Sur
     // Bob moves, resizes, rotates & edits ONLY sticky-a over live WebSocket without affecting sticky-b or photo-obj-1
     const wsAlice = await connectWs(port, alice.tokens.accessToken);
     const wsBob = await connectWs(port, bob.tokens.accessToken);
-    wsAlice.ws.send(JSON.stringify({ type: 'join_pane', paneId: pane.id, lastSeq: 0 }));
-    wsBob.ws.send(JSON.stringify({ type: 'join_pane', paneId: pane.id, lastSeq: 0 }));
-    await wsAlice.waitFor((m) => m.type === 'pane_joined');
-    await wsBob.waitFor((m) => m.type === 'pane_joined');
+    wsAlice.ws.send(JSON.stringify({ type: 'join_dela', delaId: dela.id, lastSeq: 0 }));
+    wsBob.ws.send(JSON.stringify({ type: 'join_dela', delaId: dela.id, lastSeq: 0 }));
+    await wsAlice.waitFor((m) => m.type === 'dela_joined');
+    await wsBob.waitFor((m) => m.type === 'dela_joined');
 
     wsBob.ws.send(
       JSON.stringify({
         type: 'submit_ops',
-        paneId: pane.id,
+        delaId: dela.id,
         ops: [
           {
             opId: 'op-bob-edit-sa',
@@ -382,7 +382,7 @@ describe('Pane Server — Phase B: Independent Sticky Notes, Image Objects & Sur
     // Canonical surface endpoint for android_wallpaper vs android_sticky_widget
     const wallRes = await server.app.inject({
       method: 'GET',
-      url: `/api/panes/${pane.id}/surface?target=android_wallpaper`,
+      url: `/api/delas/${dela.id}/surface?target=android_wallpaper`,
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
     });
     expect(wallRes.statusCode).toBe(200);
@@ -407,7 +407,7 @@ describe('Pane Server — Phase B: Independent Sticky Notes, Image Objects & Sur
 
     const widgetRes = await server.app.inject({
       method: 'GET',
-      url: `/api/panes/${pane.id}/surface?target=android_sticky_widget`,
+      url: `/api/delas/${dela.id}/surface?target=android_sticky_widget`,
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
     });
     expect(widgetRes.statusCode).toBe(200);

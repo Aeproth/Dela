@@ -11,9 +11,9 @@ import type {
   DeviceRecord,
   FriendRecord,
   FriendWallpaperPermissionStatus,
-  PaneSummary,
+  DelaSummary,
   PlatformCapabilities,
-} from '@pane/shared';
+} from '@dela/shared';
 import { api, ApiError } from '../../lib/api.js';
 import {
   buildLocalDeviceRegistrationPayload,
@@ -25,7 +25,7 @@ import { UserAvatar } from '../common/UserAvatar.js';
 
 interface TrustedDevicesSectionProps {
   capabilities: PlatformCapabilities | null;
-  panes: PaneSummary[];
+  delas: DelaSummary[];
 }
 
 function platformLabel(platform: string): string {
@@ -47,9 +47,9 @@ function platformLabel(platform: string): string {
 
 export function TrustedDevicesSection({
   capabilities,
-  panes,
+  delas,
 }: TrustedDevicesSectionProps) {
-  void panes;
+  void delas;
   const localDeviceId = getExistingLocalDeviceId();
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
   const [friends, setFriends] = useState<FriendRecord[]>([]);
@@ -189,7 +189,7 @@ export function TrustedDevicesSection({
 
   return (
     <section
-      className="pane-card profile-section"
+      className="dela-card profile-section"
       aria-label="Trusted Devices and Remote Screen Permissions"
     >
       <div
@@ -207,7 +207,7 @@ export function TrustedDevicesSection({
         </h3>
         <button
           type="button"
-          className="pane-button pane-button--secondary"
+          className="dela-button dela-button--secondary"
           style={{ height: 32, fontSize: 12, padding: '0 12px' }}
           disabled={busy}
           onClick={() => void handleRegisterCurrentDevice()}
@@ -224,12 +224,12 @@ export function TrustedDevicesSection({
 
       {statusNotice && (
         <div
-          className={`pane-alert ${
+          className={`dela-alert ${
             statusNotice.kind === 'error'
-              ? 'pane-alert--error'
+              ? 'dela-alert--error'
               : statusNotice.kind === 'success'
-                ? 'pane-alert--success'
-                : 'pane-alert--info'
+                ? 'dela-alert--success'
+                : 'dela-alert--info'
           }`}
           role="status"
           style={{ marginBottom: 14 }}
@@ -286,10 +286,10 @@ export function TrustedDevicesSection({
                       <span
                         className={
                           status === 'active'
-                            ? 'pane-badge pane-badge--green'
+                            ? 'dela-badge dela-badge--green'
                             : status === 'paused'
-                              ? 'pane-badge pane-badge--amber'
-                              : 'pane-badge pane-badge--neutral'
+                              ? 'dela-badge dela-badge--amber'
+                              : 'dela-badge dela-badge--neutral'
                         }
                       >
                         {status === 'active'
@@ -304,7 +304,7 @@ export function TrustedDevicesSection({
                       {status === 'active' ? (
                         <button
                           type="button"
-                          className="pane-button pane-button--secondary"
+                          className="dela-button dela-button--secondary"
                           style={{ height: 30, fontSize: 12, padding: '0 10px' }}
                           disabled={busy}
                           onClick={() =>
@@ -316,7 +316,7 @@ export function TrustedDevicesSection({
                       ) : (
                         <button
                           type="button"
-                          className="pane-button pane-button--primary"
+                          className="dela-button dela-button--primary"
                           style={{ height: 30, fontSize: 12, padding: '0 10px' }}
                           disabled={busy}
                           onClick={() =>
@@ -331,7 +331,7 @@ export function TrustedDevicesSection({
                       {status !== 'revoked' && (
                         <button
                           type="button"
-                          className="pane-button pane-button--ghost"
+                          className="dela-button dela-button--ghost"
                           style={{ height: 30, fontSize: 12, padding: '0 10px' }}
                           disabled={busy}
                           onClick={() =>
@@ -344,7 +344,7 @@ export function TrustedDevicesSection({
 
                       <button
                         type="button"
-                        className="pane-button pane-button--danger"
+                        className="dela-button dela-button--danger"
                         style={{ height: 30, fontSize: 12, padding: '0 10px', marginLeft: 'auto' }}
                         disabled={busy}
                         onClick={() => void handleRemoveFriend(friend)}
@@ -371,7 +371,7 @@ export function TrustedDevicesSection({
                 <div>
                   <div style={{ fontWeight: 500 }}>
                     {device.deviceName}{' '}
-                    <span className="pane-badge pane-badge--neutral">
+                    <span className="dela-badge dela-badge--neutral">
                       {platformLabel(device.platform)}
                     </span>
                   </div>
@@ -387,19 +387,19 @@ export function TrustedDevicesSection({
                     <span
                       className={
                         device.isOnline
-                          ? 'pane-badge pane-badge--green'
-                          : 'pane-badge pane-badge--neutral'
+                          ? 'dela-badge dela-badge--green'
+                          : 'dela-badge dela-badge--neutral'
                       }
                     >
                       {device.isOnline ? 'Online' : 'Offline'}
                     </span>
                   )}
                   {device.id === localDeviceId && (
-                    <span className="pane-badge pane-badge--blue">This device</span>
+                    <span className="dela-badge dela-badge--blue">This device</span>
                   )}
                   <button
                     type="button"
-                    className="pane-button pane-button--ghost"
+                    className="dela-button dela-button--ghost"
                     style={{ height: 28, fontSize: 11, padding: '0 8px' }}
                     disabled={busy}
                     onClick={() => void handleRemoveDevice(device)}

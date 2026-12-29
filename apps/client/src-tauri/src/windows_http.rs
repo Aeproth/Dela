@@ -29,7 +29,7 @@ use windows::Win32::System::Threading::{
 const SYNCHRONIZE_RIGHT: u32 = 0x0010_0000;
 
 const MAX_RESPONSE_BYTES: usize = 24 * 1024 * 1024; // 24 MiB safety cap
-const USER_AGENT: &str = "PaneDesktopAgent/0.1";
+const USER_AGENT: &str = "DelaDesktopAgent/0.1";
 
 fn to_wide_null(s: &str) -> Vec<u16> {
     OsStr::new(s)
@@ -551,7 +551,7 @@ mod tests {
 
     #[test]
     fn named_mutex_supports_single_instance_and_reacquisition_after_drop() {
-        let name = format!("Local\\PaneUnitTestMutex_{}", std::process::id());
+        let name = format!("Local\\DelaUnitTestMutex_{}", std::process::id());
         let first = WindowsNamedMutexGuard::try_acquire_single_instance(&name)
             .expect("create mutex")
             .expect("first holder must acquire");

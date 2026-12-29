@@ -3,9 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 
-const servers: BuiltPaneServer[] = [];
+const servers: BuiltDelaServer[] = [];
 const tempDirs: string[] = [];
 
 afterEach(async () => {
@@ -34,14 +34,14 @@ interface RecordedFcmCall {
 
 async function createServerWithMockFcm() {
   const fcmCalls: RecordedFcmCall[] = [];
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-s2f-sticky-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-s2f-sticky-'));
   tempDirs.push(dir);
 
   const mockFetch: typeof fetch = async (input, init) => {
     const url = String(input);
     const parsed = JSON.parse(String(init?.body ?? '{}'));
     fcmCalls.push({ url, body: parsed });
-    return new Response(JSON.stringify({ name: 'projects/pane-test/messages/m1' }), {
+    return new Response(JSON.stringify({ name: 'projects/dela-test/messages/m1' }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
     });
@@ -51,11 +51,11 @@ async function createServerWithMockFcm() {
     host: '127.0.0.1',
     port: 0,
     dataDir: dir,
-    dbPath: path.join(dir, 'pane.db'),
+    dbPath: path.join(dir, 'dela.db'),
     uploadsDir: path.join(dir, 'uploads'),
     authRateLimitMax: 200,
     fcmAuth: {
-      projectId: 'pane-test-proj',
+      projectId: 'dela-test-proj',
       staticAccessToken: 'test-fcm-bearer',
       fetchImpl: mockFetch,
     },
@@ -68,7 +68,7 @@ async function createServerWithMockFcm() {
 }
 
 async function registerUser(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   username: string,
   displayName: string,
 ) {
@@ -77,7 +77,7 @@ async function registerUser(
     url: '/api/auth/register',
     payload: {
       username,
-      email: `${username}@pane.test`,
+      email: `${username}@dela.test`,
       password: 'strongpassword123',
       displayName,
     },
@@ -90,7 +90,7 @@ async function registerUser(
 }
 
 async function makeFriends(
-  server: BuiltPaneServer,
+  server: BuiltDelaServer,
   tokenA: string,
   userIdB: string,
   tokenB: string,
@@ -167,7 +167,7 @@ function connectWs(port: number, token: string, deviceId?: string): Promise<{
 }
 
 describe('Personal Canvas Send to Friend & Sticky Note Cross-Network FCM', () => {
-  it('sends a separate copy from personal canvas via existing Send Pane & FCM while keeping personal canvas strictly private and enforcing trust grants', async () => {
+  it('sends a separate copy from personal canvas via existing Send Dela & FCM while keeping personal canvas strictly private and enforcing trust grants', async () => {
     const { server, fcmCalls } = await createServerWithMockFcm();
     const alice = await registerUser(server, 'alice_p', 'Alice');
     const bob = await registerUser(server, 'bob_p', 'Bob');
@@ -196,15 +196,15 @@ describe('Personal Canvas Send to Friend & Sticky Note Cross-Network FCM', () =>
     // Alice opens her private personal canvas and places a sticky note + ZWJ emoji
     const personalRes = await server.app.inject({
       method: 'POST',
-      url: '/api/panes/personal',
+      url: '/api/delas/personal',
       headers: { Authorization: `Bearer ${alice.tokens.accessToken}` },
     });
     expect(personalRes.statusCode).toBe(200);
-    const personalPane = (personalRes.json() as { pane: { id: string } }).pane;
+    const personalDela = (personalRes.json() as { dela: { id: string } }).dela;
 
     const opsRes = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${personalPane.id}/ops`,
+      url: `/api/delas/${personalDela.id}/ops`,
       headers: { Authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: {
         ops: [
@@ -265,7 +265,7 @@ describe('Personal Canvas Send to Friend & Sticky Note Cross-Network FCM', () =>
     // Non-friend Eve is strictly rejected with 403
     const nonFriendSend = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${personalPane.id}/send`,
+      url: `/api/delas/${personalDela.id}/send`,
       headers: { Authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: { recipientUserId: eve.user.id },
     });
@@ -276,7 +276,7 @@ describe('Personal Canvas Send to Friend & Sticky Note Cross-Network FCM', () =>
     fcmCalls.length = 0;
     const secondSend = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${personalPane.id}/send`,
+      url: `/api/delas/${personalDela.id}/send`,
       headers: { Authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: { recipientUserId: bob.user.id },
     });
@@ -284,7 +284,7 @@ describe('Personal Canvas Send to Friend & Sticky Note Cross-Network FCM', () =>
     const secondJson = secondSend.json() as {
       result: {
         status: string;
-        paneId: string;
+        delaId: string;
         deliveredLiveCount: number;
         requestedApprovalCount: number;
         devices: Array<{ deviceId: string; outcome: string; transport?: string; grantId?: string }>;
@@ -292,7 +292,7 @@ describe('Personal Canvas Send to Friend & Sticky Note Cross-Network FCM', () =>
     };
     expect(secondJson.result.status).toBe('sent');
     expect(secondJson.result.requestedApprovalCount).toBe(0);
-    expect(secondJson.result.paneId).not.toBe(personalPane.id);
+    expect(secondJson.result.delaId).not.toBe(personalDela.id);
     expect(secondJson.result.deliveredLiveCount).toBe(1);
     expect(secondJson.result.devices[0]).toMatchObject({
       deviceId: 'dev-bob-android-s2f',
@@ -306,7 +306,7 @@ describe('Personal Canvas Send to Friend & Sticky Note Cross-Network FCM', () =>
     // PRIVACY GUARANTEE: Bob still CANNOT read Alice's personal canvas (404)!
     const bobReadPersonal = await server.app.inject({
       method: 'GET',
-      url: `/api/panes/${personalPane.id}`,
+      url: `/api/delas/${personalDela.id}`,
       headers: { Authorization: `Bearer ${bob.tokens.accessToken}` },
     });
     expect(bobReadPersonal.statusCode).toBe(404);
@@ -315,14 +315,14 @@ describe('Personal Canvas Send to Friend & Sticky Note Cross-Network FCM', () =>
       (c) => c.body.message.data.type === 'device_surface_update',
     );
     expect(surfacePush).toBeDefined();
-    expect(surfacePush!.body.message.data.paneId).toBe(secondJson.result.paneId);
+    expect(surfacePush!.body.message.data.delaId).toBe(secondJson.result.delaId);
     expect(surfacePush!.body.message.data.reason).toBe('manual_sync');
     expect(surfacePush!.body.message.data.debounceMs).toBe('0');
 
     // Bob's shared copy contains the sticky note & ZWJ emoji, with independent cloned object IDs
     const bobSurfaceRes = await server.app.inject({
       method: 'GET',
-      url: `/api/panes/${secondJson.result.paneId}/surface?target=android_wallpaper`,
+      url: `/api/delas/${secondJson.result.delaId}/surface?target=android_wallpaper`,
       headers: { Authorization: `Bearer ${bob.tokens.accessToken}` },
     });
     expect(bobSurfaceRes.statusCode).toBe(200);
@@ -339,7 +339,7 @@ describe('Personal Canvas Send to Friend & Sticky Note Cross-Network FCM', () =>
     // Personal canvas STILL stays strictly private (only Alice is a member, Bob gets 404)
     const bobReadPersonalAfter = await server.app.inject({
       method: 'GET',
-      url: `/api/panes/${personalPane.id}`,
+      url: `/api/delas/${personalDela.id}`,
       headers: { Authorization: `Bearer ${bob.tokens.accessToken}` },
     });
     expect(bobReadPersonalAfter.statusCode).toBe(404);
@@ -356,7 +356,7 @@ describe('Personal Canvas Send to Friend & Sticky Note Cross-Network FCM', () =>
     fcmCalls.length = 0;
     const pausedSend = await server.app.inject({
       method: 'POST',
-      url: `/api/panes/${personalPane.id}/send`,
+      url: `/api/delas/${personalDela.id}/send`,
       headers: { Authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: { recipientUserId: bob.user.id },
     });

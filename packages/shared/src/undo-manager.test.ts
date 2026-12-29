@@ -62,7 +62,7 @@ function makeText(id: string, authorId: string, content: string): TextObject {
 
 describe('collaborator-safe undo-manager', () => {
   it('undoes and redoes User A actions (draw + move + background crop) without affecting User B objects', () => {
-    let state = createEmptyCanvasState('pane-1');
+    let state = createEmptyCanvasState('dela-1');
     let historyA = createUndoHistory();
     let historyB = createUndoHistory();
 
@@ -77,7 +77,7 @@ describe('collaborator-safe undo-manager', () => {
     commit([
       {
         opId: nextId(),
-        paneId: 'pane-1',
+        delaId: 'dela-1',
         actorId: 'user-a',
         clientOpId: nextId(),
         opType: 'add_object',
@@ -93,7 +93,7 @@ describe('collaborator-safe undo-manager', () => {
     commit([
       {
         opId: nextId(),
-        paneId: 'pane-1',
+        delaId: 'dela-1',
         actorId: 'user-b',
         clientOpId: nextId(),
         opType: 'add_object',
@@ -108,7 +108,7 @@ describe('collaborator-safe undo-manager', () => {
     commit([
       {
         opId: nextId(),
-        paneId: 'pane-1',
+        delaId: 'dela-1',
         actorId: 'user-a',
         clientOpId: nextId(),
         opType: 'update_object',
@@ -129,7 +129,7 @@ describe('collaborator-safe undo-manager', () => {
 
     // 4. User A undoes move -> stroke A returns to x=0, text B untouched!
     const undo1 = buildUndoOps(historyA, {
-      paneId: 'pane-1',
+      delaId: 'dela-1',
       actorId: 'user-a',
       createId: nextId,
     });
@@ -142,7 +142,7 @@ describe('collaborator-safe undo-manager', () => {
 
     // 5. User A undoes draw -> stroke A hidden, text B STILL visible!
     const undo2 = buildUndoOps(historyA, {
-      paneId: 'pane-1',
+      delaId: 'dela-1',
       actorId: 'user-a',
       createId: nextId,
     });
@@ -155,7 +155,7 @@ describe('collaborator-safe undo-manager', () => {
 
     // 6. User A redoes draw + redoes move -> stroke A restored at x=0.25, text B intact!
     const redo1 = buildRedoOps(historyA, {
-      paneId: 'pane-1',
+      delaId: 'dela-1',
       actorId: 'user-a',
       createId: nextId,
     });
@@ -163,7 +163,7 @@ describe('collaborator-safe undo-manager', () => {
     commit(redo1.ops);
 
     const redo2 = buildRedoOps(historyA, {
-      paneId: 'pane-1',
+      delaId: 'dela-1',
       actorId: 'user-a',
       createId: nextId,
     });
@@ -175,7 +175,7 @@ describe('collaborator-safe undo-manager', () => {
 
     // 7. User B undoes their own text -> only text B disappears, stroke A remains!
     const undoB = buildUndoOps(historyB, {
-      paneId: 'pane-1',
+      delaId: 'dela-1',
       actorId: 'user-b',
       createId: nextId,
     });

@@ -5,7 +5,7 @@ import {
   type NativeIntegrationConfig,
   type StickyNoteRecord,
   type TargetOS,
-} from '@pane/shared';
+} from '@dela/shared';
 import { api } from './api.js';
 import {
   ASPECT_SPECS,
@@ -53,15 +53,15 @@ async function loadImageFromBlob(blob: Blob): Promise<HTMLImageElement> {
 }
 
 /**
- * Renders a Pane at target monitor resolution (or aspect preset default)
+ * Renders a Dela at target monitor resolution (or aspect preset default)
  * without opening the visual editor.
  */
-export async function renderPaneToWallpaperPng(
-  paneId: string,
+export async function renderDelaToWallpaperPng(
+  delaId: string,
   targetMonitorId: string | null,
 ): Promise<{ blob: Blob; seq: number; title: string }> {
-  const detail = await api.getPane(paneId);
-  const reduced = reduceCanvasOps(paneId, detail.ops);
+  const detail = await api.getDela(delaId);
+  const reduced = reduceCanvasOps(delaId, detail.ops);
   const state: CanvasState = {
     ...reduced,
     backgroundAssetId: reduced.backgroundAssetId ?? detail.backgroundAssetId,
@@ -140,20 +140,20 @@ export async function renderPaneToWallpaperPng(
 
 /**
  * Persistent background sync orchestrator that runs for the lifetime of an
- * authenticated session — even while the main Pane window is closed to the
+ * authenticated session — even while the main Dela window is closed to the
  * Windows System Tray.
  */
 export class BackgroundSyncManager {
   private config: NativeIntegrationConfig = { ...DEFAULT_NATIVE_CONFIG };
   private platformOs: TargetOS = 'web';
-  private lastAppliedSeqByPane = new Map<string, number>();
-  private lastAppliedSyncMarkerByPane = new Map<string, string>();
+  private lastAppliedSeqByDela = new Map<string, number>();
+  private lastAppliedSyncMarkerByDela = new Map<string, string>();
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private active = false;
   private startGeneration = 0;
   private applying = false;
   private pendingApplyTask: {
-    paneId: string;
+    delaId: string;
     syncMarker?: string;
     tempWallpaperId?: string | null;
     tempWallpaperVersion?: number;
@@ -191,7 +191,7 @@ export class BackgroundSyncManager {
   }
 
   private getMarkerStorageKey(deviceId: string): string {
-    return `pane.appliedMarkers.v1:${deviceId}`;
+    return `dela.appliedMarkers.v1:${deviceId}`;
   }
 
   private hydratePersistedMarkers(): void {
@@ -201,9 +201,9 @@ export class BackgroundSyncManager {
     if (!raw) return;
     try {
       const parsed = JSON.parse(raw) as Record<string, string>;
-      for (const [paneId, marker] of Object.entries(parsed)) {
+      for (const [delaId, marker] of Object.entries(parsed)) {
         if (typeof marker === 'string' && marker.length > 0) {
-          this.lastAppliedSyncMarkerByPane.set(paneId, marker);
+          this.lastAppliedSyncMarkerByDela.set(delaId, marker);
         }
       }
     } catch {
@@ -211,12 +211,12 @@ export class BackgroundSyncManager {
     }
   }
 
-  private persistAppliedMarker(paneId: string, marker: string): void {
-    this.lastAppliedSyncMarkerByPane.set(paneId, marker);
+  private persistAppliedMarker(delaId: string, marker: string): void {
+    this.lastAppliedSyncMarkerByDela.set(delaId, marker);
     const localDeviceId = getExistingLocalDeviceId();
     if (!localDeviceId) return;
     const obj: Record<string, string> = {};
-    const entries = Array.from(this.lastAppliedSyncMarkerByPane.entries()).slice(-50);
+    const entries = Array.from(this.lastAppliedSyncMarkerByDela.entries()).slice(-50);
     for (const [k, v] of entries) {
       obj[k] = v;
     }
@@ -265,7 +265,7 @@ export class BackgroundSyncManager {
             void clearLatestOverlayNote().catch(() => {});
           }
           void import('@tauri-apps/api/event')
-            .then(({ emit }) => emit('pane:sticky-notes-changed', { type: msg.type }))
+            .then(({ emit }) => emit('dela:sticky-notes-changed', { type: msg.type }))
             .catch(() => {});
         }
       } else if (msg.type === 'device_bound') {
@@ -278,14 +278,14 @@ export class BackgroundSyncManager {
           // Immediately confirm receipt back to server/sender (separate from OS-confirmed apply!)
           realtimeClient.sendSurfaceReceived({
             deviceId: localDeviceId,
-            paneId: msg.paneId,
+            delaId: msg.delaId,
             seq: msg.seq,
             syncUpdatedAt: msg.syncUpdatedAt,
             tempWallpaperId: msg.tempWallpaperId,
           });
           if (this.platformOs === 'android') {
-            // Single Android sync pipeline: delegate exclusively to Kotlin WorkManager (PaneSyncWorker)
-            void triggerAndroidSyncNow(msg.paneId).catch(() => {});
+            // Single Android sync pipeline: delegate exclusively to Kotlin WorkManager (DelaSyncWorker)
+            void triggerAndroidSyncNow(msg.delaId).catch(() => {});
           } else if (this.platformOs === 'windows' && isTauriRuntime()) {
             // Single Windows sync pipeline: delegate background desktop wallpaper apply to the
             // independent native Rust `--sync-agent` so UI and agent never double-apply!
@@ -300,7 +300,7 @@ export class BackgroundSyncManager {
                   return triggerWindowsSyncNow().then(() => undefined);
                 }
                 if (msg.reason === 'manual_sync' || msg.debounceMs <= 0) {
-                  return this.applyPaneNow(msg.paneId, true, {
+                  return this.applyDelaNow(msg.delaId, true, {
                     force: true,
                     syncMarker: msg.syncUpdatedAt,
                     tempWallpaperId: msg.tempWallpaperId ?? null,
@@ -309,12 +309,12 @@ export class BackgroundSyncManager {
                     originalWallpaperVersion: msg.originalWallpaperVersion ?? 0,
                   }).then(() => undefined);
                 }
-                this.scheduleWallpaperRefresh(msg.paneId, msg.seq, msg.debounceMs, true);
+                this.scheduleWallpaperRefresh(msg.delaId, msg.seq, msg.debounceMs, true);
                 return undefined;
               })
               .catch(() => {});
           } else if (msg.reason === 'manual_sync' || msg.debounceMs <= 0) {
-            void this.applyPaneNow(msg.paneId, true, {
+            void this.applyDelaNow(msg.delaId, true, {
               force: true,
               syncMarker: msg.syncUpdatedAt,
               tempWallpaperId: msg.tempWallpaperId ?? null,
@@ -323,7 +323,7 @@ export class BackgroundSyncManager {
               originalWallpaperVersion: msg.originalWallpaperVersion ?? 0,
             });
           } else {
-            this.scheduleWallpaperRefresh(msg.paneId, msg.seq, msg.debounceMs, true);
+            this.scheduleWallpaperRefresh(msg.delaId, msg.seq, msg.debounceMs, true);
           }
         }
       } else if (msg.type === 'temp_wallpaper_updated') {
@@ -371,9 +371,9 @@ export class BackgroundSyncManager {
           void this.refreshAndroidTrustMirror();
         }
       }
-      // NOTE: Deliberately do NOT react to `ops_broadcast` or `pane_joined` for OS wallpaper changes.
-      // Live in-app canvas sync remains active in PaneStudioView, while OS wallpapers only update
-      // on explicit manual "Send Pane" (`device_surface_update` / `pending-sync`).
+      // NOTE: Deliberately do NOT react to `ops_broadcast` or `dela_joined` for OS wallpaper changes.
+      // Live in-app canvas sync remains active in DelaStudioView, while OS wallpapers only update
+      // on explicit manual "Send Dela" (`device_surface_update` / `pending-sync`).
     });
 
     const [cfg, caps] = await Promise.all([
@@ -390,7 +390,7 @@ export class BackgroundSyncManager {
       try {
         const { listen } = await import('@tauri-apps/api/event');
         if (!this.active || this.startGeneration !== myGen) return;
-        const unsubTray = await listen('pane:tray-sync-now', () => {
+        const unsubTray = await listen('dela:tray-sync-now', () => {
           realtimeClient.connect();
           void this.syncPendingAuthorizedSurfaces();
         });
@@ -406,7 +406,7 @@ export class BackgroundSyncManager {
           homeRestored?: boolean;
           lockRestored?: boolean;
           errorMessage?: string | null;
-        }>('pane:temp-wallpaper-reverted', (event) => {
+        }>('dela:temp-wallpaper-reverted', (event) => {
           const payload = event.payload;
           if (!payload?.tempWallpaperId) return;
           if (this.isTempRevertHandled(payload.tempWallpaperId)) return;
@@ -446,8 +446,8 @@ export class BackgroundSyncManager {
       this.debounceTimer = null;
     }
     this.pendingApplyTask = null;
-    this.lastAppliedSeqByPane.clear();
-    this.lastAppliedSyncMarkerByPane.clear();
+    this.lastAppliedSeqByDela.clear();
+    this.lastAppliedSyncMarkerByDela.clear();
     this.inFlightRevertIds.clear();
     this.recentlyRevertedIds.clear();
     this.unsubMsg?.();
@@ -469,13 +469,13 @@ export class BackgroundSyncManager {
   private async syncTrayStatus(status: RealtimeStatus): Promise<void> {
     const label =
       status === 'connected'
-        ? 'Pane · Live Connected'
+        ? 'Dela · Live Connected'
         : status === 'offline'
-          ? 'Pane · Offline'
+          ? 'Dela · Offline'
           : status === 'reconnecting'
-            ? 'Pane · Reconnecting…'
-            : 'Pane · Disconnected';
-    await updateTrayStatus(label, `${label} (Ready for Send Pane)`);
+            ? 'Dela · Reconnecting…'
+            : 'Dela · Disconnected';
+    await updateTrayStatus(label, `${label} (Ready for Send Dela)`);
   }
 
   private async refreshAndroidTrustMirror(): Promise<void> {
@@ -497,7 +497,7 @@ export class BackgroundSyncManager {
         await this.refreshAndroidTrustMirror();
         const pending = await api.getDevicePendingSync(localDeviceId);
         if (pending.some((p) => p.allowWallpaper || p.allowHomeStickies)) {
-          // Single Android pipeline: let WorkManager (PaneSyncWorker) fetch, render, apply, and ack once
+          // Single Android pipeline: let WorkManager (DelaSyncWorker) fetch, render, apply, and ack once
           await triggerAndroidSyncNow(null);
         }
         return;
@@ -523,7 +523,7 @@ export class BackgroundSyncManager {
       });
       const newestWallpaper = wallpaperPending[0];
       if (newestWallpaper) {
-        const appliedNewest = await this.applyPaneNow(newestWallpaper.paneId, true, {
+        const appliedNewest = await this.applyDelaNow(newestWallpaper.delaId, true, {
           force: Boolean(newestWallpaper.forceApply),
           syncMarker: newestWallpaper.pendingUpdatedAt,
           tempWallpaperId: newestWallpaper.tempWallpaperId ?? null,
@@ -538,11 +538,11 @@ export class BackgroundSyncManager {
         if (appliedNewest && wallpaperPending.length > 1) {
           for (const older of wallpaperPending.slice(1)) {
             if (older.pendingUpdatedAt) {
-              this.persistAppliedMarker(older.paneId, older.pendingUpdatedAt);
+              this.persistAppliedMarker(older.delaId, older.pendingUpdatedAt);
             }
             await api
               .ackDeviceSync(localDeviceId, {
-                paneId: older.paneId,
+                delaId: older.delaId,
                 appliedSeq: older.currentSeq,
                 status: 'superseded',
                 ...(older.pendingUpdatedAt ? { syncMarker: older.pendingUpdatedAt } : {}),
@@ -615,8 +615,8 @@ export class BackgroundSyncManager {
             await setActiveTempWallpaper({
               id: rec.id,
               version: rec.version,
-              paneId: rec.paneId,
-              paneTitle: rec.paneTitle,
+              delaId: rec.delaId,
+              delaTitle: rec.delaTitle,
               senderDisplayName: rec.sender.displayName,
               revertAtEpochMs: revertMs,
               originalLocalPath: this.config.originalWallpaperPath,
@@ -633,12 +633,12 @@ export class BackgroundSyncManager {
   }
 
   private scheduleWallpaperRefresh(
-    paneId: string,
+    delaId: string,
     seq: number,
     debounceMs = 2500,
     force = false,
   ): void {
-    const last = this.lastAppliedSeqByPane.get(paneId) ?? -1;
+    const last = this.lastAppliedSeqByDela.get(delaId) ?? -1;
     if (!force && seq <= last) return;
 
     if (this.debounceTimer) {
@@ -646,12 +646,12 @@ export class BackgroundSyncManager {
     }
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
-      void this.applyPaneNow(paneId, true, { force });
+      void this.applyDelaNow(delaId, true, { force });
     }, Math.max(250, Math.min(debounceMs, 15_000)));
   }
 
-  public async applyPaneNow(
-    paneId: string,
+  public async applyDelaNow(
+    delaId: string,
     notifyUser: boolean,
     opts?: {
       force?: boolean;
@@ -667,22 +667,22 @@ export class BackgroundSyncManager {
 
     if (this.platformOs === 'android') {
       // Keep Android strictly on the single native WorkManager pipeline
-      await triggerAndroidSyncNow(paneId).catch(() => {});
+      await triggerAndroidSyncNow(delaId).catch(() => {});
       return true;
     }
 
-    // Deduplicate overlapping WS + pending-sync triggers for the exact same Send Pane marker
+    // Deduplicate overlapping WS + pending-sync triggers for the exact same Send Dela marker
     // (survives app restarts via persisted marker map, confirming ack if server still sees pending!)
     if (
       opts?.syncMarker &&
-      this.lastAppliedSyncMarkerByPane.get(paneId) === opts.syncMarker
+      this.lastAppliedSyncMarkerByDela.get(delaId) === opts.syncMarker
     ) {
       const localDeviceId = getExistingLocalDeviceId();
       if (localDeviceId) {
         await api
           .ackDeviceSyncWithTemp(localDeviceId, {
-            paneId,
-            appliedSeq: this.lastAppliedSeqByPane.get(paneId) ?? 0,
+            delaId,
+            appliedSeq: this.lastAppliedSeqByDela.get(delaId) ?? 0,
             status: 'synced',
             syncMarker: opts.syncMarker,
             ...(opts.tempWallpaperId
@@ -701,10 +701,10 @@ export class BackgroundSyncManager {
     if (this.applying) {
       if (
         !opts?.syncMarker ||
-        this.lastAppliedSyncMarkerByPane.get(paneId) !== opts.syncMarker
+        this.lastAppliedSyncMarkerByDela.get(delaId) !== opts.syncMarker
       ) {
         this.pendingApplyTask = {
-          paneId,
+          delaId,
           syncMarker: opts?.syncMarker,
           tempWallpaperId: opts?.tempWallpaperId,
           tempWallpaperVersion: opts?.tempWallpaperVersion,
@@ -720,17 +720,17 @@ export class BackgroundSyncManager {
     const localDeviceId = getExistingLocalDeviceId();
     let appliedOk = false;
     try {
-      const { blob, seq, title } = await renderPaneToWallpaperPng(
-        paneId,
+      const { blob, seq, title } = await renderDelaToWallpaperPng(
+        delaId,
         this.config.monitorId,
       );
       if (!this.active) {
         return false;
       }
-      const last = this.lastAppliedSeqByPane.get(paneId) ?? -1;
+      const last = this.lastAppliedSeqByDela.get(delaId) ?? -1;
       if (
         opts?.syncMarker &&
-        this.lastAppliedSyncMarkerByPane.get(paneId) === opts.syncMarker
+        this.lastAppliedSyncMarkerByDela.get(delaId) === opts.syncMarker
       ) {
         return true;
       }
@@ -740,23 +740,23 @@ export class BackgroundSyncManager {
 
       const applyRes = await applyDesktopWallpaper({
         pngBlob: blob,
-        paneId,
+        delaId,
         seq,
         monitorId: this.config.monitorId,
         fit: this.config.wallpaperFit,
         isTemporary: Boolean(opts?.tempWallpaperId),
       });
       appliedOk = true;
-      this.lastAppliedSeqByPane.set(paneId, seq);
+      this.lastAppliedSeqByDela.set(delaId, seq);
       if (opts?.syncMarker) {
-        this.persistAppliedMarker(paneId, opts.syncMarker);
+        this.persistAppliedMarker(delaId, opts.syncMarker);
       }
 
       let activeTempRecord = null;
       if (localDeviceId) {
         const ackRes = await api
           .ackDeviceSyncWithTemp(localDeviceId, {
-            paneId,
+            delaId,
             appliedSeq: seq,
             status: 'synced',
             ...(opts?.syncMarker ? { syncMarker: opts.syncMarker } : {}),
@@ -783,8 +783,8 @@ export class BackgroundSyncManager {
         await setActiveTempWallpaper({
           id: tempId,
           version: activeTempRecord?.version ?? opts?.tempWallpaperVersion ?? 1,
-          paneId,
-          paneTitle: title,
+          delaId,
+          delaTitle: title,
           senderDisplayName:
             activeTempRecord?.sender.displayName ??
             opts?.senderDisplayName ??
@@ -809,12 +809,12 @@ export class BackgroundSyncManager {
           title: `Wallpaper Updated · ${title}`,
           body:
             opts?.tempWallpaperId || activeTempRecord
-              ? 'A friend sent a temporary Pane to your desktop · restores automatically in 24h.'
-              : 'A friend sent a new Pane to your desktop.',
+              ? 'A friend sent a temporary Dela to your desktop · restores automatically in 24h.'
+              : 'A friend sent a new Dela to your desktop.',
           category: 'wallpaper',
           dedupKey: opts?.syncMarker
-            ? `wallpaper:${paneId}:${opts.syncMarker}`
-            : `wallpaper:${paneId}:${seq}:${Date.now()}`,
+            ? `wallpaper:${delaId}:${opts.syncMarker}`
+            : `wallpaper:${delaId}:${seq}:${Date.now()}`,
         });
       }
     } catch (err) {
@@ -824,8 +824,8 @@ export class BackgroundSyncManager {
       if (localDeviceId) {
         await api
           .ackDeviceSync(localDeviceId, {
-            paneId,
-            appliedSeq: this.lastAppliedSeqByPane.get(paneId) ?? 0,
+            delaId,
+            appliedSeq: this.lastAppliedSeqByDela.get(delaId) ?? 0,
             status: isMissingOriginal ? 'missing_original' : 'error',
             errorMessage: errMsg,
             ...(opts?.tempWallpaperId
@@ -854,9 +854,9 @@ export class BackgroundSyncManager {
         queued &&
         this.active &&
         (!queued.syncMarker ||
-          this.lastAppliedSyncMarkerByPane.get(queued.paneId) !== queued.syncMarker)
+          this.lastAppliedSyncMarkerByDela.get(queued.delaId) !== queued.syncMarker)
       ) {
-        void this.applyPaneNow(queued.paneId, notifyUser, {
+        void this.applyDelaNow(queued.delaId, notifyUser, {
           force: true,
           syncMarker: queued.syncMarker,
           tempWallpaperId: queued.tempWallpaperId,

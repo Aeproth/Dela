@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
-import { updateProfileSchema } from '@pane/shared';
+import { updateProfileSchema } from '@dela/shared';
 import type { ServerConfig } from '../config.js';
-import type { PaneDatabase } from '../db/database.js';
+import type { DelaDatabase } from '../db/database.js';
 import type { AssetRepository } from '../repositories/asset-repository.js';
 import type { FriendRepository } from '../repositories/friend-repository.js';
 import {
@@ -23,7 +23,7 @@ import { ImageValidationError } from '../security/upload.js';
 import type { MediaStorage } from '../storage/media-storage.js';
 
 interface ProfileRouteDeps {
-  db: PaneDatabase;
+  db: DelaDatabase;
   config: ServerConfig;
   users: UserRepository;
   assets: AssetRepository;

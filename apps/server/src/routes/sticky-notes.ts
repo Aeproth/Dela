@@ -1,14 +1,14 @@
 import type { FastifyInstance } from 'fastify';
 import {
-  canSendStickyToPane,
+  canSendStickyToDela,
   createStickyNoteSchema,
   updateStickyNoteSchema,
-} from '@pane/shared';
+} from '@dela/shared';
 import type { SurfacePushDispatcher } from '../push/push-transport.js';
 import type { RealtimeWsHub } from '../realtime/ws-hub.js';
 import type { AssetRepository } from '../repositories/asset-repository.js';
 import type { FriendRepository } from '../repositories/friend-repository.js';
-import type { PaneRepository } from '../repositories/pane-repository.js';
+import type { DelaRepository } from '../repositories/dela-repository.js';
 import type { StickyNoteRepository } from '../repositories/sticky-note-repository.js';
 import type { MediaStorage } from '../storage/media-storage.js';
 import { SlidingWindowRateLimiter } from '../security/rate-limit.js';
@@ -16,7 +16,7 @@ import { SlidingWindowRateLimiter } from '../security/rate-limit.js';
 interface StickyNoteRouteDeps {
   stickyNotes: StickyNoteRepository;
   friends: FriendRepository;
-  panes: PaneRepository;
+  delas: DelaRepository;
   assets: AssetRepository;
   storage?: MediaStorage;
   wsHub: RealtimeWsHub;
@@ -94,19 +94,19 @@ export function registerStickyNoteRoutes(
         });
       }
 
-      if (data.paneId) {
-        const senderMember = deps.panes.findByIdForUser(data.paneId, senderId);
-        const recipientMember = deps.panes.findByIdForUser(
-          data.paneId,
+      if (data.delaId) {
+        const senderMember = deps.delas.findByIdForUser(data.delaId, senderId);
+        const recipientMember = deps.delas.findByIdForUser(
+          data.delaId,
           data.recipientId,
         );
         if (!senderMember || !recipientMember) {
           return reply
             .code(403)
-            .send({ error: 'Both users must belong to the referenced pane' });
+            .send({ error: 'Both users must belong to the referenced dela' });
         }
         if (
-          !canSendStickyToPane({
+          !canSendStickyToDela({
             role: senderMember.member_role,
             canChangeWallpaper:
               senderMember.member_role === 'owner' ||
@@ -115,7 +115,7 @@ export function registerStickyNoteRoutes(
         ) {
           return reply
             .code(403)
-            .send({ error: 'Viewer role cannot send sticky notes to this pane' });
+            .send({ error: 'Viewer role cannot send sticky notes to this dela' });
         }
       }
 

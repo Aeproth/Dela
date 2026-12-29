@@ -172,7 +172,7 @@ export function AuthScreen() {
       } else if (err instanceof TypeError) {
         const target = getApiBaseUrl() || window.location.origin;
         setError(
-          `Unable to reach the Pane server at ${target}. Make sure the Pane server is running.`,
+          `Unable to reach the Dela server at ${target}. Make sure the Dela server is running.`,
         );
       } else if (err instanceof Error && err.name === 'AbortError') {
         const target = getApiBaseUrl() || window.location.origin;
@@ -182,7 +182,7 @@ export function AuthScreen() {
       } else if (err instanceof Error) {
         setError(err.message);
       } else {
-        setError('Unable to connect to Pane server');
+        setError('Unable to connect to Dela server');
       }
     } finally {
       setSubmitting(false);
@@ -191,12 +191,12 @@ export function AuthScreen() {
 
   return (
     <main className="auth-page">
-      <section className="pane-card auth-card" aria-label="Authentication">
+      <section className="dela-card auth-card" aria-label="Authentication">
         <div className="auth-brand">
           <div className="brand-mark" aria-hidden="true">
             <Layers size={24} strokeWidth={1.9} />
           </div>
-          <h1>Pane</h1>
+          <h1>Dela</h1>
           <p>Shared wallpaper canvas with friends.</p>
         </div>
 
@@ -227,12 +227,12 @@ export function AuthScreen() {
 
         <form className="auth-form" onSubmit={handleSubmit}>
           {(error || securityNotice) && (
-            <div className="pane-alert pane-alert--error" role="alert">
+            <div className="dela-alert dela-alert--error" role="alert">
               <div>{error ?? securityNotice}</div>
               {vaultUnavailable && retrySessionRestore && (
                 <button
                   type="button"
-                  className="pane-button pane-button--secondary"
+                  className="dela-button dela-button--secondary"
                   style={{ marginTop: 8, width: '100%' }}
                   disabled={retryingVault}
                   onClick={() => void handleRetryVault()}
@@ -243,7 +243,7 @@ export function AuthScreen() {
               {blockedByStaleTokens && clearLocalSession && (
                 <button
                   type="button"
-                  className="pane-button pane-button--secondary"
+                  className="dela-button dela-button--secondary"
                   style={{ marginTop: 8, width: '100%' }}
                   disabled={clearingSession}
                   onClick={() => void handleClearSavedSession()}
@@ -255,15 +255,15 @@ export function AuthScreen() {
           )}
 
           {showStaleSessionBanner && (
-            <div className="pane-alert pane-alert--info" role="status">
+            <div className="dela-alert dela-alert--info" role="status">
               <div>
-                Your saved Pane session is intact, but the server could not be reached. Retry once
+                Your saved Dela session is intact, but the server could not be reached. Retry once
                 you are back online, or clear the saved session to switch accounts or servers.
               </div>
               {retrySessionRestore && (
                 <button
                   type="button"
-                  className="pane-button pane-button--secondary"
+                  className="dela-button dela-button--secondary"
                   style={{ marginTop: 8, width: '100%' }}
                   disabled={retryingVault}
                   onClick={() => void handleRetryVault()}
@@ -274,7 +274,7 @@ export function AuthScreen() {
               {clearLocalSession && (
                 <button
                   type="button"
-                  className="pane-button pane-button--secondary"
+                  className="dela-button dela-button--secondary"
                   style={{ marginTop: 8, width: '100%' }}
                   disabled={clearingSession}
                   onClick={() => void handleClearSavedSession()}
@@ -286,11 +286,11 @@ export function AuthScreen() {
           )}
 
           {mode === 'login' ? (
-            <div className="pane-field">
+            <div className="dela-field">
               <label htmlFor="auth-identifier">Username or Email</label>
               <input
                 id="auth-identifier"
-                className="pane-input"
+                className="dela-input"
                 type="text"
                 autoComplete="username"
                 placeholder="you@example.com or @username"
@@ -301,11 +301,11 @@ export function AuthScreen() {
             </div>
           ) : (
             <>
-              <div className="pane-field">
+              <div className="dela-field">
                 <label htmlFor="auth-display-name">Display Name</label>
                 <input
                   id="auth-display-name"
-                  className="pane-input"
+                  className="dela-input"
                   type="text"
                   autoComplete="name"
                   placeholder="How friends see you"
@@ -315,11 +315,11 @@ export function AuthScreen() {
                 />
               </div>
 
-              <div className="pane-field">
+              <div className="dela-field">
                 <label htmlFor="auth-username">Username</label>
                 <input
                   id="auth-username"
-                  className="pane-input"
+                  className="dela-input"
                   type="text"
                   autoComplete="username"
                   placeholder="letters, numbers, _ or ."
@@ -329,11 +329,11 @@ export function AuthScreen() {
                 />
               </div>
 
-              <div className="pane-field">
+              <div className="dela-field">
                 <label htmlFor="auth-email">Email</label>
                 <input
                   id="auth-email"
-                  className="pane-input"
+                  className="dela-input"
                   type="email"
                   autoComplete="email"
                   placeholder="you@example.com"
@@ -345,11 +345,11 @@ export function AuthScreen() {
             </>
           )}
 
-          <div className="pane-field">
+          <div className="dela-field">
             <label htmlFor="auth-password">Password</label>
             <input
               id="auth-password"
-              className="pane-input"
+              className="dela-input"
               type="password"
               autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
               placeholder={mode === 'register' ? 'At least 8 characters' : 'Enter password'}
@@ -383,11 +383,11 @@ export function AuthScreen() {
                   style={{ marginTop: 2 }}
                 />
                 <span>
-                  I accept the Pane Terms of Service, Community Guidelines (no harassment, illegal,
+                  I accept the Dela Terms of Service, Community Guidelines (no harassment, illegal,
                   or abusive content), and Privacy Policy.{' '}
                   <button
                     type="button"
-                    className="pane-button pane-button--ghost"
+                    className="dela-button dela-button--ghost"
                     style={{
                       display: 'inline',
                       padding: 0,
@@ -404,11 +404,11 @@ export function AuthScreen() {
 
               {showLegalSummary && (
                 <div
-                  className="pane-alert pane-alert--info"
+                  className="dela-alert dela-alert--info"
                   style={{ fontSize: 12, lineHeight: 1.5, textAlign: 'left' }}
                 >
-                  <strong>Privacy &amp; Safety Summary:</strong> Pane stores your account, shared
-                  Panes, Sticky Notes, and sanitized images (EXIF/GPS stripped) on the Pane server.
+                  <strong>Privacy &amp; Safety Summary:</strong> Dela stores your account, shared
+                  Delas, Sticky Notes, and sanitized images (EXIF/GPS stripped) on the Dela server.
                   FCM wakeups carry only device/object IDs — never message text or names. You can
                   block or report abusive users/content in-app and permanently delete your account
                   at any time under Profile → Delete Account.
@@ -436,7 +436,7 @@ export function AuthScreen() {
           )}
 
           <button
-            className="pane-button pane-button--primary"
+            className="dela-button dela-button--primary"
             type="submit"
             disabled={submitting || (mode === 'register' && !acceptTerms)}
             style={{ marginTop: 6, width: '100%' }}
@@ -447,7 +447,7 @@ export function AuthScreen() {
                 : 'Creating account…'
               : mode === 'login'
                 ? 'Continue'
-                : 'Create Pane Account'}
+                : 'Create Dela Account'}
           </button>
         </form>
 
@@ -461,7 +461,7 @@ export function AuthScreen() {
         >
           <button
             type="button"
-            className="pane-button pane-button--ghost"
+            className="dela-button dela-button--ghost"
             style={{ fontSize: 12, padding: '4px 8px' }}
             onClick={() => {
               setShowServerConfig((prev) => !prev);
@@ -479,17 +479,17 @@ export function AuthScreen() {
 
           {showServerConfig && (
             <div style={{ marginTop: 10, textAlign: 'left' }}>
-              <div className="pane-field">
+              <div className="dela-field">
                 <label htmlFor="auth-server-url">
                   {serverPolicy.allowHttpCleartext
-                    ? 'Pane Server URL (local test HTTP or HTTPS)'
+                    ? 'Dela Server URL (local test HTTP or HTTPS)'
                     : isTauriRuntime() && !getApiBaseUrl()
-                      ? 'Pane Server URL (enter HTTPS server URL)'
-                      : 'Pane Server URL (optional)'}
+                      ? 'Dela Server URL (enter HTTPS server URL)'
+                      : 'Dela Server URL (optional)'}
                 </label>
                 <input
                   id="auth-server-url"
-                  className="pane-input"
+                  className="dela-input"
                   type="url"
                   inputMode="url"
                   autoCapitalize="none"
@@ -501,7 +501,7 @@ export function AuthScreen() {
                         (isAndroidNative
                           ? 'http://192.168.x.x:4100'
                           : 'http://localhost:4100')
-                      : 'https://pane.example.com'
+                      : 'https://dela.example.com'
                   }
                   value={serverUrlInput}
                   onChange={(e) => setServerUrlInput(e.target.value)}
@@ -510,7 +510,7 @@ export function AuthScreen() {
               <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
                 <button
                   type="button"
-                  className="pane-button pane-button--secondary"
+                  className="dela-button dela-button--secondary"
                   style={{ flex: 1 }}
                   disabled={savingServer}
                   onClick={handleSaveServerUrl}
@@ -519,7 +519,7 @@ export function AuthScreen() {
                 </button>
                 <button
                   type="button"
-                  className="pane-button pane-button--ghost"
+                  className="dela-button dela-button--ghost"
                   disabled={savingServer}
                   onClick={() => {
                     void applyServerUrlChange(null);
@@ -531,7 +531,7 @@ export function AuthScreen() {
               {blockedByStaleTokens && clearLocalSession && !clearSessionAlreadyShownAbove && (
                 <button
                   type="button"
-                  className="pane-button pane-button--ghost"
+                  className="dela-button dela-button--ghost"
                   style={{ width: '100%', marginTop: 6, height: 34, fontSize: 12 }}
                   disabled={clearingSession}
                   onClick={() => void handleClearSavedSession()}
@@ -541,7 +541,7 @@ export function AuthScreen() {
               )}
               {serverSavedNotice && (
                 <div
-                  className="pane-alert pane-alert--success"
+                  className="dela-alert dela-alert--success"
                   role="status"
                   style={{
                     marginTop: 8,

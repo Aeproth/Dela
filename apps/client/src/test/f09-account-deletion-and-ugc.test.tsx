@@ -9,10 +9,10 @@ vi.mock('../lib/api.js', async () => {
   const actual = await vi.importActual<typeof import('../lib/api.js')>('../lib/api.js');
   return {
     ...actual,
-    getApiBaseUrl: vi.fn(() => 'https://pane.example.com'),
+    getApiBaseUrl: vi.fn(() => 'https://dela.example.com'),
     api: {
       listSessions: vi.fn(),
-      listPanes: vi.fn(),
+      listDelas: vi.fn(),
       listTrustGrants: vi.fn(),
       getFriendsOverview: vi.fn(),
       listDevices: vi.fn(),
@@ -72,14 +72,14 @@ describe('F-09 GDPR Account Deletion & UGC Reporting UI', () => {
       uploadAvatar: vi.fn(),
     });
     vi.mocked(api.listSessions).mockResolvedValue([]);
-    vi.mocked(api.listPanes).mockResolvedValue([]);
+    vi.mocked(api.listDelas).mockResolvedValue([]);
 
     render(<ProfileView capabilities={null} />);
 
     const privacyLink = screen.getByRole('link', { name: 'Privacy Policy' });
     const termsLink = screen.getByRole('link', { name: 'Terms of Service' });
-    expect(privacyLink).toHaveAttribute('href', 'https://pane.example.com/privacy');
-    expect(termsLink).toHaveAttribute('href', 'https://pane.example.com/terms');
+    expect(privacyLink).toHaveAttribute('href', 'https://dela.example.com/privacy');
+    expect(termsLink).toHaveAttribute('href', 'https://dela.example.com/terms');
 
     // Section 5 & DEL 5.3: Simplified "My Wallpaper" card is at the very top above Theme & Profile,
     // and switching between Dark and Neon Pink applies & persists immediately.
@@ -100,7 +100,7 @@ describe('F-09 GDPR Account Deletion & UGC Reporting UI', () => {
     fireEvent.click(neonBtn);
     expect(neonBtn).toHaveAttribute('aria-pressed', 'true');
     expect(document.documentElement.getAttribute('data-theme')).toBe('neon-pink');
-    expect(window.localStorage.getItem('pane.theme')).toBe('neon-pink');
+    expect(window.localStorage.getItem('dela.theme')).toBe('neon-pink');
     fireEvent.click(darkBtn);
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
 
@@ -160,7 +160,7 @@ describe('F-09 GDPR Account Deletion & UGC Reporting UI', () => {
           id: 'sn-bad-1',
           senderId: sender.id,
           recipientId: me.id,
-          paneId: null,
+          delaId: null,
           noteType: 'text',
           textContent: 'Unwanted spam note',
           drawingOps: [],

@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-  Basic health and storage monitor for the local Windows Pane server.
+  Basic health and storage monitor for the local Windows Dela server.
 #>
 param(
   [string]$HealthUrl = 'http://127.0.0.1:4000/api/health',
-  [string]$DataDir = 'C:\Users\levi\Desktop\Pane\apps\server\data',
+  [string]$DataDir = 'C:\Users\levi\Desktop\Dela\apps\server\data',
   [double]$MinFreeGb = 15.0
 )
 
@@ -20,7 +20,7 @@ $drive = Get-PSDrive -Name $driveLetter
 $freeGb = [math]::Round($drive.Free / 1GB, 2)
 
 $dbBytes = 0L
-foreach ($name in @('pane.db', 'pane.db-wal')) {
+foreach ($name in @('dela.db', 'dela.db-wal')) {
   $p = Join-Path $DataDir $name
   if (Test-Path -LiteralPath $p) { $dbBytes += (Get-Item -LiteralPath $p).Length }
 }

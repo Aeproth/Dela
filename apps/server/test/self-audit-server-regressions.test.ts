@@ -3,24 +3,24 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { buildApp, type BuiltPaneServer } from '../src/app.js';
+import { buildApp, type BuiltDelaServer } from '../src/app.js';
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
   'base64',
 );
 
-const servers: BuiltPaneServer[] = [];
+const servers: BuiltDelaServer[] = [];
 const dirs: string[] = [];
 
 function createTmpDir(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pane-self-audit-srv-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dela-self-audit-srv-'));
   dirs.push(dir);
   return dir;
 }
 
 async function registerUser(
-  srv: BuiltPaneServer,
+  srv: BuiltDelaServer,
   username: string,
   deviceId?: string,
 ) {
@@ -29,7 +29,7 @@ async function registerUser(
     url: '/api/auth/register',
     payload: {
       username,
-      email: `${username}@pane.test`,
+      email: `${username}@dela.test`,
       password: 'StrongPassword123!',
       displayName: username,
       acceptTerms: true,
@@ -44,7 +44,7 @@ async function registerUser(
 }
 
 async function makeFriends(
-  srv: BuiltPaneServer,
+  srv: BuiltDelaServer,
   a: { user: { id: string }; tokens: { accessToken: string } },
   b: { user: { id: string }; tokens: { accessToken: string } },
 ) {
@@ -66,11 +66,11 @@ async function makeFriends(
 }
 
 async function uploadImage(
-  srv: BuiltPaneServer,
+  srv: BuiltDelaServer,
   accessToken: string,
   kind: 'wallpaper' | 'sticker' = 'wallpaper',
 ): Promise<string> {
-  const boundary = '----PaneSelfAuditBoundary';
+  const boundary = '----DelaSelfAuditBoundary';
   const body = Buffer.concat([
     Buffer.from(
       `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="img.png"\r\nContent-Type: image/png\r\n\r\n`,
@@ -107,14 +107,14 @@ describe('Final Self-Audit — Server Security, Delivery & Lifecycle Regressions
       dataDir: createTmpDir(),
       port: 0,
       fcmAuth: {
-        projectId: 'pane-test-fcm',
+        projectId: 'dela-test-fcm',
         staticAccessToken: 'mock-fcm-oauth-token',
         fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
           fcmCalls.push({
             url: String(url),
             body: JSON.parse(String(init?.body ?? '{}')),
           });
-          return new Response(JSON.stringify({ name: 'projects/pane-test-fcm/messages/1' }), {
+          return new Response(JSON.stringify({ name: 'projects/dela-test-fcm/messages/1' }), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           });
@@ -144,15 +144,15 @@ describe('Final Self-Audit — Server Security, Delivery & Lifecycle Regressions
     });
     expect(devReg.statusCode).toBe(200);
 
-    const paneRes = await srv.app.inject({
+    const delaRes = await srv.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${bob.user.id}`,
+      url: `/api/delas/with-friend/${bob.user.id}`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
     });
-    const paneId = (paneRes.json() as { pane: { id: string } }).pane.id;
+    const delaId = (delaRes.json() as { dela: { id: string } }).dela.id;
     const sendRes = await srv.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: {},
     });
@@ -167,7 +167,7 @@ describe('Final Self-Audit — Server Security, Delivery & Lifecycle Regressions
       url: '/api/devices/dev-and-requeue01/sync-ack',
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
       payload: {
-        paneId,
+        delaId,
         appliedSeq: 1,
         status: 'missing_original',
         tempWallpaperId: tempId,
@@ -203,11 +203,11 @@ describe('Final Self-Audit — Server Security, Delivery & Lifecycle Regressions
       dataDir: createTmpDir(),
       port: 0,
       fcmAuth: {
-        projectId: 'pane-test-fcm',
+        projectId: 'dela-test-fcm',
         staticAccessToken: 'mock-fcm-oauth-token',
         fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
           fcmCalls.push(JSON.parse(String(init?.body ?? '{}')));
-          return new Response(JSON.stringify({ name: 'projects/pane-test-fcm/messages/2' }), {
+          return new Response(JSON.stringify({ name: 'projects/dela-test-fcm/messages/2' }), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           });
@@ -268,16 +268,16 @@ describe('Final Self-Audit — Server Security, Delivery & Lifecycle Regressions
     });
 
     try {
-      const paneRes = await srv.app.inject({
+      const delaRes = await srv.app.inject({
         method: 'POST',
-        url: `/api/panes/with-friend/${bobAndroid.user.id}`,
+        url: `/api/delas/with-friend/${bobAndroid.user.id}`,
         headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       });
-      const paneId = (paneRes.json() as { pane: { id: string } }).pane.id;
+      const delaId = (delaRes.json() as { dela: { id: string } }).dela.id;
 
       const sendRes = await srv.app.inject({
         method: 'POST',
-        url: `/api/panes/${paneId}/send`,
+        url: `/api/delas/${delaId}/send`,
         headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
         payload: {},
       });
@@ -315,15 +315,15 @@ describe('Final Self-Audit — Server Security, Delivery & Lifecycle Regressions
       expect(r.statusCode).toBe(200);
     }
 
-    const paneRes = await srv.app.inject({
+    const delaRes = await srv.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${bob.user.id}`,
+      url: `/api/delas/with-friend/${bob.user.id}`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
     });
-    const paneId = (paneRes.json() as { pane: { id: string } }).pane.id;
+    const delaId = (delaRes.json() as { dela: { id: string } }).dela.id;
     const sendRes = await srv.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: {},
     });
@@ -338,7 +338,7 @@ describe('Final Self-Audit — Server Security, Delivery & Lifecycle Regressions
       url: '/api/devices/dev-win-ack02/sync-ack',
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
       payload: {
-        paneId,
+        delaId,
         appliedSeq: 1,
         status: 'synced',
         tempWallpaperId: androidTempId,
@@ -352,7 +352,7 @@ describe('Final Self-Audit — Server Security, Delivery & Lifecycle Regressions
       url: '/api/devices/dev-and-ack01/sync-ack',
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
       payload: {
-        paneId,
+        delaId,
         appliedSeq: 5,
         status: 'error',
         errorMessage: 'Transient decode error',
@@ -367,7 +367,7 @@ describe('Final Self-Audit — Server Security, Delivery & Lifecycle Regressions
       url: '/api/devices/dev-and-ack01/sync-ack',
       headers: { authorization: `Bearer ${bob.tokens.accessToken}` },
       payload: {
-        paneId,
+        delaId,
         appliedSeq: 1,
         status: 'synced',
         tempWallpaperId: androidTempId,
@@ -508,7 +508,7 @@ describe('Final Self-Audit — Server Security, Delivery & Lifecycle Regressions
       dataDir: createTmpDir(),
       port: 0,
       fcmAuth: {
-        projectId: 'pane-test-fcm',
+        projectId: 'dela-test-fcm',
         staticAccessToken: 'mock-fcm-oauth-token',
         fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
           const parsed = JSON.parse(String(init?.body ?? '{}')) as { message?: { data?: { type?: string } } };
@@ -516,7 +516,7 @@ describe('Final Self-Audit — Server Security, Delivery & Lifecycle Regressions
             fcmStarted();
             await fcmReleasePromise;
           }
-          return new Response(JSON.stringify({ name: 'projects/pane-test-fcm/messages/3' }), {
+          return new Response(JSON.stringify({ name: 'projects/dela-test-fcm/messages/3' }), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           });
@@ -542,15 +542,15 @@ describe('Final Self-Audit — Server Security, Delivery & Lifecycle Regressions
       },
     });
 
-    const paneRes = await srv.app.inject({
+    const delaRes = await srv.app.inject({
       method: 'POST',
-      url: `/api/panes/with-friend/${bob.user.id}`,
+      url: `/api/delas/with-friend/${bob.user.id}`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
     });
-    const paneId = (paneRes.json() as { pane: { id: string } }).pane.id;
+    const delaId = (delaRes.json() as { dela: { id: string } }).dela.id;
     const sendRes = await srv.app.inject({
       method: 'POST',
-      url: `/api/panes/${paneId}/send`,
+      url: `/api/delas/${delaId}/send`,
       headers: { authorization: `Bearer ${alice.tokens.accessToken}` },
       payload: {},
     });

@@ -7,7 +7,7 @@ import {
   persistAuthTokens,
   setConfiguredServerUrl,
 } from '../lib/api.js';
-import { buildWsUrl, PaneRealtimeClient } from '../lib/realtime.js';
+import { buildWsUrl, DelaRealtimeClient } from '../lib/realtime.js';
 
 describe('Client API & WebSocket URL resolution for LAN and Desktop', () => {
   afterEach(() => {
@@ -100,7 +100,7 @@ describe('Client API & WebSocket URL resolution for LAN and Desktop', () => {
     }
     (globalThis as unknown as Record<string, unknown>).WebSocket = MockWebSocket;
 
-    const client = new PaneRealtimeClient();
+    const client = new DelaRealtimeClient();
     try {
       client.connect();
       await vi.waitFor(() => {

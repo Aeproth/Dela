@@ -1,7 +1,7 @@
-import type { PaneRole, TrustGrantStatus } from './types.js';
+import type { DelaRole, TrustGrantStatus } from './types.js';
 
-export interface PaneMemberPermission {
-  role: PaneRole;
+export interface DelaMemberPermission {
+  role: DelaRole;
   canChangeWallpaper: boolean;
 }
 
@@ -11,16 +11,16 @@ export interface DeviceTrustGrantPermission {
   allowHomeStickies: boolean;
 }
 
-export function canViewPane(member: PaneMemberPermission | null): boolean {
+export function canViewDela(member: DelaMemberPermission | null): boolean {
   return member !== null;
 }
 
-export function canDrawOnPane(member: PaneMemberPermission | null): boolean {
+export function canDrawOnDela(member: DelaMemberPermission | null): boolean {
   if (!member) return false;
   return member.role === 'owner' || member.role === 'editor';
 }
 
-export function canSendStickyToPane(member: PaneMemberPermission | null): boolean {
+export function canSendStickyToDela(member: DelaMemberPermission | null): boolean {
   if (!member) return false;
   return (
     member.role === 'owner' ||
@@ -29,12 +29,12 @@ export function canSendStickyToPane(member: PaneMemberPermission | null): boolea
   );
 }
 
-export function canModifyWallpaper(member: PaneMemberPermission | null): boolean {
+export function canModifyWallpaper(member: DelaMemberPermission | null): boolean {
   if (!member) return false;
   return member.role === 'owner' || (member.role === 'editor' && member.canChangeWallpaper);
 }
 
-export function canManageMembers(member: PaneMemberPermission | null): boolean {
+export function canManageMembers(member: DelaMemberPermission | null): boolean {
   return member?.role === 'owner';
 }
 

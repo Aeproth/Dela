@@ -2,8 +2,8 @@
 # Kopiera denna fil till: C:\Users\levi\.cloudflared\config.yml
 # Skapa tunneln först med:
 #   cloudflared tunnel login
-#   cloudflared tunnel create pane-prod
-#   cloudflared tunnel route dns pane-prod [FYLL_I_DIN_PERMANENTA_DOMÄN]
+#   cloudflared tunnel create dela-prod
+#   cloudflared tunnel route dns dela-prod [FYLL_I_DIN_PERMANENTA_DOMÄN]
 
 tunnel: [FYLL_I_DITT_CLOUDFLARE_TUNNEL_UUID]
 credentials-file: C:\Users\levi\.cloudflared\[FYLL_I_DITT_CLOUDFLARE_TUNNEL_UUID].json

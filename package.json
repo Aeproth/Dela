@@ -1,27 +1,27 @@
 {
-  "name": "pane",
+  "name": "dela",
   "version": "0.1.0",
   "private": true,
-  "description": "Pane — A Shared Interactive Screen Experience",
+  "description": "Dela — A Shared Interactive Screen Experience",
   "workspaces": [
     "packages/shared",
     "apps/server",
     "apps/client"
   ],
   "scripts": {
-    "dev:server": "npm run dev --workspace=@pane/server",
-    "start:server": "npm run start --workspace=@pane/server",
-    "dev:client": "npm run dev --workspace=@pane/client",
-    "dev:client:lan": "npm run dev:lan --workspace=@pane/client",
-    "preview:client:lan": "npm run preview:lan --workspace=@pane/client",
-    "build": "npm run build --workspace=@pane/shared && npm run build --workspace=@pane/server && npm run build --workspace=@pane/client",
-    "typecheck": "npm run typecheck --workspace=@pane/shared && npm run typecheck --workspace=@pane/server && npm run typecheck --workspace=@pane/client",
-    "test": "npm run test --workspace=@pane/shared && npm run test --workspace=@pane/server && npm run test --workspace=@pane/client",
+    "dev:server": "npm run dev --workspace=@dela/server",
+    "start:server": "npm run start --workspace=@dela/server",
+    "dev:client": "npm run dev --workspace=@dela/client",
+    "dev:client:lan": "npm run dev:lan --workspace=@dela/client",
+    "preview:client:lan": "npm run preview:lan --workspace=@dela/client",
+    "build": "npm run build --workspace=@dela/shared && npm run build --workspace=@dela/server && npm run build --workspace=@dela/client",
+    "typecheck": "npm run typecheck --workspace=@dela/shared && npm run typecheck --workspace=@dela/server && npm run typecheck --workspace=@dela/client",
+    "test": "npm run test --workspace=@dela/shared && npm run test --workspace=@dela/server && npm run test --workspace=@dela/client",
     "test:live": "node scripts/smoke-live.mjs",
     "test:rust": "cargo test --manifest-path apps/client/src-tauri/Cargo.toml",
     "test:windows": "node scripts/verify-phase4-windows.mjs",
-    "tauri:dev": "npm run build --workspace=@pane/shared && npm run tauri:dev --workspace=@pane/client",
-    "tauri:build": "npm run build --workspace=@pane/shared && npm run tauri:build --workspace=@pane/client"
+    "tauri:dev": "npm run build --workspace=@dela/shared && npm run tauri:dev --workspace=@dela/client",
+    "tauri:build": "npm run build --workspace=@dela/shared && npm run tauri:build --workspace=@dela/client"
   },
   "engines": {
     "node": ">=22.0.0"

@@ -31,7 +31,7 @@
     <init>();
 }
 
-# Preserve Firebase Messaging service and Pane FCM components under R8 Full Mode
+# Preserve Firebase Messaging service and Dela FCM components under R8 Full Mode
 -keep class * extends com.google.firebase.messaging.FirebaseMessagingService {
     <init>();
     public void onMessageReceived(com.google.firebase.messaging.RemoteMessage);
@@ -39,21 +39,21 @@
     public void onDeletedMessages();
 }
 
-# Preserve Pane native Android plugin, WorkManager workers, FCM service, AppWidgetProvider, Service, and Receiver
--keep class com.pane.app.PaneAndroidPlugin { *; }
--keep class com.pane.app.PaneSyncWorker { *; }
--keep class com.pane.app.PaneApplyAckSyncWorker { *; }
--keep class com.pane.app.PaneWallpaperRevertWorker { *; }
--keep class com.pane.app.PaneRevertAckSyncWorker { *; }
--keep class com.pane.app.PaneStickyNoteFetchWorker { *; }
--keep class com.pane.app.PaneFcmTokenSyncWorker { *; }
--keep class com.pane.app.PaneLogoutRevocationWorker { *; }
--keep class com.pane.app.PaneFirebaseMessagingService { *; }
--keep class com.pane.app.PaneFcmManager { *; }
--keep class com.pane.app.PaneStickyBoardWidgetProvider { *; }
--keep class com.pane.app.PaneLanSyncService { *; }
--keep class com.pane.app.PaneBootReceiver { *; }
--keep class com.pane.app.PaneRevertAlarmReceiver { *; }
--keep class com.pane.app.PaneDebugFcmReceiver { *; }
--keep class com.pane.app.PaneCameraActivity { *; }
--keep class com.pane.app.MainActivity { *; }
+# Preserve Dela native Android plugin, WorkManager workers, FCM service, AppWidgetProvider, Service, and Receiver
+-keep class com.dela.app.DelaAndroidPlugin { *; }
+-keep class com.dela.app.DelaSyncWorker { *; }
+-keep class com.dela.app.DelaApplyAckSyncWorker { *; }
+-keep class com.dela.app.DelaWallpaperRevertWorker { *; }
+-keep class com.dela.app.DelaRevertAckSyncWorker { *; }
+-keep class com.dela.app.DelaStickyNoteFetchWorker { *; }
+-keep class com.dela.app.DelaFcmTokenSyncWorker { *; }
+-keep class com.dela.app.DelaLogoutRevocationWorker { *; }
+-keep class com.dela.app.DelaFirebaseMessagingService { *; }
+-keep class com.dela.app.DelaFcmManager { *; }
+-keep class com.dela.app.DelaStickyBoardWidgetProvider { *; }
+-keep class com.dela.app.DelaLanSyncService { *; }
+-keep class com.dela.app.DelaBootReceiver { *; }
+-keep class com.dela.app.DelaRevertAlarmReceiver { *; }
+-keep class com.dela.app.DelaDebugFcmReceiver { *; }
+-keep class com.dela.app.DelaCameraActivity { *; }
+-keep class com.dela.app.MainActivity { *; }

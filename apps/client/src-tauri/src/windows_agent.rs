@@ -1,7 +1,7 @@
-//! Independent headless Windows background synchronization agent (`pane-desktop.exe --sync-agent`).
+//! Independent headless Windows background synchronization agent (`dela-desktop.exe --sync-agent`).
 //!
 //! Runs completely decoupled from the Tauri GUI / WebView2 process so Windows 11 desktop
-//! wallpapers update automatically even when the main Pane window is closed, after app
+//! wallpapers update automatically even when the main Dela window is closed, after app
 //! restarts, after Wi-Fi/network drops, and after Windows restarts — with zero visible
 //! window, single-instance protection, cross-process auth refresh locking, and strict
 //! original-wallpaper backup preservation (Rules 1–10).
@@ -43,22 +43,22 @@ const MAX_CACHED_ASSETS: usize = 60;
 pub fn sync_agent_mutex_name() -> &'static str {
     #[cfg(debug_assertions)]
     {
-        "Local\\PaneSyncAgentMutex_Test"
+        "Local\\DelaSyncAgentMutex_Test"
     }
     #[cfg(not(debug_assertions))]
     {
-        "Local\\PaneSyncAgentMutex_Prod"
+        "Local\\DelaSyncAgentMutex_Prod"
     }
 }
 
 pub fn sync_apply_mutex_name() -> &'static str {
     #[cfg(debug_assertions)]
     {
-        "Local\\PaneSyncApplyMutex_Test"
+        "Local\\DelaSyncApplyMutex_Test"
     }
     #[cfg(not(debug_assertions))]
     {
-        "Local\\PaneSyncApplyMutex_Prod"
+        "Local\\DelaSyncApplyMutex_Prod"
     }
 }
 
@@ -75,7 +75,7 @@ pub struct PendingRevertAck {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingApplyAck {
-    pub pane_id: String,
+    pub dela_id: String,
     pub applied_seq: u64,
     #[serde(default)]
     pub sync_marker: Option<String>,
@@ -125,9 +125,9 @@ pub struct WindowsSyncAgentStatus {
 struct PendingSyncItem {
     #[allow(dead_code)]
     grant_id: String,
-    pane_id: String,
+    dela_id: String,
     #[serde(default)]
-    pane_title: String,
+    dela_title: String,
     #[serde(default)]
     grantee_display_name: String,
     #[serde(default)]
@@ -258,7 +258,7 @@ pub fn reset_agent_state_for_logout() {
     let mut cfg = load_config();
     cfg.active_temp_wallpaper = None;
     cfg.device_id = None;
-    cfg.auto_apply_pane_id = None;
+    cfg.auto_apply_dela_id = None;
     cfg.auto_apply_enabled = false;
     cfg.original_wallpaper_path = None;
     cfg.last_applied_wallpaper_path = None;
@@ -341,19 +341,19 @@ pub fn build_register_device_ws_frame(device_id: &str) -> String {
 }
 
 pub fn is_same_send_already_applied(
-    pane_id: &str,
+    dela_id: &str,
     seq: u64,
     pending_updated_at: Option<&str>,
     state: &SyncAgentState,
 ) -> bool {
     let marker = build_sync_marker(seq, pending_updated_at);
-    if let Some(prev_marker) = state.applied_markers.get(pane_id) {
+    if let Some(prev_marker) = state.applied_markers.get(dela_id) {
         if prev_marker == &marker {
             return true;
         }
     }
     if pending_updated_at.map(str::trim).filter(|s| !s.is_empty()).is_none() {
-        if let Some(&prev_seq) = state.applied_seqs.get(pane_id) {
+        if let Some(&prev_seq) = state.applied_seqs.get(dela_id) {
             if prev_seq >= seq && seq > 0 {
                 return true;
             }
@@ -447,7 +447,7 @@ fn agent_authed_request(
         return Ok(first);
     }
 
-    // Serialized cross-process refresh using Local\PaneAuthRefreshMutex_* so UI + agent NEVER race!
+    // Serialized cross-process refresh using Local\DelaAuthRefreshMutex_* so UI + agent NEVER race!
     let refreshed = refresh_tokens_locked(
         &vault_path,
         server_url,
@@ -589,18 +589,18 @@ fn capture_verified_windows_original(
     monitor_id: Option<&str>,
     existing_original_path: Option<&str>,
 ) -> Result<String, String> {
-    // W-05: Refuse copying a Pane-rendered wallpaper inside `wallpapers_dir()`, and use
+    // W-05: Refuse copying a Dela-rendered wallpaper inside `wallpapers_dir()`, and use
     // `backup_original_wallpaper_verified` (with TranscodedWallpaper + per-monitor fallback).
     let wall_dir_lower = wallpapers_dir().to_string_lossy().to_lowercase();
     let current_wall = monitor_id
         .and_then(|mid| crate::platform::windows::get_monitor_wallpaper(mid).ok().flatten())
         .or_else(|| get_current_wallpaper().ok().flatten());
-    let current_is_pane_rendered = current_wall
+    let current_is_dela_rendered = current_wall
         .as_deref()
         .map(|p| p.to_lowercase().starts_with(&wall_dir_lower))
         .unwrap_or(false);
 
-    if !current_is_pane_rendered {
+    if !current_is_dela_rendered {
         if let Ok(verified) = crate::platform::windows::backup_original_wallpaper_verified(
             current_wall.as_deref(),
             monitor_id,
@@ -632,7 +632,7 @@ fn capture_verified_windows_original(
         }
     }
 
-    Err("Could not capture a verified original Windows wallpaper backup before applying temporary Pane.".into())
+    Err("Could not capture a verified original Windows wallpaper backup before applying temporary Dela.".into())
 }
 
 fn fetch_asset_rgba_cached(server_url: &str, asset_id: &str) -> Result<RgbaImage, String> {
@@ -683,8 +683,8 @@ fn prune_asset_cache(cache_dir: &Path) {
     }
 }
 
-fn prune_old_wallpapers(pane_id: &str, keep_path: &Path) {
-    let prefix = format!("pane-{pane_id}-");
+fn prune_old_wallpapers(dela_id: &str, keep_path: &Path) {
+    let prefix = format!("dela-{dela_id}-");
     let Ok(entries) = fs::read_dir(wallpapers_dir()) else {
         return;
     };
@@ -751,7 +751,7 @@ fn flush_pending_apply_ack_locked(server_url: &str, device_id: &str) {
         return;
     };
     let mut ack_obj = serde_json::json!({
-        "paneId": ack.pane_id,
+        "delaId": ack.dela_id,
         "appliedSeq": ack.applied_seq,
         "status": "synced",
     });
@@ -897,7 +897,7 @@ fn run_temp_revert_check() {
         let body = if reverted {
             format!(
                 "Your original desktop wallpaper was automatically restored after 24 hours ({}).",
-                active.pane_title
+                active.dela_title
             )
         } else {
             err_msg.unwrap_or_else(|| "Temporary wallpaper expired.".into())
@@ -911,7 +911,7 @@ fn run_temp_revert_check() {
     }
 }
 
-/// Fetches pending authorized updates for this Windows device, renders any new Pane surface
+/// Fetches pending authorized updates for this Windows device, renders any new Dela surface
 /// natively (no WebView2), preserves original wallpaper backups (Rules 1–10), applies the
 /// wallpaper via Win32, and confirms delivery via `/sync-ack`.
 pub fn sync_pending_surfaces_once(server_url: &str, device_id: &str) -> Result<usize, String> {
@@ -1001,7 +1001,7 @@ fn sync_pending_surfaces_pass(
                 &mut st,
             );
             let mut sup_ack = serde_json::json!({
-                "paneId": item.pane_id,
+                "delaId": item.dela_id,
                 "appliedSeq": item.current_seq,
                 "status": "superseded",
                 "syncMarker": item.pending_updated_at,
@@ -1030,14 +1030,14 @@ fn sync_pending_surfaces_pass(
                 || has_applied_delivery_id(item.temp_wallpaper_id.as_deref(), &st);
         if delivery_already_applied
             || is_same_send_already_applied(
-                &item.pane_id,
+                &item.dela_id,
                 item.current_seq,
                 item.pending_updated_at.as_deref(),
                 &st,
             )
         {
             let ack = serde_json::json!({
-                "paneId": item.pane_id,
+                "delaId": item.dela_id,
                 "appliedSeq": item.current_seq,
                 "status": "synced",
                 "syncMarker": item.pending_updated_at,
@@ -1066,7 +1066,7 @@ fn sync_pending_surfaces_pass(
                 &mut st,
             );
             let mut ack = serde_json::json!({
-                "paneId": item.pane_id,
+                "delaId": item.dela_id,
                 "appliedSeq": item.current_seq,
                 "status": "superseded",
                 "syncMarker": item.pending_updated_at,
@@ -1085,7 +1085,7 @@ fn sync_pending_surfaces_pass(
         }
 
         // 1. Fetch canonical SurfaceRenderDocument and UNWRAP `{ "surface": ... }` envelope (R-01 / W-01!)
-        let surf_path = format!("/api/panes/{}/surface?target=desktop_wallpaper", item.pane_id);
+        let surf_path = format!("/api/delas/{}/surface?target=desktop_wallpaper", item.dela_id);
         let surf_resp = agent_authed_request("GET", server_url, &surf_path, None)?;
         if !(200..300).contains(&surf_resp.status) {
             // Do NOT fall through and apply an OLDER wallpaper from items[1..] when the newest
@@ -1142,8 +1142,8 @@ fn sync_pending_surfaces_pass(
                         }
                         Err(err_msg) => {
                             let mut err_ack = serde_json::json!({
-                                "paneId": item.pane_id,
-                                "appliedSeq": st.applied_seqs.get(&item.pane_id).copied().unwrap_or(0),
+                                "delaId": item.dela_id,
+                                "appliedSeq": st.applied_seqs.get(&item.dela_id).copied().unwrap_or(0),
                                 "status": "missing_original",
                                 "errorMessage": err_msg,
                                 "tempWallpaperId": item.temp_wallpaper_id,
@@ -1167,8 +1167,8 @@ fn sync_pending_surfaces_pass(
                 OriginalBackupPlan::AbortMissingLockedOriginal => {
                     let err_msg = "Refused temporary wallpaper apply: locked original backup is missing (Rule 8).".to_string();
                     let mut err_ack = serde_json::json!({
-                        "paneId": item.pane_id,
-                        "appliedSeq": st.applied_seqs.get(&item.pane_id).copied().unwrap_or(0),
+                        "delaId": item.dela_id,
+                        "appliedSeq": st.applied_seqs.get(&item.dela_id).copied().unwrap_or(0),
                         "status": "missing_original",
                         "errorMessage": err_msg,
                         "tempWallpaperId": item.temp_wallpaper_id,
@@ -1189,7 +1189,7 @@ fn sync_pending_surfaces_pass(
                 }
             }
         } else if !has_active_temp && !locked_valid {
-            // Permanent friend Pane with no original saved yet: capture real Windows wallpaper ONCE
+            // Permanent friend Dela with no original saved yet: capture real Windows wallpaper ONCE
             // so Settings -> Restore can always return to it!
             if let Ok(captured) = capture_verified_windows_original(
                 server_url,
@@ -1232,13 +1232,13 @@ fn sync_pending_surfaces_pass(
         // 4. Render monitor-sized PNG natively (zero WebView2!)
         let (target_w, target_h) = resolve_target_dimensions(cfg.monitor_id.as_deref());
         let rendered = render_surface_document_to_rgba(&doc, &assets, target_w, target_h);
-        let safe_pane: String = item
-            .pane_id
+        let safe_dela: String = item
+            .dela_id
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
             .collect();
         let png_path = wallpapers_dir().join(format!(
-            "pane-{safe_pane}-seq-{doc_seq}-{}.png",
+            "dela-{safe_dela}-seq-{doc_seq}-{}.png",
             now_epoch_ms()
         ));
         encode_rgba_to_png(&rendered, &png_path)?;
@@ -1258,7 +1258,7 @@ fn sync_pending_surfaces_pass(
             continue;
         }
         // Only prune older PNGs AFTER Win32 apply succeeds so `last_applied_wallpaper_path` stays valid on error!
-        prune_old_wallpapers(&safe_pane, &png_path);
+        prune_old_wallpapers(&safe_dela, &png_path);
 
         wallpaper_applied_this_run = true;
         applied_count += 1;
@@ -1270,8 +1270,8 @@ fn sync_pending_surfaces_pass(
         cfg.last_applied_wallpaper_path = Some(apply_res.path.clone());
         let _ = save_config(&cfg);
 
-        st.applied_markers.insert(item.pane_id.clone(), marker);
-        st.applied_seqs.insert(item.pane_id.clone(), doc_seq);
+        st.applied_markers.insert(item.dela_id.clone(), marker);
+        st.applied_seqs.insert(item.dela_id.clone(), doc_seq);
         record_applied_delivery_id(
             item.delivery_id
                 .as_deref()
@@ -1289,11 +1289,11 @@ fn sync_pending_surfaces_pass(
             cfg_local.active_temp_wallpaper = Some(NativeActiveTempWallpaper {
                 id: tid.clone(),
                 version: item.temp_wallpaper_version.unwrap_or(1),
-                pane_id: item.pane_id.clone(),
-                pane_title: if item.pane_title.is_empty() {
-                    "Shared Pane".into()
+                dela_id: item.dela_id.clone(),
+                dela_title: if item.dela_title.is_empty() {
+                    "Shared Dela".into()
                 } else {
-                    item.pane_title.clone()
+                    item.dela_title.clone()
                 },
                 sender_display_name: if item.grantee_display_name.is_empty() {
                     "Friend".into()
@@ -1313,7 +1313,7 @@ fn sync_pending_surfaces_pass(
         // 7. Confirm delivery to server via `/sync-ack` (or persist durable pending_apply_ack if offline)
         let applied_at_iso = format_utc_rfc3339_ms(now_epoch_ms());
         let pending_ack = PendingApplyAck {
-            pane_id: item.pane_id.clone(),
+            dela_id: item.dela_id.clone(),
             applied_seq: doc_seq,
             sync_marker: item.pending_updated_at.clone(),
             temp_wallpaper_id: item.temp_wallpaper_id.clone(),
@@ -1322,7 +1322,7 @@ fn sync_pending_surfaces_pass(
             applied_at: Some(applied_at_iso.clone()),
         };
         let mut ack_obj = serde_json::json!({
-            "paneId": pending_ack.pane_id,
+            "delaId": pending_ack.dela_id,
             "appliedSeq": pending_ack.applied_seq,
             "status": "synced",
         });
@@ -1505,7 +1505,7 @@ fn handle_ws_message(text: &str, server_url: &str, device_id: &str) {
     }
 }
 
-/// Entry point for `pane-desktop.exe --sync-agent`.
+/// Entry point for `dela-desktop.exe --sync-agent`.
 /// Runs indefinitely as a lightweight, single-instance headless background process.
 pub fn run_sync_agent_forever() -> Result<(), String> {
     let Some(_instance_guard) =
@@ -1682,19 +1682,19 @@ mod tests {
     fn builds_and_deduplicates_sync_markers_preventing_duplicate_wallpaper_applies() {
         let mut st = SyncAgentState::default();
         assert!(!is_same_send_already_applied(
-            "pane-1",
+            "dela-1",
             4,
             Some("2026-12-07T18:00:00.000Z"),
             &st
         ));
 
         let marker = build_sync_marker(4, Some("2026-12-07T18:00:00.000Z"));
-        st.applied_markers.insert("pane-1".into(), marker);
-        st.applied_seqs.insert("pane-1".into(), 4);
+        st.applied_markers.insert("dela-1".into(), marker);
+        st.applied_seqs.insert("dela-1".into(), 4);
 
         // Exact same send MUST be deduplicated
         assert!(is_same_send_already_applied(
-            "pane-1",
+            "dela-1",
             4,
             Some("2026-12-07T18:00:00.000Z"),
             &st
@@ -1702,7 +1702,7 @@ mod tests {
 
         // Re-sending same seq with a newer timestamp MUST NOT be skipped!
         assert!(!is_same_send_already_applied(
-            "pane-1",
+            "dela-1",
             4,
             Some("2026-12-07T18:05:00.000Z"),
             &st
@@ -1718,16 +1718,16 @@ mod tests {
         let ws_lan = build_ws_url("http://192.168.3.2:4100", "tk_123", "dev-win-1").unwrap();
         assert_eq!(ws_lan, "ws://192.168.3.2:4100/ws?ticket=tk_123&deviceId=dev-win-1");
 
-        let wss_prod = build_ws_url("https://pane.example.com/", "tk_456", "dev-win-2").unwrap();
-        assert_eq!(wss_prod, "wss://pane.example.com/ws?ticket=tk_456&deviceId=dev-win-2");
+        let wss_prod = build_ws_url("https://dela.example.com/", "tk_456", "dev-win-2").unwrap();
+        assert_eq!(wss_prod, "wss://dela.example.com/ws?ticket=tk_456&deviceId=dev-win-2");
     }
 
     #[test]
     fn isolates_debug_sync_agent_mutexes_from_production() {
         #[cfg(debug_assertions)]
         {
-            assert_eq!(sync_agent_mutex_name(), "Local\\PaneSyncAgentMutex_Test");
-            assert_eq!(sync_apply_mutex_name(), "Local\\PaneSyncApplyMutex_Test");
+            assert_eq!(sync_agent_mutex_name(), "Local\\DelaSyncAgentMutex_Test");
+            assert_eq!(sync_apply_mutex_name(), "Local\\DelaSyncApplyMutex_Test");
         }
     }
 

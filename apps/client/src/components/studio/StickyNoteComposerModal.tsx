@@ -5,7 +5,7 @@ import {
   type StickyCanvasObject,
   type StickyColorTheme,
   type StrokeObject,
-} from '@pane/shared';
+} from '@dela/shared';
 
 export interface StickyCanvasDraft {
   title: string;
@@ -221,7 +221,7 @@ export function StickyNoteComposerModal({
       aria-label={initial ? 'Edit sticky note' : 'Add sticky note'}
     >
       <form
-        className="pane-card modal-card"
+        className="dela-card modal-card"
         style={{ maxWidth: 460 }}
         onSubmit={handleSubmit}
       >
@@ -248,16 +248,16 @@ export function StickyNoteComposerModal({
 
         <div className="auth-form">
           {error && (
-            <div className="pane-alert pane-alert--error" role="alert">
+            <div className="dela-alert dela-alert--error" role="alert">
               {error}
             </div>
           )}
 
-          <div className="pane-field">
+          <div className="dela-field">
             <label htmlFor="canvas-sticky-title">Header (Optional)</label>
             <input
               id="canvas-sticky-title"
-              className="pane-input"
+              className="dela-input"
               placeholder="e.g. Good morning"
               value={title}
               maxLength={80}
@@ -265,11 +265,11 @@ export function StickyNoteComposerModal({
             />
           </div>
 
-          <div className="pane-field">
+          <div className="dela-field">
             <label htmlFor="canvas-sticky-content">Note Text</label>
             <textarea
               id="canvas-sticky-content"
-              className="pane-textarea"
+              className="dela-textarea"
               placeholder="Write a note to pin on the shared screen…"
               value={content}
               maxLength={500}
@@ -360,7 +360,7 @@ export function StickyNoteComposerModal({
             </div>
           </div>
 
-          <div className="pane-field">
+          <div className="dela-field">
             <label htmlFor="canvas-sticky-size">
               Text Size ({Math.round(fontSize * 1000)})
             </label>
@@ -466,12 +466,12 @@ export function StickyNoteComposerModal({
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
             <button
               type="button"
-              className="pane-button pane-button--secondary"
+              className="dela-button dela-button--secondary"
               onClick={onCancel}
             >
               Cancel
             </button>
-            <button type="submit" className="pane-button pane-button--primary">
+            <button type="submit" className="dela-button dela-button--primary">
               <Check size={15} /> {initial ? 'Update Sticky Note' : 'Pin on Canvas'}
             </button>
           </div>

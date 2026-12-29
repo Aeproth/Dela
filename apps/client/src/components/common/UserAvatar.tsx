@@ -41,7 +41,7 @@ export function getAvatarInitials(user: AvatarIdentity): string {
 }
 
 export function getDefaultAvatarGradient(user: AvatarIdentity): string {
-  const seed = user.id || user.username || user.displayName || 'pane-user';
+  const seed = user.id || user.username || user.displayName || 'dela-user';
   const idx = hashIdentity(seed) % DEFAULT_AVATAR_GRADIENTS.length;
   const pair = DEFAULT_AVATAR_GRADIENTS[idx] ?? DEFAULT_AVATAR_GRADIENTS[0]!;
   return `linear-gradient(135deg, ${pair[0]}, ${pair[1]})`;

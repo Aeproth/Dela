@@ -1,4 +1,4 @@
-# Pane – Drift-, backup-, återställnings- & utrullningsguide (Windows-server)
+# Dela – Drift-, backup-, återställnings- & utrullningsguide (Windows-server)
 
 Denna guide beskriver hur din Windows-dator (Ryzen 7 5700X, 16 GB RAM, 2 TB NVMe, ~258/240 Mbps) konfigureras som stabil produktionsserver för upp till ~10–100 användare med **SQLite**, permanent HTTPS-domän via **namngiven Cloudflare Tunnel**, automatisk start/omstart, säkerhetskopiering och övervakning.
 
@@ -19,18 +19,18 @@ Denna guide beskriver hur din Windows-dator (Ryzen 7 5700X, 16 GB RAM, 2 TB NVMe
 2. **Skapa en namngiven Cloudflare Tunnel** (i en vanlig PowerShell):
    ```powershell
    cloudflared tunnel login
-   cloudflared tunnel create pane-prod
+   cloudflared tunnel create dela-prod
    ```
 3. **Koppla domänen till tunneln via DNS:**
    ```powershell
-   cloudflared tunnel route dns pane-prod <DIN-PERMANENTA-DOMÄN>
+   cloudflared tunnel route dns dela-prod <DIN-PERMANENTA-DOMÄN>
    ```
    Skapa sedan `C:\Users\levi\.cloudflared\config.yml` utifrån mallen [docs/templates/cloudflared-config.yml.example](./templates/cloudflared-config.yml.example) (ersätt `[FYLL_I_DITT_CLOUDFLARE_TUNNEL_UUID]` och `[FYLL_I_DIN_PERMANENTA_DOMÄN]`).
-4. **Konfigurera serverns publika URL och operatörsuppgifter:** Kopiera [docs/templates/server.env.example](./templates/server.env.example) till `C:\Users\levi\.pane-config\server.env` (utanför Git-repot) och begränsa filrättigheterna till ditt konto. Fyll i `PANE_OPERATOR_NAME` och `PANE_SUPPORT_EMAIL`.
-5. **Konfigurera CORS och proxy-trust i `server.env`:** Ange `PANE_CORS_ORIGINS=https://<DIN-PERMANENTA-DOMÄN>`, `PANE_ALLOW_LAN_ORIGINS=false`, `PANE_TRUST_PROXY=loopback` och `PANE_HOST=127.0.0.1`. *(Tauri-klienternas egna origins `tauri://localhost`, `http://tauri.localhost` och `https://tauri.localhost` tillåts automatiskt av servern även i produktionsläge.)*
+4. **Konfigurera serverns publika URL och operatörsuppgifter:** Kopiera [docs/templates/server.env.example](./templates/server.env.example) till `C:\Users\levi\.dela-config\server.env` (utanför Git-repot) och begränsa filrättigheterna till ditt konto. Fyll i `DELA_OPERATOR_NAME` och `DELA_SUPPORT_EMAIL`.
+5. **Konfigurera CORS och proxy-trust i `server.env`:** Ange `DELA_CORS_ORIGINS=https://<DIN-PERMANENTA-DOMÄN>`, `DELA_ALLOW_LAN_ORIGINS=false`, `DELA_TRUST_PROXY=loopback` och `DELA_HOST=127.0.0.1`. *(Tauri-klienternas egna origins `tauri://localhost`, `http://tauri.localhost` och `https://tauri.localhost` tillåts automatiskt av servern även i produktionsläge.)*
 6. **Starta servern säkert och installera tunneln som tjänst:**
    - Ta först en manuell backup med `scripts\server-backup.ps1`.
-   - Starta nya servern via `scripts\start-pane-production.ps1` (eller registrera schemalagd tjänst med `scripts\setup-windows-production-server.ps1` när du godkänner det).
+   - Starta nya servern via `scripts\start-dela-production.ps1` (eller registrera schemalagd tjänst med `scripts\setup-windows-production-server.ps1` när du godkänner det).
    - Installera tunneln i Administratörs-PowerShell:
      ```powershell
      cloudflared service install
@@ -48,13 +48,13 @@ Denna guide beskriver hur din Windows-dator (Ryzen 7 5700X, 16 GB RAM, 2 TB NVMe
     powershell -ExecutionPolicy Bypass -File scripts\build-android-release.ps1 -ProductionServerUrl "https://<DIN-PERMANENTA-DOMÄN>"
     powershell -ExecutionPolicy Bypass -File scripts\build-windows-release.ps1 -ProductionServerUrl "https://<DIN-PERMANENTA-DOMÄN>"
     ```
-    Stäng av Wi-Fi på telefonen, logga in över 4G/5G och verifiera både **Send Pane** och **Sticky Notes** med stängd app.
+    Stäng av Wi-Fi på telefonen, logga in över 4G/5G och verifiera både **Send Dela** och **Sticky Notes** med stängd app.
 
 ---
 
 ## 3. Produktionskonfiguration (`server.env`)
 
-Se färdig mall utan påhittade värden i [docs/templates/server.env.example](./templates/server.env.example). Kopiera den till `C:\Users\levi\.pane-config\server.env` och fyll i dina riktiga uppgifter.
+Se färdig mall utan påhittade värden i [docs/templates/server.env.example](./templates/server.env.example). Kopiera den till `C:\Users\levi\.dela-config\server.env` och fyll i dina riktiga uppgifter.
 
 ---
 
@@ -63,16 +63,16 @@ Se färdig mall utan påhittade värden i [docs/templates/server.env.example](./
 Kör först en torrkörning (`-WhatIf`) och därefter skarpt i **Administratörs-PowerShell**:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File C:\Users\levi\Desktop\Pane\scripts\setup-windows-production-server.ps1 -WhatIf
-powershell -ExecutionPolicy Bypass -File C:\Users\levi\Desktop\Pane\scripts\setup-windows-production-server.ps1
+powershell -ExecutionPolicy Bypass -File C:\Users\levi\Desktop\Dela\scripts\setup-windows-production-server.ps1 -WhatIf
+powershell -ExecutionPolicy Bypass -File C:\Users\levi\Desktop\Dela\scripts\setup-windows-production-server.ps1
 ```
 
 Skriptet konfigurerar automatiskt:
 - **Ingen sömn på nätström:** `powercfg /change standby-timeout-ac 0` och `hibernate-timeout-ac 0`.
 - **Brandvägg:** Blockerar inkommande TCP `4000` externt (utöver att servern bara lyssnar på `127.0.0.1`). Cloudflare Tunnel använder endast utgående anslutningar — noll portöppningar i routern!
-- **Schemalagd aktivitet `PaneServerProduction`:** Startar `scripts/start-pane-production.ps1` vid Windows-start och startar automatiskt om vid krasch (`RestartInterval = 1 min`, `RestartCount = 999`).
-- **Daglig backup `PaneServerDailyBackup`:** Kör `scripts/server-backup.ps1` kl. 03:30 varje natt till `C:\Users\levi\PaneBackups` (14 dagars historik).
-- **Övervakning `PaneServerHealthMonitor`:** Kör `scripts/server-health-monitor.ps1` var 15:e minut och loggar hälsa, FCM-status, ledigt diskutrymme och DB/upload-storlek till `apps\server\data\logs\health-monitor.log`.
+- **Schemalagd aktivitet `DelaServerProduction`:** Startar `scripts/start-dela-production.ps1` vid Windows-start och startar automatiskt om vid krasch (`RestartInterval = 1 min`, `RestartCount = 999`).
+- **Daglig backup `DelaServerDailyBackup`:** Kör `scripts/server-backup.ps1` kl. 03:30 varje natt till `C:\Users\levi\DelaBackups` (14 dagars historik).
+- **Övervakning `DelaServerHealthMonitor`:** Kör `scripts/server-health-monitor.ps1` var 15:e minut och loggar hälsa, FCM-status, ledigt diskutrymme och DB/upload-storlek till `apps\server\data\logs\health-monitor.log`.
 
 ---
 
@@ -80,27 +80,27 @@ Skriptet konfigurerar automatiskt:
 
 ### Manuell backup
 ```powershell
-powershell -ExecutionPolicy Bypass -File C:\Users\levi\Desktop\Pane\scripts\server-backup.ps1
+powershell -ExecutionPolicy Bypass -File C:\Users\levi\Desktop\Dela\scripts\server-backup.ps1
 ```
 - Använder SQLite `VACUUM INTO` (kraschsäker även när servern kör) + `PRAGMA integrity_check`.
 - **Hemligheter sparas ALDRIG i vanliga backuper:** `.jwt-secret`, `firebase-service-account.json` och `.env` exkluderas alltid. Förvara separata krypterade kopior av dessa samt din Android upload-keystore i lösenordshanterare + krypterad USB-sticka.
-- NTFS-behörigheter på `C:\Users\levi\PaneBackups` begränsas till ditt användarkonto och `SYSTEM`.
+- NTFS-behörigheter på `C:\Users\levi\DelaBackups` begränsas till ditt användarkonto och `SYSTEM`.
 
 ### Återställning (verifierad i isolerat test)
-1. Stoppa `PaneServerProduction` (och vänta tills `node.exe` avslutat):
+1. Stoppa `DelaServerProduction` (och vänta tills `node.exe` avslutat):
    ```powershell
-   Stop-ScheduledTask -TaskName PaneServerProduction
+   Stop-ScheduledTask -TaskName DelaServerProduction
    ```
 2. Kör återställningsskriptet:
    ```powershell
-   powershell -ExecutionPolicy Bypass -File C:\Users\levi\Desktop\Pane\scripts\server-restore.ps1 `
-     -BackupDir "C:\Users\levi\PaneBackups\pane-backup-YYYY-MM-DD_HH-mm-ss" `
-     -TargetDataDir "C:\Users\levi\Desktop\Pane\apps\server\data"
+   powershell -ExecutionPolicy Bypass -File C:\Users\levi\Desktop\Dela\scripts\server-restore.ps1 `
+     -BackupDir "C:\Users\levi\DelaBackups\dela-backup-YYYY-MM-DD_HH-mm-ss" `
+     -TargetDataDir "C:\Users\levi\Desktop\Dela\apps\server\data"
    ```
    Skriptet verifierar SHA-256 på varje fil i `manifest.json`, kör `PRAGMA integrity_check` före och efter, sparar automatiskt en för-återställningskopia av befintlig DB, och rör aldrig `.jwt-secret` eller `firebase-service-account.json`.
 3. Starta servern igen:
    ```powershell
-   Start-ScheduledTask -TaskName PaneServerProduction
+   Start-ScheduledTask -TaskName DelaServerProduction
    ```
 
 ---
@@ -108,21 +108,21 @@ powershell -ExecutionPolicy Bypass -File C:\Users\levi\Desktop\Pane\scripts\serv
 ## 6. Samordnad driftsättning av ny server + klienter (Protokollkompatibilitet v0.1.0 / F-11)
 
 > **Viktigt:** Server och klienter hör ihop enligt följande versioner:
-> - **Server (`@pane/server` `0.1.0`, migration `001`–`007`):** Kräver `F-11` (`POST /api/auth/ws-ticket` för webb/Tauri och `Authorization: Bearer` för Android LAN-WS) och avvisar äldre `/ws?token=...`-anslutningar med `401`.
-> - **Klienter (`@pane/client` `0.1.0`, Android `versionCode 1000` / `0.1.0`, Windows `0.1.0`):** Använder engångs-WS-ticket, `SurfaceRenderDocument` v1 (inkl. icke-destruktiva bildfilter, penselopacitet och `zIndex`-lagerordning), dataminimerad FCM-väckning och `PATCH /api/sticky-notes/:id`.
+> - **Server (`@dela/server` `0.1.0`, migration `001`–`007`):** Kräver `F-11` (`POST /api/auth/ws-ticket` för webb/Tauri och `Authorization: Bearer` för Android LAN-WS) och avvisar äldre `/ws?token=...`-anslutningar med `401`.
+> - **Klienter (`@dela/client` `0.1.0`, Android `versionCode 1000` / `0.1.0`, Windows `0.1.0`):** Använder engångs-WS-ticket, `SurfaceRenderDocument` v1 (inkl. icke-destruktiva bildfilter, penselopacitet och `zIndex`-lagerordning), dataminimerad FCM-väckning och `PATCH /api/sticky-notes/:id`.
 
 **Aktivera enbart schemalagd daglig backup (aktiveras INTE automatiskt utan ditt beslut):**
 ```powershell
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\Users\levi\Desktop\Pane\scripts\server-backup.ps1" -BackupRoot "C:\Users\levi\PaneBackups"'
+$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\Users\levi\Desktop\Dela\scripts\server-backup.ps1" -BackupRoot "C:\Users\levi\DelaBackups"'
 $trigger = New-ScheduledTaskTrigger -Daily -At 3:30am
-Register-ScheduledTask -TaskName 'PaneServerDailyBackup' -Action $action -Trigger $trigger -RunLevel Highest -Force
+Register-ScheduledTask -TaskName 'DelaServerDailyBackup' -Action $action -Trigger $trigger -RunLevel Highest -Force
 ```
 
 **Rekommenderad övergångsordning (0 dataförlust):**
 1. **Ta full backup först** med `scripts/server-backup.ps1` mot aktiv `apps\server\data\`.
 2. **Verifiera att ny klientbuild är klar** (ny signerad Android `.aab`/`.apk` via `scripts/build-android-release.ps1` och Windows-release via `scripts/build-windows-release.ps1` med samma permanenta `https://<DIN-PERMANENTA-DOMÄN>`).
 3. **Stoppa gamla serverprocessen** (port 4000) och Quick Tunnel.
-4. **Starta nya servern** via `scripts/start-pane-production.ps1` (kör migration `006_terms_acceptance` och `007_pending_file_deletions` automatiskt och säkert vid uppstart; befintliga användare och `N=16384`-lösenord fortsätter fungera och uppgraderas transparent till `N=32768` vid inloggning).
+4. **Starta nya servern** via `scripts/start-dela-production.ps1` (kör migration `006_terms_acceptance` och `007_pending_file_deletions` automatiskt och säkert vid uppstart; befintliga användare och `N=16384`-lösenord fortsätter fungera och uppgraderas transparent till `N=32768` vid inloggning).
 5. **Starta namngiven Cloudflare Tunnel** (`Start-Service cloudflared`) och verifiera:
    - `https://<DIN-PERMANENTA-DOMÄN>/api/health` → `200 ok`, `fcmConfigured: true`, `Strict-Transport-Security`-header på plats.
    - `https://<DIN-PERMANENTA-DOMÄN>/privacy`, `/terms` och `/delete-account` → `200 OK`.

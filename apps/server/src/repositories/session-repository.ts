@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { PaneDatabase } from '../db/database.js';
+import type { DelaDatabase } from '../db/database.js';
 
 export type RefreshRevocationReason =
   | 'rotated'
@@ -30,7 +30,7 @@ export interface RefreshTokenRow {
 export class SessionRepository {
   private readonly now: () => number;
 
-  constructor(private readonly db: PaneDatabase, now?: () => number) {
+  constructor(private readonly db: DelaDatabase, now?: () => number) {
     this.now = now ?? (() => Date.now());
   }
 

@@ -9,8 +9,8 @@ import type {
   TrustGrantStatus,
   UpdateTrustGrantInput,
   WallpaperTarget,
-} from '@pane/shared';
-import type { PaneDatabase } from '../db/database.js';
+} from '@dela/shared';
+import type { DelaDatabase } from '../db/database.js';
 import {
   toDeviceSyncStateRecord,
   toPublicDeviceSummary,
@@ -27,7 +27,7 @@ interface JoinedGrantRow {
   allow_wallpaper: number;
   wallpaper_target: WallpaperTarget;
   allow_home_stickies: number;
-  linked_pane_id: string | null;
+  linked_dela_id: string | null;
   granted_at: string | null;
   revoked_at: string | null;
   created_at: string;
@@ -67,11 +67,11 @@ interface JoinedGrantRow {
   sync_updated_at: string | null;
 }
 
-export interface ActivePaneGrantTarget {
+export interface ActiveDelaGrantTarget {
   grantId: string;
   ownerUserId: string;
   granteeUserId: string;
-  paneId: string;
+  delaId: string;
   allowWallpaper: boolean;
   wallpaperTarget: WallpaperTarget;
   allowHomeStickies: boolean;
@@ -114,7 +114,7 @@ const SELECT_GRANT_JOIN = `
   JOIN users gu ON gu.id = g.grantee_user_id
   JOIN devices d ON d.id = g.device_id
   LEFT JOIN device_sync_state s
-    ON s.device_id = g.device_id AND s.pane_id = g.linked_pane_id
+    ON s.device_id = g.device_id AND s.dela_id = g.linked_dela_id
 `;
 
 function toGrantRecord(r: JoinedGrantRow): DeviceTrustGrantRecord {
@@ -147,7 +147,7 @@ function toGrantRecord(r: JoinedGrantRow): DeviceTrustGrantRecord {
     allowWallpaper: r.allow_wallpaper === 1,
     wallpaperTarget: r.wallpaper_target,
     allowHomeStickies: r.allow_home_stickies === 1,
-    linkedPaneId: r.linked_pane_id,
+    linkedDelaId: r.linked_dela_id,
     grantedAt: r.granted_at,
     revokedAt: r.revoked_at,
     createdAt: r.created_at,
@@ -172,10 +172,10 @@ function toGrantRecord(r: JoinedGrantRow): DeviceTrustGrantRecord {
     },
     device: toPublicDeviceSummary(deviceRow),
     syncState:
-      r.linked_pane_id && r.sync_status && r.sync_updated_at
+      r.linked_dela_id && r.sync_status && r.sync_updated_at
         ? toDeviceSyncStateRecord({
             device_id: r.device_id,
-            pane_id: r.linked_pane_id,
+            dela_id: r.linked_dela_id,
             last_applied_seq: r.sync_last_applied_seq ?? 0,
             last_applied_at: r.sync_last_applied_at,
             status: r.sync_status,
@@ -187,7 +187,7 @@ function toGrantRecord(r: JoinedGrantRow): DeviceTrustGrantRecord {
 }
 
 export class TrustGrantRepository {
-  constructor(private readonly db: PaneDatabase) {}
+  constructor(private readonly db: DelaDatabase) {}
 
   public findById(grantId: string): DeviceTrustGrantRecord | null {
     const row = this.db.sqlite
@@ -350,7 +350,7 @@ export class TrustGrantRepository {
                 `INSERT INTO device_trust_grants (
                    id, owner_user_id, device_id, grantee_user_id, requested_by_user_id,
                    status, allow_wallpaper, wallpaper_target, allow_home_stickies,
-                   linked_pane_id, granted_at, revoked_at, created_at, updated_at
+                   linked_dela_id, granted_at, revoked_at, created_at, updated_at
                  ) VALUES (?, ?, ?, ?, ?, 'active', 1, ?, 1, NULL, ?, NULL, ?, ?)`,
               )
               .run(id, ownerId, dev.id, friendId, ownerId, defaultTarget, now, now, now);
@@ -472,7 +472,7 @@ export class TrustGrantRepository {
             `INSERT INTO device_trust_grants (
                id, owner_user_id, device_id, grantee_user_id, requested_by_user_id,
                status, allow_wallpaper, wallpaper_target, allow_home_stickies,
-               linked_pane_id, granted_at, revoked_at, created_at, updated_at
+               linked_dela_id, granted_at, revoked_at, created_at, updated_at
              ) VALUES (?, ?, ?, ?, ?, 'active', 1, ?, 1, NULL, ?, NULL, ?, ?)`,
           )
           .run(id, ownerUserId, deviceId, row.friend_id, ownerUserId, defaultTarget, now, now, now);
@@ -559,7 +559,7 @@ export class TrustGrantRepository {
                 `INSERT INTO device_trust_grants (
                    id, owner_user_id, device_id, grantee_user_id, requested_by_user_id,
                    status, allow_wallpaper, wallpaper_target, allow_home_stickies,
-                   linked_pane_id, granted_at, revoked_at, created_at, updated_at
+                   linked_dela_id, granted_at, revoked_at, created_at, updated_at
                  ) VALUES (?, ?, ?, ?, ?, 'active', 1, ?, 1, NULL, ?, NULL, ?, ?)`,
               )
               .run(id, ownerUserId, dev.id, friendUserId, ownerUserId, defaultTarget, now, now, now);
@@ -598,7 +598,7 @@ export class TrustGrantRepository {
                 `INSERT INTO device_trust_grants (
                    id, owner_user_id, device_id, grantee_user_id, requested_by_user_id,
                    status, allow_wallpaper, wallpaper_target, allow_home_stickies,
-                   linked_pane_id, granted_at, revoked_at, created_at, updated_at
+                   linked_dela_id, granted_at, revoked_at, created_at, updated_at
                  ) VALUES (?, ?, ?, ?, ?, 'paused', 1, ?, 1, NULL, ?, NULL, ?, ?)`,
               )
               .run(id, ownerUserId, dev.id, friendUserId, ownerUserId, defaultTarget, now, now, now);
@@ -670,7 +670,7 @@ export class TrustGrantRepository {
                allow_wallpaper = ?,
                wallpaper_target = ?,
                allow_home_stickies = ?,
-               linked_pane_id = ?,
+               linked_dela_id = ?,
                granted_at = ?,
                revoked_at = NULL,
                updated_at = ?
@@ -681,7 +681,7 @@ export class TrustGrantRepository {
           input.allowWallpaper ? 1 : 0,
           input.wallpaperTarget,
           input.allowHomeStickies ? 1 : 0,
-          input.linkedPaneId ?? null,
+          input.linkedDelaId ?? null,
           now,
           now,
           existing.id,
@@ -695,7 +695,7 @@ export class TrustGrantRepository {
         `INSERT INTO device_trust_grants (
            id, owner_user_id, device_id, grantee_user_id, requested_by_user_id,
            status, allow_wallpaper, wallpaper_target, allow_home_stickies,
-           linked_pane_id, granted_at, revoked_at, created_at, updated_at
+           linked_dela_id, granted_at, revoked_at, created_at, updated_at
          ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, NULL, ?, ?)`,
       )
       .run(
@@ -707,7 +707,7 @@ export class TrustGrantRepository {
         input.allowWallpaper ? 1 : 0,
         input.wallpaperTarget,
         input.allowHomeStickies ? 1 : 0,
-        input.linkedPaneId ?? null,
+        input.linkedDelaId ?? null,
         now,
         now,
         now,
@@ -761,7 +761,7 @@ export class TrustGrantRepository {
              allow_wallpaper = ?,
              wallpaper_target = ?,
              allow_home_stickies = ?,
-             linked_pane_id = ?,
+             linked_dela_id = ?,
              updated_at = ?
          WHERE id = ? AND owner_user_id = ?`,
       )
@@ -770,7 +770,7 @@ export class TrustGrantRepository {
         allowWallpaper ? 1 : 0,
         input.wallpaperTarget ?? current.wallpaperTarget,
         allowHomeStickies ? 1 : 0,
-        input.linkedPaneId === undefined ? current.linkedPaneId : input.linkedPaneId,
+        input.linkedDelaId === undefined ? current.linkedDelaId : input.linkedDelaId,
         now,
         grantId,
         ownerUserId,
@@ -891,19 +891,19 @@ export class TrustGrantRepository {
   }
 
   /**
-   * Binds a trust grant to `paneId` ONLY if it is currently unbound (`linked_pane_id IS NULL`).
-   * An already-bound grant MUST NEVER be silently moved to a different Pane by a sender;
-   * only the device owner can explicitly change `linked_pane_id` via `PATCH /api/trust-grants/:id`.
+   * Binds a trust grant to `delaId` ONLY if it is currently unbound (`linked_dela_id IS NULL`).
+   * An already-bound grant MUST NEVER be silently moved to a different Dela by a sender;
+   * only the device owner can explicitly change `linked_dela_id` via `PATCH /api/trust-grants/:id`.
    */
-  public bindGrantToPaneIfUnbound(grantId: string, paneId: string): boolean {
+  public bindGrantToDelaIfUnbound(grantId: string, delaId: string): boolean {
     const now = new Date().toISOString();
     const res = this.db.sqlite
       .prepare(
         `UPDATE device_trust_grants
-         SET linked_pane_id = ?, updated_at = ?
-         WHERE id = ? AND linked_pane_id IS NULL`,
+         SET linked_dela_id = ?, updated_at = ?
+         WHERE id = ? AND linked_dela_id IS NULL`,
       )
-      .run(paneId, now, grantId);
+      .run(delaId, now, grantId);
     return Number(res.changes ?? 0) > 0;
   }
 
@@ -940,40 +940,40 @@ export class TrustGrantRepository {
 
   /**
    * Finds all active, non-revoked trusted device targets owned by `recipientUserId`
-   * where `actorUserId` holds persistent one-time authorization for `params.paneId`
+   * where `actorUserId` holds persistent one-time authorization for `params.delaId`
    * (and users remain accepted friends, unblocked).
    *
    * F-07 Security invariants:
-   * - Actor (`grantee_user_id`) MUST be owner or wallpaper-capable editor on `params.paneId`.
-   * - Recipient (`owner_user_id`) MUST also be a member of `params.paneId`.
-   * - If the grant is already linked to a Pane (`g.linked_pane_id IS NOT NULL`), it ONLY matches
-   *   that exact Pane — it can NEVER be silently rebound to a newly created Pane B.
-   * - If the grant is still unbound (`g.linked_pane_id IS NULL`), it is rejected if the recipient
-   *   has downgraded `actorUserId` to a non-wallpaper/viewer role on any Pane owned by the recipient.
+   * - Actor (`grantee_user_id`) MUST be owner or wallpaper-capable editor on `params.delaId`.
+   * - Recipient (`owner_user_id`) MUST also be a member of `params.delaId`.
+   * - If the grant is already linked to a Dela (`g.linked_dela_id IS NOT NULL`), it ONLY matches
+   *   that exact Dela — it can NEVER be silently rebound to a newly created Dela B.
+   * - If the grant is still unbound (`g.linked_dela_id IS NULL`), it is rejected if the recipient
+   *   has downgraded `actorUserId` to a non-wallpaper/viewer role on any Dela owned by the recipient.
    */
   public findActiveTargetsForManualSend(params: {
-    paneId: string;
+    delaId: string;
     actorUserId: string;
     recipientUserId: string;
-  }): ActivePaneGrantTarget[] {
+  }): ActiveDelaGrantTarget[] {
     const rows = this.db.sqlite
       .prepare(
         `SELECT g.id AS grant_id,
                 g.owner_user_id,
                 g.grantee_user_id,
-                g.linked_pane_id,
+                g.linked_dela_id,
                 g.allow_wallpaper,
                 g.wallpaper_target,
                 g.allow_home_stickies,
                 d.*
          FROM device_trust_grants g
          JOIN devices d ON d.id = g.device_id
-         JOIN pane_members pm_actor
-           ON pm_actor.pane_id = ?
+         JOIN dela_members pm_actor
+           ON pm_actor.dela_id = ?
           AND pm_actor.user_id = g.grantee_user_id
           AND (pm_actor.role = 'owner' OR (pm_actor.role = 'editor' AND pm_actor.can_change_wallpaper = 1))
-         JOIN pane_members pm_owner
-           ON pm_owner.pane_id = ?
+         JOIN dela_members pm_owner
+           ON pm_owner.dela_id = ?
           AND pm_owner.user_id = g.owner_user_id
          JOIN friendships f
            ON f.status = 'accepted'
@@ -995,14 +995,14 @@ export class TrustGrantRepository {
            AND d.revoked_at IS NULL
            AND b.blocker_id IS NULL
            AND (
-             g.linked_pane_id = ?
+             g.linked_dela_id = ?
              OR (
-               g.linked_pane_id IS NULL
+               g.linked_dela_id IS NULL
                AND NOT EXISTS (
                  SELECT 1
-                 FROM panes p_res
-                 JOIN pane_members pm_res
-                   ON pm_res.pane_id = p_res.id
+                 FROM delas p_res
+                 JOIN dela_members pm_res
+                   ON pm_res.dela_id = p_res.id
                   AND pm_res.user_id = g.grantee_user_id
                  WHERE p_res.owner_id = g.owner_user_id
                    AND NOT (pm_res.role = 'editor' AND pm_res.can_change_wallpaper = 1)
@@ -1011,17 +1011,17 @@ export class TrustGrantRepository {
            )`,
       )
       .all(
-        params.paneId,
-        params.paneId,
+        params.delaId,
+        params.delaId,
         params.recipientUserId,
         params.actorUserId,
-        params.paneId,
+        params.delaId,
       ) as unknown as Array<
       DeviceRow & {
         grant_id: string;
         owner_user_id: string;
         grantee_user_id: string;
-        linked_pane_id: string | null;
+        linked_dela_id: string | null;
         allow_wallpaper: number;
         wallpaper_target: WallpaperTarget;
         allow_home_stickies: number;
@@ -1032,7 +1032,7 @@ export class TrustGrantRepository {
       grantId: r.grant_id,
       ownerUserId: r.owner_user_id,
       granteeUserId: r.grantee_user_id,
-      paneId: params.paneId,
+      delaId: params.delaId,
       allowWallpaper: r.allow_wallpaper === 1,
       wallpaperTarget: r.wallpaper_target,
       allowHomeStickies: r.allow_home_stickies === 1,
@@ -1058,32 +1058,32 @@ export class TrustGrantRepository {
   }
 
   /**
-   * Finds all active, non-revoked trusted device targets linked to `paneId`
+   * Finds all active, non-revoked trusted device targets linked to `delaId`
    * where `actorUserId` has explicit persistent authorization from the device owner,
    * and both users remain accepted friends (no active block).
    */
-  public findActiveTargetsForPaneEdit(
-    paneId: string,
+  public findActiveTargetsForDelaEdit(
+    delaId: string,
     actorUserId: string,
-  ): ActivePaneGrantTarget[] {
+  ): ActiveDelaGrantTarget[] {
     const rows = this.db.sqlite
       .prepare(
         `SELECT g.id AS grant_id,
                 g.owner_user_id,
                 g.grantee_user_id,
-                g.linked_pane_id,
+                g.linked_dela_id,
                 g.allow_wallpaper,
                 g.wallpaper_target,
                 g.allow_home_stickies,
                 d.*
          FROM device_trust_grants g
          JOIN devices d ON d.id = g.device_id
-         JOIN pane_members pm
-           ON pm.pane_id = g.linked_pane_id
+         JOIN dela_members pm
+           ON pm.dela_id = g.linked_dela_id
           AND pm.user_id = g.grantee_user_id
           AND (pm.role = 'owner' OR (pm.role = 'editor' AND pm.can_change_wallpaper = 1))
-         JOIN pane_members pm_owner
-           ON pm_owner.pane_id = g.linked_pane_id
+         JOIN dela_members pm_owner
+           ON pm_owner.dela_id = g.linked_dela_id
           AND pm_owner.user_id = g.owner_user_id
          JOIN friendships f
            ON f.status = 'accepted'
@@ -1097,19 +1097,19 @@ export class TrustGrantRepository {
          LEFT JOIN blocks b
            ON (b.blocker_id = g.owner_user_id AND b.blocked_id = g.grantee_user_id)
            OR (b.blocker_id = g.grantee_user_id AND b.blocked_id = g.owner_user_id)
-         WHERE g.linked_pane_id = ?
+         WHERE g.linked_dela_id = ?
            AND g.grantee_user_id = ?
            AND g.status = 'active'
            AND COALESCE(fwp.status, 'active') = 'active'
            AND d.revoked_at IS NULL
            AND b.blocker_id IS NULL`,
       )
-      .all(paneId, actorUserId) as unknown as Array<
+      .all(delaId, actorUserId) as unknown as Array<
       DeviceRow & {
         grant_id: string;
         owner_user_id: string;
         grantee_user_id: string;
-        linked_pane_id: string;
+        linked_dela_id: string;
         allow_wallpaper: number;
         wallpaper_target: WallpaperTarget;
         allow_home_stickies: number;
@@ -1120,7 +1120,7 @@ export class TrustGrantRepository {
       grantId: r.grant_id,
       ownerUserId: r.owner_user_id,
       granteeUserId: r.grantee_user_id,
-      paneId: r.linked_pane_id,
+      delaId: r.linked_dela_id,
       allowWallpaper: r.allow_wallpaper === 1,
       wallpaperTarget: r.wallpaper_target,
       allowHomeStickies: r.allow_home_stickies === 1,
